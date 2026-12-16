@@ -149,7 +149,8 @@ impl Writer {
             },
             CurveGeometry::BSpline(c)=>{
                 let poles=c.control_points.iter().map(|p|self.point(&p.0)).collect();
-                self.spline_curve(poles,c.degree,&c.knots,&c.multiplicities,&c.weights,c.periodic,c.rational)
+                let basis=self.spline_curve(poles,c.degree,&c.knots,&c.multiplicities,&c.weights,c.periodic,c.rational)?;
+                Ok(self.add(format!("TRIMMED_CURVE('',#{basis},(PARAMETER_VALUE({})),(PARAMETER_VALUE({})),.T.,.PARAMETER.)",number(e.range.start),number(e.range.end))))
             },
             CurveGeometry::Other{type_name}=>Err(format!("unsupported curve {type_name}")),
         }
@@ -167,8 +168,9 @@ impl Writer {
         }
     }
     fn surface(&mut self,f:&BRepFace,frames:&BRepParameterFrames)->R<usize> {
-        if let SurfaceGeometry::BSpline(s)=&f.surface {
-            if s.u_periodic || s.v_periodic {return Err("periodic NURBS surface basis requires explicit STEP conversion".into());}
+        if let SurfaceGeometry::BSpline(source)=&f.surface {
+            let expanded=expanded_surface(f,frames,source)?;
+            let s=expanded.as_ref().unwrap_or(source);
             let grid=format!("({})",s.control_points.iter().map(|row|refs(row.iter().map(|p|self.point(&p.0)))).collect::<Vec<_>>().join(","));
             let u=s.u_degree;let v=s.v_degree;let um=ints(&s.u_multiplicities);let vm=ints(&s.v_multiplicities);
             let uk=nums(s.u_knots.iter().copied());let vk=nums(s.v_knots.iter().copied());
@@ -204,6 +206,20 @@ impl Writer {
     }
 }
 
+/// Use the explicit source UV trim rectangle to choose the cyclic support
+/// interval. Do not infer parameter bounds from the 3D bounding box.
+pub(crate) fn expanded_surface(face:&BRepFace,frames:&BRepParameterFrames,s:&BSplineSurface)->R<Option<BSplineSurface>>{
+    if !s.u_periodic&&!s.v_periodic{return Ok(None);}
+    if s.u_periodic&&!frames.occt_compact_periodic_u.contains(&face.id)
+        ||s.v_periodic&&!frames.occt_compact_periodic_v.contains(&face.id){
+        return Err(format!("periodic surface {} lacks declared cyclic knot convention",face.id.0));
+    }
+    let bounds=face.uv_bounds.ok_or("periodic surface requires explicit UV trim bounds")?;
+    let u=s.u_periodic.then_some(ParameterRange{start:bounds.u.start,end:bounds.u.end});
+    let v=s.v_periodic.then_some(ParameterRange{start:bounds.v.start,end:bounds.v.end});
+    Ok(Some(s.expand_occt_compact(u,v)?))
+}
+
 /// Source-local length values are encoded with a synthetic millimetre unit and
 /// read back in mm, preserving numeric coordinates. Document-level unit scaling
 /// is still performed once by the existing consumer, not by the bridge.
@@ -235,7 +251,8 @@ pub(crate) fn encode_region(b:&BRepTopology,frames:&BRepParameterFrames,g:&Regio
                     // STEP p-curves use native UV parameters, not 3D chord lengths.
                     // The current schema cannot encode an independent reversal
                     // without changing the curve basis; reject that case.
-                    if c.orientation!=Orientation::Forward {return Err(format!("edge {} has reversed p-curve basis",eid.0));}
+                    let edge=b.edges.iter().find(|e|e.id==*eid).ok_or("missing source edge")?;
+                    if c.orientation!=edge.orientation {return Err(format!("edge {} p-curve was not normalized to its 3D parameter direction",eid.0));}
                     let curve=w.curve2(&c.curve)?;
                     let rep=w.add(format!("DEFINITIONAL_REPRESENTATION('',(#{curve}),#{ctx2})"));
                     let p=w.add(format!("PCURVE('',#{surface},#{rep})"));
