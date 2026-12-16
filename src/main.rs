@@ -997,12 +997,35 @@ impl CallbackTrait for ViewportCallback {
         device: &wgpu::Device,
         _queue: &wgpu::Queue,
         _screen_descriptor: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         _resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if self.display_mode != DisplayMode::Wireframe {
             if let Ok(mut buffers) = self.buffers.lock() {
                 buffers.ensure_ao_depth(device, self.depth_size);
+                if let Some((_, view, _)) = &buffers.ao_depth {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Drafton viewport depth prepass"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(&buffers.depth_prepass_pipeline);
+                    pass.set_bind_group(0, &buffers.camera_bind_group, &[]);
+                    for batch in buffers.batch_buffers.iter().flatten() {
+                        if batch.triangle_count > 0 {
+                            pass.set_vertex_buffer(0, batch.triangle_buffer.slice(..));
+                            pass.draw(0..batch.triangle_count, 0..1);
+                        }
+                    }
+                }
             }
         }
         Vec::new()
