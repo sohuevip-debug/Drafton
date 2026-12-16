@@ -571,12 +571,25 @@ fn vs_edge(
     @builtin(vertex_index) vertex: u32,
     @location(0) start: vec4<f32>,
     @location(1) color: vec4<f32>,
-    @location(3) finish: vec4<f32>
+    @location(2) adjacent_a: vec4<f32>,
+    @location(3) finish: vec4<f32>,
+    @location(5) adjacent_b: vec4<f32>
 ) -> VertexOut {
     var out: VertexOut;
     out.color = color;
     out.normal = vec3<f32>(0.0);
     out.world_position = vec3<f32>(0.0);
+    // Generated smooth-surface silhouette candidates carry two face normals.
+    // Authored topology edges have zero flags and remain visible.
+    if adjacent_a.w > 0.5 {
+        let midpoint = (start.xyz + finish.xyz) * 0.5;
+        let eye = select(camera.camera_position.xyz - midpoint,
+                         camera.view_direction.xyz, camera.view_direction.w > 0.5);
+        if dot(adjacent_a.xyz, eye) * dot(adjacent_b.xyz, eye) >= 0.0 {
+            out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+            return out;
+        }
+    }
     var a = camera.view_projection * start;
     var b = camera.view_projection * finish;
     // Clip against the near plane before perspective division.
@@ -1245,7 +1258,7 @@ impl MyCadApp {
                     let mut batch_meshes = Vec::with_capacity(BATCH_SIZE);
                     let mut batch_vertices = Vec::with_capacity(BATCH_SIZE);
                     for (index, solid) in solids.iter().enumerate() {
-                        let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation { deflection_linear: 0.0008, deflection_angular: 0.15, relative_linear: true })
+                        let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation { deflection_linear: 0.0005, deflection_angular: 0.10, relative_linear: true })
                             .map_err(|e| format!("实体 {} 网格生成失败：{e:?}", index + 1))?;
                         let vertices = Self::build_model_vertices(&mesh, index, Some(0), None, None, &[], None);
                         batch_meshes.push(mesh);
@@ -1954,6 +1967,8 @@ impl MyCadApp {
         let mut lines = Vec::<GpuVertex>::with_capacity(mesh.edges.len().saturating_mul(2));
         // Smooth fallback normals within a known CAD face, never across
         // topological face boundaries. Unknown face IDs use a crease check.
+        // Indexed mesh adjacency is render-only; it does not alter CAD edge IDs.
+        let mut silhouette_edges = std::collections::HashMap::<(usize, usize), (DVec3, DVec3, Option<u64>, Option<u64>, u32)>::new();
         let mut accumulated_normals = std::collections::HashMap::<(usize, Option<u64>), DVec3>::new();
         for (triangle, indices) in mesh.indices.chunks_exact(3).enumerate() {
             let [i0, i1, i2] = [indices[0], indices[1], indices[2]];
@@ -1963,6 +1978,16 @@ impl MyCadApp {
             let weighted = (mesh.vertices[i1] - mesh.vertices[i0]).cross(mesh.vertices[i2] - mesh.vertices[i0]);
             if weighted.is_finite() && weighted.length_squared() > 0.0 {
                 let face = mesh.face_ids.get(triangle).copied().filter(|&id| id != 0);
+                let n = weighted.normalize_or_zero();
+                for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
+                    let key = (a.min(b), a.max(b));
+                    let entry = silhouette_edges.entry(key).or_insert((n, DVec3::ZERO, face, None, 0));
+                    if entry.4 == 1 {
+                        entry.1 = n;
+                        entry.3 = face;
+                    }
+                    entry.4 += 1;
+                }
                 for index in [i0, i1, i2] {
                     *accumulated_normals.entry((index, face)).or_insert(DVec3::ZERO) += weighted;
                 }
@@ -2030,6 +2055,18 @@ impl MyCadApp {
                 edge_index += 1;
             }
             previous = Some(*point);
+        }
+        // Only manifold, smooth adjacent triangles are candidates. Sharp
+        // topology edges remain in the original authored edge stream.
+        for ((a, b), (na, nb, fa, fb, count)) in silhouette_edges {
+            if count != 2 || na.dot(nb) < 0.8660254 || (fa != fb && fa.is_some() && fb.is_some()) {
+                continue;
+            }
+            let mut va = Self::make_vertex(mesh.vertices[a], [0.12, 0.14, 0.18, 1.0]);
+            let mut vb = Self::make_vertex(mesh.vertices[b], [0.12, 0.14, 0.18, 1.0]);
+            va.normal = [na.x as f32, na.y as f32, na.z as f32, 1.0];
+            vb.normal = [nb.x as f32, nb.y as f32, nb.z as f32, 1.0];
+            lines.extend_from_slice(&[va, vb]);
         }
         (triangles, lines)
     }
