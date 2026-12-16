@@ -52,9 +52,12 @@ pub fn recover_brep(
         ..RecoveredBrep::default()
     };
 
+    let vertex_points: HashMap<TopologyId, DVec3> = brep.vertices.iter()
+        .map(|vertex| (vertex.id, DVec3::from_array(vertex.point.0)))
+        .collect();
     let mut edges = HashMap::<TopologyId, Edge>::new();
     for edge in &brep.edges {
-        match build_edge(edge) {
+        match build_edge(edge, &vertex_points, tolerance) {
             Ok(value) => { edges.insert(edge.id, value); }
             Err(reason) => result.diagnostics.push(format!(
                 "Edge {} not recoverable: {reason}", edge.id.0
@@ -178,7 +181,11 @@ fn choose_tolerance(brep: &BRepTopology, options: RecoveryOptions) -> Result<f64
     Ok(value)
 }
 
-fn build_edge(source: &cad_ir::topology::BRepEdge) -> Result<Edge, String> {
+fn build_edge(
+    source: &cad_ir::topology::BRepEdge,
+    vertices: &HashMap<TopologyId, DVec3>,
+    tolerance: f64,
+) -> Result<Edge, String> {
     let range = source.range;
     if !range.is_valid() || range.end <= range.start {
         return Err("invalid or zero-length parameter range".into());
@@ -204,8 +211,59 @@ fn build_edge(source: &cad_ir::topology::BRepEdge) -> Result<Edge, String> {
                 u32::from(curve.degree), curve.periodic, range.start, range.end,
             ).map_err(|error| format!("OCCT NURBS edge constructor: {error:?}"))
         }
-        CurveGeometry::Circle { .. } =>
-            Err("circle parameter frame is absent from CurveGeometry; exact trimmed arc orientation cannot be inferred safely".into()),
+        CurveGeometry::Circle { center, axis, radius } => {
+            let center = DVec3::from_array(center.0);
+            let axis = unit(DVec3::from_array(axis.0), "circle axis")?;
+            if !center.is_finite() || !radius.is_finite() || *radius <= 0.0 {
+                return Err("circle center/radius is invalid".into());
+            }
+            match source.vertices.as_slice() {
+                [vertex_id] => {
+                    let point = *vertices.get(vertex_id)
+                        .ok_or_else(|| format!("missing seam vertex {}", vertex_id.0))?;
+                    if ((point - center).length() - *radius).abs() > tolerance {
+                        return Err("seam vertex is inconsistent with the circle radius".into());
+                    }
+                    let mut circle = Edge::circle(*radius, axis)
+                        .map_err(|error| format!("OCCT circle constructor: {error:?}"))?
+                        .translate(center);
+                    let current = circle.start_point() - center;
+                    let target = point - center;
+                    let angle = axis.dot(current.cross(target)).atan2(current.dot(target));
+                    circle = circle.rotate(center, axis, angle);
+                    Ok(circle)
+                }
+                [start_id, end_id] => {
+                    let start = *vertices.get(start_id)
+                        .ok_or_else(|| format!("missing start vertex {}", start_id.0))?;
+                    let end = *vertices.get(end_id)
+                        .ok_or_else(|| format!("missing end vertex {}", end_id.0))?;
+                    let radial = start - center;
+                    if (radial.length() - *radius).abs() > tolerance
+                        || ((end - center).length() - *radius).abs() > tolerance
+                    {
+                        return Err("circle endpoint is inconsistent with the declared radius".into());
+                    }
+                    let major_axis = unit(radial, "circle start radial")?;
+                    let sweep = range.end - range.start;
+                    let mut arc = Edge::ellipse_arc(
+                        center, axis, major_axis, *radius, *radius, 0.0, sweep,
+                    ).map_err(|error| format!("OCCT circular arc constructor: {error:?}"))?;
+                    if (arc.end_point() - end).length() > tolerance {
+                        let reversed = arc.reversed();
+                        if (reversed.start_point() - start).length() <= tolerance
+                            && (reversed.end_point() - end).length() <= tolerance
+                        {
+                            arc = reversed;
+                        } else {
+                            return Err("circle parameter range and endpoint vertices disagree".into());
+                        }
+                    }
+                    Ok(arc)
+                }
+                _ => Err("circle edge requires one seam vertex or two endpoint vertices".into()),
+            }
+        },
         CurveGeometry::Ellipse { .. } =>
             Err("ellipse major-axis direction and parameter frame are absent; exact trimmed arc cannot be inferred safely".into()),
         CurveGeometry::Other { type_name } =>
