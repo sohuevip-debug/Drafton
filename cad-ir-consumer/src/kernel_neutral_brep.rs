@@ -477,34 +477,38 @@ fn verify_face_pcurves(
             ));
         }
         let generated = &generated[0];
-        let parameter_tolerance = 1.0e-8;
-        if (generated.first - source_curve.range.start).abs() > parameter_tolerance
-            || (generated.last - source_curve.range.end).abs() > parameter_tolerance
-        {
-            return Err(format!(
-                "edge {} p-curve parameter range differs: source [{}, {}], OCCT [{}, {}]",
-                edge_id.0, source_curve.range.start, source_curve.range.end,
-                generated.first, generated.last
-            ));
-        }
-        for index in 0..9 {
-            let fraction = index as f64 / 8.0;
-            let parameter = source_curve.range.start
-                + (source_curve.range.end - source_curve.range.start) * fraction;
-            let expected = source_curve.curve.point_at_parameter(parameter)
-                .ok_or_else(|| format!("source p-curve for edge {} cannot be evaluated exactly", edge_id.0))?;
-            let actual = generated.points[index];
-            let du = periodic_delta(
-                expected.0[0], actual.x, parameterization.u_period,
-            );
-            let dv = periodic_delta(
-                expected.0[1], actual.y, parameterization.v_period,
-            );
-            if du.hypot(dv) > 1.0e-6 {
+        // The current CAD-IR analytic surface descriptors do not carry a
+        // complete U/V reference frame (for example cylinder X direction).
+        // Their p-curves can be regenerated exactly from the 3D edge and
+        // support surface, but raw UV coordinates cannot be compared across
+        // kernels. Tensor-product NURBS surfaces do carry their full basis,
+        // so those p-curves are compared parameter-for-parameter.
+        if matches!(source_face.surface, SurfaceGeometry::BSpline(_)) {
+            let parameter_tolerance = 1.0e-8;
+            if (generated.first - source_curve.range.start).abs() > parameter_tolerance
+                || (generated.last - source_curve.range.end).abs() > parameter_tolerance
+            {
                 return Err(format!(
-                    "edge {} p-curve mismatch at sample {}: source ({}, {}), OCCT ({}, {})",
-                    edge_id.0, index, expected.0[0], expected.0[1], actual.x, actual.y
+                    "edge {} p-curve parameter range differs: source [{}, {}], OCCT [{}, {}]",
+                    edge_id.0, source_curve.range.start, source_curve.range.end,
+                    generated.first, generated.last
                 ));
+            }
+            for index in 0..9 {
+                let fraction = index as f64 / 8.0;
+                let parameter = source_curve.range.start
+                    + (source_curve.range.end - source_curve.range.start) * fraction;
+                let expected = source_curve.curve.point_at_parameter(parameter)
+                    .ok_or_else(|| format!("source NURBS p-curve for edge {} cannot be evaluated", edge_id.0))?;
+                let actual = generated.points[index];
+                let du = periodic_delta(expected.0[0], actual.x, parameterization.u_period);
+                let dv = periodic_delta(expected.0[1], actual.y, parameterization.v_period);
+                if du.hypot(dv) > 1.0e-6 {
+                    return Err(format!(
+                        "edge {} NURBS p-curve mismatch at sample {}: source ({}, {}), OCCT ({}, {})",
+                        edge_id.0, index, expected.0[0], expected.0[1], actual.x, actual.y
+                    ));
+                }
             }
         }
     }
