@@ -2024,7 +2024,7 @@ impl MyCadApp {
                     entry.4 += 1;
                 }
                 for index in [i0, i1, i2] {
-                    *accumulated_normals.entry((index, face)).or_insert(DVec3::ZERO) += weighted;
+                    *accumulated_normals.entry((canonical[index], face)).or_insert(DVec3::ZERO) += weighted;
                 }
             }
         }
@@ -2057,7 +2057,7 @@ impl MyCadApp {
                 let supplied = (mesh.normals.len() == mesh.vertices.len())
                     .then(|| mesh.normals.get(index).copied()).flatten()
                     .filter(|normal| normal.is_finite() && normal.length_squared() > 1.0e-12);
-                let smooth = accumulated_normals.get(&(index, face_key)).copied()
+                let smooth = accumulated_normals.get(&(canonical[index], face_key)).copied()
                     .filter(|normal| normal.is_finite() && normal.length_squared() > 0.0)
                     .map(|normal| normal.normalize_or_zero())
                     .filter(|normal| face_key.is_some() || normal.dot(fallback_normal) >= 0.8660254);
