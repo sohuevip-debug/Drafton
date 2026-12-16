@@ -3235,11 +3235,36 @@ fn ribbon_button(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
         };
         let text_color = visuals.text_color();
         if !icon.is_empty() {
-            ui.painter().text(
-                egui::pos2(rect.center().x, rect.top() + rect.height() * 0.36),
-                egui::Align2::CENTER_CENTER, icon,
-                egui::FontId::proportional(22.0), text_color,
-            );
+            let center = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.36);
+            let p = ui.painter();
+            let active = icon.starts_with('✓');
+            let ink = if active { ui.visuals().selection.stroke.color } else { text_color };
+            let stroke = egui::Stroke::new(1.5, ink);
+            let q = |x: f32, y: f32| center + Vec2::new(x, y);
+            if active { p.rect_filled(rect, 4.0, ui.visuals().selection.bg_fill.gamma_multiply(0.35)); }
+            match text {
+                "平滑着色" | "自由着色" => {
+                    p.circle_filled(center, 9.0, ink.gamma_multiply(0.65));
+                    p.circle_stroke(center, 9.0, stroke);
+                    if text == "自由着色" { p.circle_filled(q(-3.0,-3.0), 3.0, Color32::from_rgb(91, 185, 221)); }
+                }
+                "带边着色" | "线框" | "等轴测" | "正交" | "透视" => {
+                    let points = [q(0.,-10.),q(9.,-5.),q(9.,5.),q(0.,10.),q(-9.,5.),q(-9.,-5.)];
+                    if text == "带边着色" { p.add(egui::Shape::convex_polygon(points.to_vec(), ink.gamma_multiply(0.25), stroke)); }
+                    for i in 0..6 { p.line_segment([points[i], points[(i+1)%6]], stroke); }
+                    for i in [1,3,5] { p.line_segment([center,points[i]], stroke); }
+                }
+                "打开" | "导入" => {
+                    p.line_segment([q(-10.,-6.),q(-3.,-6.)],stroke);
+                    p.line_segment([q(-3.,-6.),q(0.,-3.)],stroke);
+                    for (a,b) in [(q(0.,-3.),q(10.,-3.)),(q(10.,-3.),q(8.,8.)),(q(8.,8.),q(-10.,8.)),(q(-10.,8.),q(-10.,-6.))] { p.line_segment([a,b],stroke); }
+                    if text == "导入" { p.line_segment([q(0.,-10.),q(0.,4.)],stroke); p.line_segment([q(-4.,0.),q(0.,4.)],stroke); p.line_segment([q(4.,0.),q(0.,4.)],stroke); }
+                }
+                "保存" | "另存为" => {
+                    for (a,b) in [(q(-8.,-9.),q(5.,-9.)),(q(5.,-9.),q(9.,-5.)),(q(9.,-5.),q(9.,9.)),(q(9.,9.),q(-8.,9.)),(q(-8.,9.),q(-8.,-9.)),(q(-5.,3.),q(6.,3.)),(q(-5.,3.),q(-5.,9.)),(q(6.,3.),q(6.,9.))] { p.line_segment([a,b],stroke); }
+                }
+                _ => { p.text(center, egui::Align2::CENTER_CENTER, match text { "帮助" => "?", "关于" => "i", "运行日志" => "≡", _ => icon }, egui::FontId::proportional(20.0), ink); }
+            }
             if !text.is_empty() {
                 ui.painter().text(
                     egui::pos2(rect.center().x, rect.bottom() - 11.0),
@@ -3394,9 +3419,9 @@ impl eframe::App for MyCadApp {
 
         egui::Panel::bottom("status").exact_size(24.0).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Drafton@高尚科技");
+                ui.label(egui::RichText::new("Drafton").strong());
                 ui.separator();
-                ui.label(&self.status);
+                ui.add(egui::Label::new(egui::RichText::new(&self.status).weak()).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!("{} / {} 个实体可见", self.visible_model_count, self.models.len()));
                     ui.separator();
