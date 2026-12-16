@@ -1462,17 +1462,7 @@ impl MyCadApp {
         let Some(dir) = self.capture_dir.clone() else { return; };
         const NAMES: [&str; 6] = ["01_shaded", "02_shaded_edges", "03_free_shaded", "04_wireframe", "05_section", "06_exploded"];
         if self.capture_pending {
-            let screenshot = ctx.input(|i| i.events.iter().find_map(|event| {
-                if let egui::Event::Screenshot { image, .. } = event { Some(image.clone()) } else { None }
-            }));
-            if let Some(image) = screenshot {
-                use std::io::Write as _;
-                let path = dir.join(format!("{}.ppm", NAMES[self.capture_stage]));
-                let mut file = std::io::BufWriter::new(std::fs::File::create(path).expect("create screenshot"));
-                write!(file, "P6\n{} {}\n255\n", image.size[0], image.size[1]).expect("write screenshot header");
-                let rgb: Vec<u8> = image.pixels.iter().flat_map(|p| [p.r(),p.g(),p.b()]).collect();
-                file.write_all(&rgb).expect("write screenshot pixels");
-                file.flush().expect("flush screenshot");
+            if dir.join(format!("{}.ppm", NAMES[self.capture_stage])).is_file() {
                 self.capture_stage += 1;
                 self.capture_pending = false;
                 self.capture_wait = 0;
@@ -1502,7 +1492,18 @@ impl MyCadApp {
             } else if !self.render_dirty && !self.geometry_dirty {
                 self.capture_wait += 1;
                 if self.capture_wait >= 4 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                    let path = dir.join(format!("{}.ppm", NAMES[self.capture_stage]));
+                    ctx.request_screenshot(move |image| {
+                        use std::io::Write as _;
+                        let temp = path.with_extension("tmp");
+                        let mut file = std::io::BufWriter::new(std::fs::File::create(&temp).expect("create screenshot"));
+                        write!(file, "P6\n{} {}\n255\n", image.size[0], image.size[1]).expect("write screenshot header");
+                        let rgb: Vec<u8> = image.pixels.iter().flat_map(|p| [p.r(),p.g(),p.b()]).collect();
+                        file.write_all(&rgb).expect("write screenshot pixels");
+                        file.flush().expect("flush screenshot");
+                        drop(file);
+                        std::fs::rename(temp, path).expect("publish screenshot");
+                    });
                     self.capture_pending = true;
                 }
             }
