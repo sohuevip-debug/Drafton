@@ -266,15 +266,26 @@ fn build_edge(
                     {
                         return Err("circle endpoint is inconsistent with the declared radius".into());
                     }
+                    let radial = radial - axis * radial.dot(axis);
                     let major_axis = unit(radial, "circle start radial")?;
                     let sweep = range.end - range.start;
-                    let arc = Edge::ellipse_arc(
-                        center, axis, major_axis, *radius, *radius, 0.0, sweep,
-                    ).map_err(|error| format!("OCCT circular arc constructor: {error:?}"))?;
+                    if sweep <= f64::EPSILON || sweep >= std::f64::consts::TAU {
+                        return Err("trimmed circular arc sweep must be strictly between zero and one full turn".into());
+                    }
+                    let rotate_radial = |angle: f64| {
+                        major_axis * angle.cos() + axis.cross(major_axis) * angle.sin()
+                    };
+                    let expected_end = center + rotate_radial(sweep) * *radius;
+                    if (expected_end - end).length() > tolerance {
+                        return Err("circle parameter range and endpoint vertices disagree".into());
+                    }
+                    let midpoint = center + rotate_radial(sweep * 0.5) * *radius;
+                    let arc = Edge::arc_3pts(start, midpoint, end)
+                        .map_err(|error| format!("OCCT circular arc constructor: {error:?}"))?;
                     if (arc.start_point() - start).length() > tolerance
                         || (arc.end_point() - end).length() > tolerance
                     {
-                        return Err("circle parameter range and endpoint vertices disagree".into());
+                        return Err("OCCT circular arc endpoints disagree with source vertices".into());
                     }
                     Ok(arc)
                 }
