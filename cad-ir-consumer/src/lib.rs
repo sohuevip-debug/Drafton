@@ -1734,10 +1734,9 @@ fn occurrence_effective_material_override_fast(
 /// `Document`'s version linearly scans occurrences, product definitions, and
 /// the ancestry for every single triangle; on meshes with tens of thousands of
 /// triangles that dominates consume() time. Passing in the already-resolved
-/// occurrence/definition/override avoids all repeated scans.
+/// definition and effective override avoids all repeated scans.
 fn resolve_triangle_material_fast(
     document: &Document,
-    occurrence: &ComponentOccurrence,
     definition: &cad_ir::products::ProductDefinition,
     effective_override: Option<MaterialId>,
     geometry_id: GeometryId,
@@ -2045,7 +2044,7 @@ fn visit_occurrence(
             occt_mesh_cache,
             scene,
             |triangle| resolve_triangle_material_fast(
-                document, occurrence, definition, effective_material_override,
+                document, definition, effective_material_override,
                 *geometry_id, triangle,
             )
                 .or_else(|| material_association_for_source(indexes, occurrence.source_id.as_ref()))
