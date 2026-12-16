@@ -129,7 +129,7 @@ fn reparameterize_pcurve(p:&mut EdgeOnFace,e:&BRepEdge)->R<()>{
     }
     let reverse=p.orientation!=e.orientation;
     let scale=(p.range.end-p.range.start)/(e.range.end-e.range.start)*if reverse{-1.}else{1.};
-    let offset=if reverse{p.range.end}else{p.range.start}-scale*e.range.start;
+    let offset=(if reverse{p.range.end}else{p.range.start})-scale*e.range.start;
     if !scale.is_finite()||!offset.is_finite()||scale==0.{return Err("invalid p-curve affine map".into());}
     match &mut p.curve{
         Curve2D::Line{origin,direction}=>{
@@ -269,7 +269,12 @@ fn verify_topology(b:&BRepTopology,frames:&BRepParameterFrames,
         let samples=curve_samples(b,frames,e,tol)?;
         let candidates=edge_index.get(&key).map(Vec::as_slice).unwrap_or(&[]);
         let matching=candidates.iter().copied().filter(|candidate|{
-            candidate.is_closed()==e.is_closed && samples.iter().all(|p|{
+            let topology=candidate.topology_data();
+            let range_matches=match &e.curve{
+                CurveGeometry::BSpline(_)=>same(topology.first,e.range.start,1e-8)&&same(topology.last,e.range.end,1e-8),
+                _=>true,
+            };
+            range_matches && candidate.is_closed()==e.is_closed && samples.iter().all(|p|{
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(||candidate.project(*p).0))
                     .ok().is_some_and(|q|near(*p,q,tol))
             })
@@ -442,7 +447,8 @@ fn curve_samples(b:&BRepTopology,frames:&BRepParameterFrames,e:&BRepEdge,tol:f64
         if !point.is_finite(){return Err("nonfinite source curve sample".into());}
         samples.push(point);
     }
-    let start=b.vertices.iter().find(|v|v.id==e.vertices[0]).ok_or("missing start vertex")?;
+    let start_id=e.vertices.first().ok_or("edge has no explicit start vertex")?;
+    let start=b.vertices.iter().find(|v|v.id==*start_id).ok_or("missing start vertex")?;
     let end=b.vertices.iter().find(|v|v.id==*e.vertices.last().ok_or("missing end vertex")?).ok_or("missing end vertex")?;
     let (a,z)=match e.orientation{Orientation::Forward=>(samples[0],samples[count-1]),Orientation::Reversed=>(samples[count-1],samples[0]),_=>return Err("unknown edge orientation".into())};
     if !near(a,DVec3::from_array(start.point.0),tol)||!near(z,DVec3::from_array(end.point.0),tol){
