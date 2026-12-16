@@ -2147,11 +2147,20 @@ impl MyCadApp {
         if self.explode <= 0.0 { return DVec3::ZERO; }
         let Some((min,max)) = bounds else { return DVec3::ZERO; };
         let Some(part) = self.models.get(index) else { return DVec3::ZERO; };
-        let delta = (part.bounds[0] + part.bounds[1] - min - max) * 0.5;
-        let angle = index as f64 * 2.399963229728653;
-        let fallback = DVec3::new(angle.cos(), angle.sin(), if index % 2 == 0 { 0.5 } else { -0.5 }).normalize();
-        let direction = if delta.length_squared() > 1.0e-12 { delta.normalize() } else { fallback };
-        direction * (max-min).length().max(1.0) * self.explode * (0.35 + 0.25 * (index % 7) as f64 / 6.0)
+        // At full explosion every part occupies its own non-overlapping cell.
+        // The assembly diagonal bounds every individual part extent.
+        let count = self.models.len().max(1);
+        let side = (count as f64).cbrt().ceil() as usize;
+        let layers = count.div_ceil(side * side);
+        let pitch = (max-min).length().max(1.0) * 1.08;
+        let cell = DVec3::new(
+            (index % side) as f64 - (side-1) as f64 * 0.5,
+            ((index / side) % side) as f64 - (side-1) as f64 * 0.5,
+            (index / (side*side)) as f64 - (layers-1) as f64 * 0.5,
+        );
+        let original_center = (part.bounds[0]+part.bounds[1])*0.5;
+        let target = (min+max)*0.5 + cell*pitch;
+        (target-original_center)*self.explode
     }
 
     fn model_bounds(&self) -> Option<(DVec3,DVec3)> {
@@ -2729,7 +2738,7 @@ impl MyCadApp {
             if ui.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).text("爆炸")).changed() {
                 self.section_box = None; self.mark_all_models_dirty(); self.fit_all();
             }
-            if ui.small_button("自动爆炸").clicked() { self.explode = 0.65; self.section_box = None; self.mark_all_models_dirty(); self.fit_all(); }
+            if ui.small_button("自动爆炸").clicked() { self.explode = 1.0; self.section_box = None; self.mark_all_models_dirty(); self.fit_all(); }
             if ui.small_button("复位爆炸").clicked() { self.explode = 0.0; self.section_box = None; self.mark_all_models_dirty(); self.fit_all(); }
             if ui.small_button("适应窗口").clicked() { self.fit_all(); }
         });
