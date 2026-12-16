@@ -1970,7 +1970,17 @@ impl MyCadApp {
         let mut lines = Vec::<GpuVertex>::with_capacity(mesh.edges.len().saturating_mul(2));
         // Smooth fallback normals within a known CAD face, never across
         // topological face boundaries. Unknown face IDs use a crease check.
-        // Indexed mesh adjacency is render-only; it does not alter CAD edge IDs.
+        // Weld exactly coincident positions for render adjacency only. This
+        // reconnects split mesh seams without merging nearby distinct features.
+        let position_key = |p: DVec3| {
+            let bits = |v: f64| if v == 0.0 { 0 } else { v.to_bits() };
+            (bits(p.x), bits(p.y), bits(p.z))
+        };
+        let mut position_ids = std::collections::HashMap::new();
+        let canonical: Vec<usize> = mesh.vertices.iter().enumerate().map(|(i, &p)| {
+            if p.is_finite() { *position_ids.entry(position_key(p)).or_insert(i) } else { i }
+        }).collect();
+        // Render adjacency does not alter CAD edge IDs or picking geometry.
         let mut silhouette_edges = std::collections::HashMap::<(usize, usize), (DVec3, DVec3, Option<u64>, Option<u64>, u32)>::new();
         let mut accumulated_normals = std::collections::HashMap::<(usize, Option<u64>), DVec3>::new();
         for (triangle, indices) in mesh.indices.chunks_exact(3).enumerate() {
@@ -1983,6 +1993,8 @@ impl MyCadApp {
                 let face = mesh.face_ids.get(triangle).copied().filter(|&id| id != 0);
                 let n = weighted.normalize_or_zero();
                 for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
+                    let (a, b) = (canonical[a], canonical[b]);
+                    if a == b { continue; }
                     let key = (a.min(b), a.max(b));
                     let entry = silhouette_edges.entry(key).or_insert((n, DVec3::ZERO, face, None, 0));
                     if entry.4 == 1 {
@@ -2062,7 +2074,9 @@ impl MyCadApp {
         // Only manifold, smooth adjacent triangles are candidates. Sharp
         // topology edges remain in the original authored edge stream.
         for ((a, b), (na, nb, fa, fb, count)) in silhouette_edges {
-            if count != 2 || na.dot(nb) < 0.8660254 || (fa != fb && fa.is_some() && fb.is_some()) {
+            // Across CAD face boundaries require a tighter tangent threshold.
+            let threshold = if fa != fb { 0.98480775 } else { 0.8660254 };
+            if count != 2 || na.dot(nb) < threshold {
                 continue;
             }
             let mut va = Self::make_vertex(mesh.vertices[a], [0.12, 0.14, 0.18, 1.0]);
