@@ -111,6 +111,11 @@ pub struct ConsumedExactGeometry {
     /// Open or sheet OCCT shells recovered from kernel-neutral B-Rep. These
     /// remain distinct from solids and are never promoted to closed volumes.
     pub occt_shells: Vec<Shell>,
+    /// CAD-IR TopologyId to OCCT TShape ID maps. Only unambiguous identities
+    /// that survive OCCT sewing are included.
+    pub occt_face_ids: HashMap<cad_ir::topology::TopologyId, u64>,
+    pub occt_edge_ids: HashMap<cad_ir::topology::TopologyId, u64>,
+    pub occt_vertex_ids: HashMap<cad_ir::topology::TopologyId, u64>,
 }
 
 pub struct ConsumedScene {
@@ -369,6 +374,9 @@ fn record_exact_geometry(
 
     let payload_state = occt_brep_payload(document, geometry_id);
     let mut recovered_shells = Vec::new();
+    let mut recovered_face_ids = HashMap::new();
+    let mut recovered_edge_ids = HashMap::new();
+    let mut recovered_vertex_ids = HashMap::new();
     if matches!(kind, ExactGeometryKind::BRep | ExactGeometryKind::Hybrid)
         && matches!(&payload_state, Ok(None))
     {
@@ -391,6 +399,9 @@ fn record_exact_geometry(
                             occt_solids_cache.insert(geometry_id, recovered.solids);
                         }
                         recovered_shells = recovered.shells;
+                        recovered_face_ids = recovered.face_ids;
+                        recovered_edge_ids = recovered.edge_ids;
+                        recovered_vertex_ids = recovered.vertex_ids;
                         scene.diagnostics.extend(recovered.diagnostics.into_iter().map(|message| {
                             format!("Geometry {:?} B-Rep recovery: {}", geometry_id, message)
                         }));
@@ -447,6 +458,9 @@ fn record_exact_geometry(
         // Shared local-space solids are attached once after traversal.
         occt_solids: Vec::new(),
         occt_shells: recovered_shells,
+        occt_face_ids: recovered_face_ids,
+        occt_edge_ids: recovered_edge_ids,
+        occt_vertex_ids: recovered_vertex_ids,
     });
     Some(scene.exact_geometries.len() - 1)
 }
