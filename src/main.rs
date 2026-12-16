@@ -477,6 +477,7 @@ struct GpuVertex {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct CameraUniform {
     view_projection: [[f32; 4]; 4],
+    inverse_view_projection: [[f32; 4]; 4],
     camera_position: [f32; 4],
     viewport: [f32; 4],
     view_direction: [f32; 4],
@@ -549,6 +550,7 @@ struct VertexOut {
 
 struct Camera {
     view_projection: mat4x4<f32>,
+    inverse_view_projection: mat4x4<f32>,
     camera_position: vec4<f32>,
     viewport: vec4<f32>,
     view_direction: vec4<f32>,
@@ -642,6 +644,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     return shade(in, 1.0);
 }
 
+fn reconstruct_position(pixel: vec2<i32>, dims: vec2<i32>, depth: f32) -> vec3<f32> {
+    let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) / vec2<f32>(dims);
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let world = camera.inverse_view_projection * vec4<f32>(ndc, depth, 1.0);
+    return world.xyz / world.w;
+}
+
 @fragment
 fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
     let clip = camera.view_projection * vec4<f32>(in.world_position, 1.0);
@@ -649,6 +658,17 @@ fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
     let dims = vec2<i32>(textureDimensions(ao_depth));
     let pixel = vec2<i32>((ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * vec2<f32>(dims));
     let center = textureLoad(ao_depth, clamp(pixel, vec2<i32>(0), dims - vec2<i32>(1)), 0);
+    if center >= 1.0 || length(in.normal) < 0.001 {
+        return shade(in, 1.0);
+    }
+    let origin = in.world_position;
+    let n0 = normalize(in.normal);
+    let eye = select(camera.camera_position.xyz - origin, camera.view_direction.xyz, camera.view_direction.w > 0.5);
+    let normal = select(-n0, n0, dot(n0, eye) >= 0.0);
+    let neighbor = clamp(pixel + vec2<i32>(1, 0), vec2<i32>(0), dims - vec2<i32>(1));
+    let pixel_scale = max(length(reconstruct_position(neighbor, dims, center) -
+                                 reconstruct_position(pixel, dims, center)), 0.000001);
+    let radius = pixel_scale * 12.0;
     var occlusion = 0.0;
     var weight = 0.0;
     for (var i = 0u; i < 8u; i += 1u) {
@@ -658,9 +678,13 @@ fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
             let q = pixel + vec2<i32>(round(direction * f32(ring) * 3.0));
             if all(q >= vec2<i32>(0)) && all(q < dims) {
                 let d = textureLoad(ao_depth, q, 0);
-                let delta = center - d;
-                let w = 1.0 - smoothstep(0.002, 0.02, abs(delta));
-                occlusion += smoothstep(0.00002, 0.0003, delta) * w;
+                if d < 1.0 {
+                    let delta = reconstruct_position(q, dims, d) - origin;
+                    let distance = length(delta);
+                    let horizon = dot(normal, delta) / max(distance, 0.000001);
+                    let w = 1.0 - smoothstep(radius * 0.25, radius, distance);
+                    occlusion += smoothstep(0.08, 0.65, horizon) * w;
+                }
                 weight += 1.0;
             }
         }
@@ -2277,10 +2301,14 @@ impl MyCadApp {
             .max(1.0);
         let (view_projection, _) = self.camera.matrices(aspect as f64, radius);
         let columns = view_projection.to_cols_array();
+        let inverse_columns = view_projection.inverse().to_cols_array();
         let camera_position = self.camera.target + self.camera.direction() * self.camera.distance;
         let uniform = CameraUniform {
             view_projection: std::array::from_fn(|column| {
                 std::array::from_fn(|row| columns[column * 4 + row] as f32)
+            }),
+            inverse_view_projection: std::array::from_fn(|column| {
+                std::array::from_fn(|row| inverse_columns[column * 4 + row] as f32)
             }),
             camera_position: [camera_position.x as f32, camera_position.y as f32, camera_position.z as f32, 1.0],
             viewport: [rect.width().max(1.0), rect.height().max(1.0), 1.25, if self.display_mode == DisplayMode::Wireframe { 1.0 } else { 0.0 }],
@@ -3840,7 +3868,7 @@ mod model_tree_tests {
     #[test]
     fn viewport_gpu_layout_matches_shader() {
         assert_eq!(std::mem::size_of::<GpuVertex>(), 48);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 112);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 176);
         assert_eq!(EDGE_BUFFER_LAYOUT[0].as_ref().unwrap().array_stride, 96);
         assert_eq!(EDGE_ATTRIBUTES[5].offset, 80);
     }
