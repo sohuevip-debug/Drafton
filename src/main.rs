@@ -745,7 +745,7 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
     let illumination = select(0.43 * ao + 0.43 * diffuse + 0.14 * fill, 0.60 * ao + 0.28 * diffuse + 0.12 * fill, free);
     // Material colors are linear; the render target handles its own encoding.
     let base = mix(vec3<f32>(0.035), clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.965));
-    let material = select(base, mix(vec3<f32>(dot(base, vec3<f32>(0.2126, 0.7152, 0.0722))), base, vec3<f32>(1.18)), free);
+    let material = base;
     let lit = clamp(material * illumination + vec3<f32>(specular * select(0.65, 0.35, free)),
                     vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(encode_output(lit), in.color.a);
@@ -1135,7 +1135,7 @@ impl CallbackTrait for ViewportCallback {
         encoder: &mut wgpu::CommandEncoder,
         _resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if self.display_mode != DisplayMode::Wireframe {
+        if matches!(self.display_mode, DisplayMode::ShadedWithEdges | DisplayMode::FreeShaded) {
             if let Ok(mut buffers) = self.buffers.lock() {
                 buffers.ensure_ao_depth(device, self.depth_size);
                 if let Some((_, view, _)) = &buffers.ao_depth {
@@ -1175,7 +1175,7 @@ impl CallbackTrait for ViewportCallback {
         let Ok(buffers) = self.buffers.lock() else { return };
         render_pass.set_bind_group(0, &buffers.camera_bind_group, &[]);
         if self.display_mode != DisplayMode::Wireframe {
-            if let Some(ao_group) = &buffers.ao_group {
+            if let Some(ao_group) = buffers.ao_group.as_ref().filter(|_| self.display_mode != DisplayMode::Shaded) {
                 render_pass.set_pipeline(&buffers.triangle_pipeline);
                 render_pass.set_bind_group(1, ao_group, &[]);
             } else {
@@ -1197,7 +1197,7 @@ impl CallbackTrait for ViewportCallback {
                 }
             }
         }
-        if buffers.grid_count > 0 {
+        if buffers.grid_count > 0 && self.display_mode != DisplayMode::Shaded {
             render_pass.set_pipeline(&buffers.grid_pipeline);
             render_pass.set_vertex_buffer(0, buffers.grid_buffer.slice(..));
             render_pass.draw(0..buffers.grid_count, 0..1);
@@ -2381,7 +2381,21 @@ impl MyCadApp {
         );
     }
 
+    fn automatic_part_color(index: usize) -> [f32; 3] {
+        // Golden-angle hue spacing, with bounded saturation and brightness.
+        let h = ((index as f64 * 0.6180339887498949 + 0.57).fract() * 6.0) as f32;
+        let v = [0.88_f32, 0.76, 0.94][index % 3];
+        let c = v * 0.55;
+        let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+        let rgb = match h as u32 { 0 => [c,x,0.0], 1 => [x,c,0.0], 2 => [0.0,c,x], 3 => [0.0,x,c], 4 => [x,0.0,c], _ => [c,0.0,x] };
+        rgb.map(|channel| channel + v - c)
+    }
+
     fn rebuild_gpu_scene(&mut self, rect: Rect) {
+        if (self.last_viewport_mode == DisplayMode::FreeShaded) != (self.display_mode == DisplayMode::FreeShaded) {
+            self.mark_all_models_dirty();
+            self.geometry_dirty = true;
+        }
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
         self.update_camera_uniform(aspect, rect);
         self.last_viewport_size = rect.size();
@@ -2425,7 +2439,7 @@ impl MyCadApp {
             }
             let mesh = &self.meshes[model_index];
             self.model_vertex_cache[model_index] = if self.models.get(model_index).is_some_and(|model| model.visible) {
-                Self::build_model_vertices(mesh, model_index, self.selected_model, self.selected_face, self.selected_edge, &[], None)
+                Self::build_model_vertices(mesh, model_index, self.selected_model, self.selected_face, self.selected_edge, &[], (self.display_mode == DisplayMode::FreeShaded).then(|| Self::automatic_part_color(model_index)))
             } else {
                 (Vec::new(), Vec::new())
             };
@@ -3951,6 +3965,16 @@ mod model_tree_tests {
         assert_eq!(MyCadApp::srgb_to_linear(0.0), 0.0);
         assert!((MyCadApp::srgb_to_linear(1.0) - 1.0).abs() < 1.0e-6);
         assert!((MyCadApp::srgb_to_linear(0.5) - 0.21404114).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn automatic_part_colors_are_stable_and_distinct() {
+        let colors: Vec<_> = (0..24).map(MyCadApp::automatic_part_color).collect();
+        for (i, color) in colors.iter().enumerate() {
+            assert_eq!(*color, MyCadApp::automatic_part_color(i));
+            assert!(color.iter().all(|v| (0.0..=1.0).contains(v)));
+            if i > 0 { assert_ne!(*color, colors[i-1]); }
+        }
     }
 
     #[test]
