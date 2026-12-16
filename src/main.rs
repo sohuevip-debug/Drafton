@@ -3300,23 +3300,23 @@ impl eframe::App for MyCadApp {
                                                 .collect::<Vec<_>>();
                                             if mapped_topology_faces.is_empty() {
                                                 if let Some(document) = self.ir_document.as_deref() {
-                                                if let Some(geometry) = document.geometries.get(&exact.geometry_id) {
-                                                    if let cad_ir::GeometryData::Hybrid {
-                                                        triangle_face_map, ..
-                                                    } = &geometry.data
-                                                    {
-                                                        if let Some(viewport_mesh) = self.meshes.get(model_index) {
-                                                            for (triangle_index, viewport_face_id) in viewport_mesh.face_ids.iter().enumerate() {
-                                                                if *viewport_face_id == selected_face_id {
-                                                                    if let Some(Some(topology_id)) = triangle_face_map.get(triangle_index) {
-                                                                        mapped_topology_faces.push(*topology_id);
+                                                    if let Some(geometry) = document.geometries.get(&exact.geometry_id) {
+                                                        if let cad_ir::GeometryData::Hybrid {
+                                                            triangle_face_map, ..
+                                                        } = &geometry.data
+                                                        {
+                                                            if let Some(viewport_mesh) = self.meshes.get(model_index) {
+                                                                for (triangle_index, viewport_face_id) in viewport_mesh.face_ids.iter().enumerate() {
+                                                                    if *viewport_face_id == selected_face_id {
+                                                                        if let Some(Some(topology_id)) = triangle_face_map.get(triangle_index) {
+                                                                            mapped_topology_faces.push(*topology_id);
+                                                                        }
                                                                     }
                                                                 }
                                                             }
                                                         }
                                                     }
                                                 }
-                                            }
                                             }
                                             mapped_topology_faces.sort_unstable();
                                             mapped_topology_faces.dedup();
