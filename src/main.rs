@@ -665,7 +665,7 @@ fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
     if center >= 1.0 || length(in.normal) < 0.001 {
         return shade(in, 1.0);
     }
-    let origin = reconstruct_position(pixel, dims, center);
+    let origin = in.world_position;
     let n0 = normalize(in.normal);
     let eye = select(camera.camera_position.xyz - origin, camera.view_direction.xyz, camera.view_direction.w > 0.5);
     let normal = select(-n0, n0, dot(n0, eye) >= 0.0);
@@ -673,6 +673,10 @@ fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
     let pixel_scale = max(length(reconstruct_position(neighbor, dims, center) -
                                  reconstruct_position(pixel, dims, center)), 0.000001);
     let radius = pixel_scale * 12.0;
+    // Reject MSAA edge fragments whose single-sample depth belongs to another surface.
+    if length(reconstruct_position(pixel, dims, center) - origin) > radius * 0.5 {
+        return shade(in, 1.0);
+    }
     var occlusion = 0.0;
     var weight = 0.0;
     for (var i = 0u; i < 8u; i += 1u) {
@@ -688,13 +692,15 @@ fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
                     let horizon = dot(normal, delta) / max(distance, 0.000001);
                     let w = 1.0 - smoothstep(radius * 0.25, radius, distance);
                     let bias = smoothstep(pixel_scale * 0.5, pixel_scale * 1.5, distance);
-                    occlusion += smoothstep(0.08, 0.65, horizon) * w * bias;
+                    let radial_weight = 1.0 / f32(ring);
+                    occlusion += smoothstep(0.08, 0.65, horizon) * w * bias * radial_weight;
                 }
-                weight += 1.0;
+                weight += 1.0 / f32(ring);
             }
         }
     }
-    return shade(in, 1.0 - 0.65 * occlusion / max(weight, 1.0));
+    let ao = clamp(1.0 - 0.65 * occlusion / max(weight, 1.0), 0.35, 1.0);
+    return shade(in, ao);
 }
 
 fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
