@@ -1,0 +1,81 @@
+name: Navifuse Windows x64 Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: navifuse-windows-x64-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Navifuse (Windows x64 MSVC)
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure private Git dependency authentication
+        shell: pwsh
+        env:
+          PRIVATE_DEPS_TOKEN: ${{ secrets.PRIVATE_DEPS_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_DEPS_TOKEN)) {
+            throw "PRIVATE_DEPS_TOKEN is missing. This repository already uses this secret for private cad-IR dependencies."
+          }
+          $credential = "x-access-token:$env:PRIVATE_DEPS_TOKEN"
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($credential))
+          $header = "AUTHORIZATION: basic $encoded"
+          git config --global --replace-all http.https://github.com/.extraheader $header
+          if ($LASTEXITCODE -ne 0) { throw "Failed to configure authenticated GitHub HTTP header." }
+
+      - name: Verify private cad-IR access
+        shell: pwsh
+        run: |
+          git ls-remote https://github.com/sohuevip-debug/cad-IR.git HEAD | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Private cad-IR access check failed." }
+          Write-Host "Private cad-IR access verified."
+
+      - name: Install Rust 1.95 (MSVC)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-msvc
+
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+          rustup show
+        shell: pwsh
+
+      - name: Build workspace application
+        run: cargo build --workspace --release --target x86_64-pc-windows-msvc --bin navifuse
+        shell: pwsh
+
+      - name: Upload Navifuse executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: navifuse-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/navifuse.exe
+          if-no-files-found: error
+          compression-level: 6

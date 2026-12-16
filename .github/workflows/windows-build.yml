@@ -1,0 +1,167 @@
+name: Navifuse Windows x64 Build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      build_reason:
+        description: "Optional note for this manual build"
+        required: false
+        type: string
+        default: "Manual build"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: navifuse-windows-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-x64:
+    name: Build Navifuse (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+        with:
+          # Do not leave checkout's own Authorization extraheader in .git/config.
+          # The following step installs the single token header used for private deps.
+          persist-credentials: false
+
+      - name: Configure private GitHub authentication
+        shell: pwsh
+        env:
+          PRIVATE_DEPS_TOKEN: ${{ secrets.PRIVATE_DEPS_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_DEPS_TOKEN)) {
+            throw "Missing PRIVATE_DEPS_TOKEN. Add a GitHub token with read access to the private cad-IR repository as a repository Actions secret."
+          }
+
+          $credential = "x-access-token:$env:PRIVATE_DEPS_TOKEN"
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($credential))
+          $header = "AUTHORIZATION: basic $encoded"
+          git config --global --replace-all http.https://github.com/.extraheader $header
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to configure authenticated GitHub HTTP header."
+          }
+
+          git config --global --get-all http.https://github.com/.extraheader *> $null
+          if ($LASTEXITCODE -ne 0) {
+            throw "Authenticated GitHub HTTP header was not persisted."
+          }
+
+      - name: Verify private cad-IR access
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git ls-remote https://github.com/sohuevip-debug/cad-IR.git HEAD | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            throw "Cannot authenticate to private cad-IR. Check PRIVATE_DEPS_TOKEN access to sohuevip-debug/cad-IR."
+          }
+          Write-Host "Private cad-IR access verified."
+
+      - name: Install required Rust 1.95 toolchain and cache
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: 1.95.0
+          target: x86_64-pc-windows-msvc
+
+      # cadrum's OCCT build script uses this exact target-local install/source directory.
+      # Restore it explicitly: the generic Rust cache does not reliably preserve this
+      # large native dependency directory between fresh GitHub-hosted runners.
+      - name: Restore OCCT 8.0.2 native build cache
+        id: occt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: target/occt-8_0_2_rev0-x86_64_pc_windows_msvc_MD
+          key: ${{ runner.os }}-occt-8.0.2-rev0-x64-vs18-msvc-md-static-cadrum-46ee649bb41d-v2
+
+      - name: Show build environment
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          rustup show
+
+      - name: Build release executable
+        run: cargo build --workspace --release --target x86_64-pc-windows-msvc --bin navifuse
+
+      # Save even when a later Rust/C++ consumer compilation fails: OCCT itself may
+      # already have completed successfully. Validate the installed headers, libs,
+      # and CMake package before saving so a partial native build is never cached.
+      - name: Validate OCCT cache candidate
+        id: occt-ready
+        if: always() && steps.occt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = "target/occt-8_0_2_rev0-x86_64_pc_windows_msvc_MD"
+          $required = @(
+            "$root/inc/Standard.hxx",
+            "$root/win64/vc14/lib/TKernel.lib",
+            "$root/LICENSE_LGPL_21.txt",
+            "$root/OCCT_LGPL_EXCEPTION.txt",
+            "$root/occt-8.0.2_rev0-x86_64_pc_windows_msvc_MD",
+            "$root/OCCT-8_0_2"
+          )
+          $missing = @($required | Where-Object { !(Test-Path $_) })
+          if ($missing.Count -eq 0) {
+            "ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            Write-Host "OCCT installation is complete; eligible for cache save."
+          } else {
+            "ready=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            Write-Host "OCCT installation is incomplete; cache will not be saved."
+            $missing | ForEach-Object { Write-Host "Missing: $_" }
+          }
+
+      - name: Save OCCT 8.0.2 native build cache
+        if: always() && steps.occt-cache.outputs.cache-hit != 'true' && steps.occt-ready.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/occt-8_0_2_rev0-x86_64_pc_windows_msvc_MD
+          key: ${{ runner.os }}-occt-8.0.2-rev0-x64-vs18-msvc-md-static-cadrum-46ee649bb41d-v2
+
+      - name: Prepare build output
+        shell: pwsh
+        if: success()
+        env:
+          BUILD_REASON: ${{ inputs.build_reason }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "target/x86_64-pc-windows-msvc/release/navifuse.exe"
+          if (!(Test-Path $exe)) {
+            throw "Expected executable was not produced: $exe"
+          }
+
+          New-Item -ItemType Directory -Force -Path "navifuse" | Out-Null
+          Copy-Item $exe "navifuse/navifuse.exe" -Force
+
+          @(
+            "Product: Navifuse"
+            "Target: x86_64-pc-windows-msvc"
+            "Profile: release"
+            "Commit: ${{ github.sha }}"
+            "Branch: ${{ github.ref_name }}"
+            "Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            "Build reason: $env:BUILD_REASON"
+            "Built at (UTC): $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+          ) | Set-Content -Path "navifuse/BUILD_INFO.txt" -Encoding utf8
+
+      - name: Upload Windows x64 artifact
+        if: success()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Navifuse-Windows-x86_64
+          path: |
+            navifuse/navifuse.exe
+            navifuse/BUILD_INFO.txt
+          if-no-files-found: error
+          retention-days: 14

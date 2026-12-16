@@ -1,0 +1,107 @@
+name: Windows Rust build
+
+# Automatic compilation is intentionally paused during the current source-migration pass.
+# Run manually with workflow_dispatch when the user explicitly requests validation.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: navifuse-windows-build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - name: Checkout repository without third-party actions
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git init
+          if ($LASTEXITCODE -ne 0) { throw "git init failed" }
+          git remote add origin "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git"
+          if ($LASTEXITCODE -ne 0) { throw "git remote add failed" }
+          git fetch --no-tags --depth=1 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git checkout failed" }
+          git config core.longpaths true
+          if ($LASTEXITCODE -ne 0) { throw "git config failed" }
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          rustup toolchain install 1.95 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "Rust 1.95 installation failed" }
+          rustup default 1.95
+          if ($LASTEXITCODE -ne 0) { throw "Rust default toolchain selection failed" }
+          rustc --version
+          cargo --version
+
+      - name: Configure private Git dependency authentication
+        shell: pwsh
+        env:
+          PRIVATE_DEPS_TOKEN: ${{ secrets.PRIVATE_DEPS_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_DEPS_TOKEN)) {
+            throw "Repository secret PRIVATE_DEPS_TOKEN is missing or empty."
+          }
+          $credential = "x-access-token:$env:PRIVATE_DEPS_TOKEN"
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($credential))
+          "GIT_CONFIG_COUNT=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $encoded" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Private Git dependency authentication configured (token value hidden)."
+
+      - name: Check all workspace targets
+        shell: pwsh
+        run: |
+          cargo check --workspace --all-targets
+          if ($LASTEXITCODE -ne 0) { throw "cargo check failed" }
+
+      - name: Run workspace tests
+        shell: pwsh
+        run: |
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+
+      - name: Build release executable
+        shell: pwsh
+        run: |
+          cargo build --release --bin navifuse
+          if ($LASTEXITCODE -ne 0) { throw "release build failed" }
+          if (!(Test-Path target\release\navifuse.exe)) { throw "release executable was not produced" }
+
+      - name: Stage Windows executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path navifuse | Out-Null
+          Copy-Item target\release\navifuse.exe navifuse\navifuse.exe -Force
+          @(
+            "Source commit: $env:GITHUB_SHA"
+            "Workflow run: $env:GITHUB_RUN_ID"
+            "Configuration: release"
+            "Target: x86_64-pc-windows-msvc"
+            "RVM parser: in-process Rust"
+            "Built at (UTC): $(Get-Date -AsUTC -Format o)"
+          ) | Set-Content -Path navifuse\BUILD_INFO.txt -Encoding utf8
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Navifuse-Windows-x86_64
+          path: |
+            navifuse/navifuse.exe
+            navifuse/BUILD_INFO.txt
+          if-no-files-found: error
+          retention-days: 14

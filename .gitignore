@@ -1,0 +1,17 @@
+/target
+*.step
+*.stp
+*.brep
+*.glb
+*.stl
+*.log
+*.tmp
+
+# Unreferenced design drafts / legacy launcher (not application source)
+/logo1.png
+/logo2.png
+/navifuse/
+/IR-CONSUMER-MIGRATION.md
+
+# Throwaway diagnostics
+**/examples/diag*.rs
