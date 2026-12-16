@@ -128,7 +128,7 @@ jobs:
             "$root/win64/vc14/lib/TKernel.lib",
             "$root/LICENSE_LGPL_21.txt",
             "$root/OCCT_LGPL_EXCEPTION.txt",
-            "$root/occt-8.0.2_rev0-x86_64_pc_windows_msvc_MD",
+            "$root/occt-8_0_2_rev0-x86_64_pc_windows_msvc_MD",
             "$root/OCCT-8_0_2"
           )
           $missing = @($required | Where-Object { !(Test-Path $_) })
