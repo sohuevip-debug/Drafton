@@ -57,7 +57,12 @@ pub fn recover_brep(
         .collect();
     let mut edges = HashMap::<TopologyId, Edge>::new();
     for edge in &brep.edges {
-        match build_edge(edge, &vertex_points, tolerance) {
+        match build_edge(edge, &vertex_points, tolerance)
+            .and_then(|value| {
+                validate_edge_vertex_incidence(edge, &value, &vertex_points, tolerance)?;
+                Ok(value)
+            })
+        {
             Ok(value) => { edges.insert(edge.id, value); }
             Err(reason) => result.diagnostics.push(format!(
                 "Edge {} not recoverable: {reason}", edge.id.0
@@ -235,6 +240,13 @@ fn build_edge(
                     circle = circle.rotate(center, axis, angle);
                     Ok(circle)
                 }
+                [] if source.is_closed
+                    && (range.end - range.start - std::f64::consts::TAU).abs() <= 1.0e-6 =>
+                {
+                    Edge::circle(*radius, axis)
+                        .map(|edge| edge.translate(center))
+                        .map_err(|error| format!("OCCT circle constructor: {error:?}"))
+                }
                 [start_id, end_id] if !source.is_closed => {
                     let start = *vertices.get(start_id)
                         .ok_or_else(|| format!("missing start vertex {}", start_id.0))?;
@@ -265,6 +277,41 @@ fn build_edge(
             Err("ellipse major-axis direction and parameter frame are absent; exact trimmed arc cannot be inferred safely".into()),
         CurveGeometry::Other { type_name } =>
             Err(format!("unsupported source curve family '{type_name}'")),
+    }
+}
+
+fn validate_edge_vertex_incidence(
+    source: &cad_ir::topology::BRepEdge,
+    edge: &Edge,
+    vertices: &HashMap<TopologyId, DVec3>,
+    tolerance: f64,
+) -> Result<(), String> {
+    let points: Result<Vec<DVec3>, _> = source.vertices.iter()
+        .map(|id| vertices.get(id).copied()
+            .ok_or_else(|| format!("edge {} references missing vertex {}", source.id.0, id.0)))
+        .collect();
+    let points = points?;
+    match points.as_slice() {
+        [] => Ok(()),
+        [point] => {
+            if (edge.start_point() - *point).length() <= tolerance
+                && (edge.end_point() - *point).length() <= tolerance
+            {
+                Ok(())
+            } else {
+                Err("closed/degenerate edge endpoints do not coincide with its single source vertex".into())
+            }
+        }
+        [start, end] => {
+            if (edge.start_point() - *start).length() <= tolerance
+                && (edge.end_point() - *end).length() <= tolerance
+            {
+                Ok(())
+            } else {
+                Err("OCCT edge endpoints disagree with the source topological vertices".into())
+            }
+        }
+        _ => Err("edge has more than two endpoint vertices".into()),
     }
 }
 
