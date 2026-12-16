@@ -587,6 +587,10 @@ fn vs_edge(
     out.world_position = vec3<f32>(0.0);
     // Generated smooth-surface silhouette candidates carry two face normals.
     // Authored topology edges have zero flags and remain visible.
+    if adjacent_a.w > 0.5 && adjacent_a.w < 1.5 && camera.viewport.w > 0.5 {
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
     if adjacent_a.w > 0.5 && (adjacent_a.w < 1.5 || camera.viewport.w < 0.5) {
         let midpoint = (start.xyz + finish.xyz) * 0.5;
         let eye = select(camera.camera_position.xyz - midpoint,
@@ -656,16 +660,16 @@ fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
     let clip = camera.view_projection * vec4<f32>(in.world_position, 1.0);
     let ndc = clip.xyz / clip.w;
     let dims = vec2<i32>(textureDimensions(ao_depth));
-    let pixel = vec2<i32>((ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * vec2<f32>(dims));
+    let pixel = clamp(vec2<i32>((ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
     let center = textureLoad(ao_depth, clamp(pixel, vec2<i32>(0), dims - vec2<i32>(1)), 0);
     if center >= 1.0 || length(in.normal) < 0.001 {
         return shade(in, 1.0);
     }
-    let origin = in.world_position;
+    let origin = reconstruct_position(pixel, dims, center);
     let n0 = normalize(in.normal);
     let eye = select(camera.camera_position.xyz - origin, camera.view_direction.xyz, camera.view_direction.w > 0.5);
     let normal = select(-n0, n0, dot(n0, eye) >= 0.0);
-    let neighbor = clamp(pixel + vec2<i32>(1, 0), vec2<i32>(0), dims - vec2<i32>(1));
+    let neighbor = pixel + vec2<i32>(1, 0);
     let pixel_scale = max(length(reconstruct_position(neighbor, dims, center) -
                                  reconstruct_position(pixel, dims, center)), 0.000001);
     let radius = pixel_scale * 12.0;
@@ -683,7 +687,8 @@ fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
                     let distance = length(delta);
                     let horizon = dot(normal, delta) / max(distance, 0.000001);
                     let w = 1.0 - smoothstep(radius * 0.25, radius, distance);
-                    occlusion += smoothstep(0.08, 0.65, horizon) * w;
+                    let bias = smoothstep(pixel_scale * 0.5, pixel_scale * 1.5, distance);
+                    occlusion += smoothstep(0.08, 0.65, horizon) * w * bias;
                 }
                 weight += 1.0;
             }
