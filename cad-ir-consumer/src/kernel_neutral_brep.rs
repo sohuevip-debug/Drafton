@@ -20,6 +20,11 @@ pub struct RecoveredBrep {
     pub diagnostics: Vec<String>,
     pub source_faces: usize,
     pub recovered_faces: usize,
+    /// Source CAD-IR topology IDs mapped to stable-in-session OCCT TShape IDs.
+    /// Entries are emitted only when sewing preserved an unambiguous TShape.
+    pub face_ids: HashMap<TopologyId, u64>,
+    pub edge_ids: HashMap<TopologyId, u64>,
+    pub vertex_ids: HashMap<TopologyId, u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,6 +117,9 @@ pub fn recover_brep(
         match build_solid_from_shell(shell_id, brep, &faces, tolerance) {
             Ok(value) => {
                 if value.is_valid() {
+                    record_solid_topology_map(
+                        &value, shell, brep, &faces, &edges, &vertex_points, tolerance, &mut result,
+                    );
                     result.solids.push(value);
                 } else {
                     result.diagnostics.push(format!("Solid {} failed OCCT BRepCheck validation.", solid.id.0));
@@ -140,7 +148,12 @@ pub fn recover_brep(
         };
         owned_shells.insert(shell.id);
         match build_solid_from_shell(shell.id, brep, &faces, tolerance) {
-            Ok(value) if value.is_valid() => result.solids.push(value),
+            Ok(value) if value.is_valid() => {
+                record_solid_topology_map(
+                    &value, shell, brep, &faces, &edges, &vertex_points, tolerance, &mut result,
+                );
+                result.solids.push(value);
+            },
             Ok(_) => result.diagnostics.push(format!("Region {} produced an invalid OCCT solid.", region.id.0)),
             Err(reason) => result.diagnostics.push(format!("Region {} not recovered: {reason}", region.id.0)),
         }
@@ -627,6 +640,59 @@ fn build_solid_from_shell(
         .collect();
     Solid::sew(face_refs?, tolerance)
         .map_err(|error| format!("OCCT sewing/solid construction: {error:?}"))
+}
+
+fn record_solid_topology_map(
+    solid: &Solid,
+    shell: &cad_ir::topology::BRepShell,
+    brep: &BRepTopology,
+    source_faces: &HashMap<TopologyId, Face>,
+    source_edges: &HashMap<TopologyId, Edge>,
+    source_vertices: &HashMap<TopologyId, DVec3>,
+    tolerance: f64,
+    result: &mut RecoveredBrep,
+) {
+    let output_faces: HashSet<u64> = solid.iter_face().map(|face| face.id()).collect();
+    let output_edges: HashSet<u64> = solid.iter_edge().map(|edge| edge.id()).collect();
+    let output_vertices: Vec<_> = solid.iter_vertex()
+        .map(|vertex| (vertex.id(), vertex.point()))
+        .collect();
+
+    for source_id in &shell.faces {
+        if let Some(face) = source_faces.get(source_id) {
+            let occt_id = face.id();
+            if output_faces.contains(&occt_id) {
+                result.face_ids.insert(*source_id, occt_id);
+            }
+        }
+    }
+    for source_edge in &brep.edges {
+        if let Some(edge) = source_edges.get(&source_edge.id) {
+            let occt_id = edge.id();
+            if output_edges.contains(&occt_id) {
+                result.edge_ids.insert(source_edge.id, occt_id);
+            }
+        }
+    }
+
+    // Vertex TShape IDs are mapped by unique point coincidence only. If two
+    // source or OCCT vertices occupy the same point (common at seams), the
+    // mapping is intentionally omitted rather than guessed.
+    for source_vertex in &brep.vertices {
+        let Some(point) = source_vertices.get(&source_vertex.id) else { continue; };
+        let source_matches = brep.vertices.iter()
+            .filter(|candidate| {
+                source_vertices.get(&candidate.id)
+                    .is_some_and(|other| (*other - *point).length() <= tolerance)
+            })
+            .count();
+        let output_matches: Vec<_> = output_vertices.iter()
+            .filter(|(_, other)| (*other - *point).length() <= tolerance)
+            .collect();
+        if source_matches == 1 && output_matches.len() == 1 {
+            result.vertex_ids.insert(source_vertex.id, output_matches[0].0);
+        }
+    }
 }
 
 fn build_open_shell(
