@@ -5,7 +5,7 @@
 //! Never substitute a partial solid for an entire source geometry.
 use std::collections::{BTreeMap,BTreeSet,HashMap,HashSet};
 use cad_ir::topology::*;
-use cadrum::{DVec3,Edge,Face,Shape,ShapeKind,Shell,Solid,SurfaceKind};
+use cadrum::{DVec3,Edge,Face,Shape,ShapeKind,ShapeOrientation,Shell,Solid,SurfaceKind};
 use crate::step_brep;
 
 type R<T> = Result<T,String>;
@@ -235,7 +235,55 @@ fn verify_region(b:&BRepTopology,frames:&BRepParameterFrames,group:&step_brep::R
     let mut actual=shells.iter().map(|s|{let mut ids=s.children().into_iter().filter(|f|f.kind()==ShapeKind::Face).map(|f|f.id()).collect::<Vec<_>>();ids.sort_unstable();ids}).collect::<Vec<_>>();
     expected.sort();actual.sort();
     if expected!=actual{return Err("OCCT changed shell/face ownership".into());}
+    if let Some(expected_volume)=planar_region_volume(b,group)? {
+        let volume=solid.volume();
+        if expected_volume<=0.0 || !same(volume,expected_volume,(expected_volume.abs()*1e-7).max(tol.powi(3))){
+            return Err(format!("planar region signed volume changed: source {expected_volume}, OCCT {volume}"));
+        }
+    }
     Ok(())
+}
+
+/// Divergence-theorem volume for all-line planar boundaries, including
+/// negative inner-shell and hole contributions. This is a verification
+/// calculation only; it never creates faceted or Boolean-subtracted geometry.
+fn planar_region_volume(b:&BRepTopology,group:&step_brep::RegionSpec)->R<Option<f64>>{
+    let mut volume=0.0;
+    let reference=b.vertices.first().map(|v|DVec3::from_array(v.point.0)).ok_or("no volume reference point")?;
+    for sid in std::iter::once(group.outer).chain(group.voids.iter().copied()){
+        let shell=b.shells.iter().find(|s|s.id==sid).ok_or("missing source shell")?;
+        for id in &shell.faces{
+            let f=b.faces.iter().find(|f|f.id==*id).ok_or("missing face")?;
+            if !matches!(&f.surface,SurfaceGeometry::Plane{..}){return Ok(None);}
+            let mut loops=Vec::<Vec<(TopologyId,Orientation)>>::new();
+            for l in b.loops.iter().filter(|l|l.face==f.id){
+                let mut uses=Vec::new();
+                for id in &l.coedges{
+                    let c=b.coedges.iter().find(|c|c.id==*id).ok_or("missing coedge")?;
+                    uses.push((c.edge,c.orientation));
+                }
+                loops.push(uses);
+            }
+            if loops.is_empty(){for id in &f.wires{
+                let w=b.wires.iter().find(|w|w.id==*id).ok_or("missing wire")?;
+                loops.push(w.edge_uses.iter().map(|u|(u.edge,u.orientation)).collect());
+            }}
+            for uses in loops{
+                let mut p=Vec::new();
+                for (id,o) in uses{
+                    let e=b.edges.iter().find(|e|e.id==id).ok_or("missing edge")?;
+                    if !matches!(&e.curve,CurveGeometry::Line{..}){return Ok(None);}
+                    let start=e.oriented_start_vertex(o).ok_or("missing oriented start vertex")?;
+                    let v=b.vertices.iter().find(|v|v.id==start).ok_or("missing vertex")?;
+                    p.push(DVec3::from_array(v.point.0)-reference);
+                }
+                if p.len()<3{return Err("planar polygon has fewer than three edges".into());}
+                let sign=if f.orientation==Orientation::Forward{1.0}else{-1.0};
+                for i in 1..p.len()-1{volume+=sign*p[0].dot(p[i].cross(p[i+1]))/6.0;}
+            }
+        }
+    }
+    Ok(Some(volume))
 }
 
 fn curve_samples(b:&BRepTopology,frames:&BRepParameterFrames,e:&BRepEdge,tol:f64)->R<Vec<DVec3>>{
@@ -331,6 +379,17 @@ fn verify_surface(f:&BRepFace,frames:&BRepParameterFrames,face:&Face,tol:f64)->R
         _=>false,
     };
     if !check{return Err("analytic surface type/parameters changed".into());}
+    if let SurfaceGeometry::Plane{normal,..}=&f.surface {
+        let source_normal=DVec3::from_array(normal.0).normalize()
+            *if f.orientation==Orientation::Forward{1.0}else{-1.0};
+        let actual_normal=s.axis_z*match Shape::from_face(face).orientation(){
+            ShapeOrientation::Forward=>1.0,ShapeOrientation::Reversed=>-1.0,
+            _=>return Err("final planar face orientation is not explicit".into()),
+        };
+        if source_normal.dot(actual_normal)<1.0-1e-8 {
+            return Err("effective planar face orientation changed".into());
+        }
+    }
     if let Some(frame)=frames.surfaces.get(&f.id){
         if !near(s.axis_x,DVec3::from_array(frame.x.0),1e-8)||!near(s.axis_z,DVec3::from_array(frame.z.0),1e-8){
             return Err("source surface parameter frame changed".into());
@@ -365,4 +424,25 @@ fn verify_pcurves(source:&BRepFace,face:&Face,map:&HashMap<TopologyId,u64>)->R<(
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod curve_tests{
+    use super::*;
+    #[test]
+    fn framed_ellipse_preserves_major_axis_and_trim(){
+        let frame=ParameterFrame3{x:Direction3([0.,1.,0.]),z:Direction3([0.,0.,1.])};
+        let mut frames=BRepParameterFrames::default();let id=TopologyId(3);
+        frames.curves.insert(id,frame);
+        let mut b=BRepTopology{vertices:vec![],edges:vec![],wires:vec![],loops:vec![],coedges:vec![],faces:vec![],shells:vec![],solids:vec![],regions:vec![],bodies:vec![],compounds:vec![]};
+        b.vertices.push(BRepVertex{id:TopologyId(1),point:Point3([0.,3.,0.]),tolerance:1e-7});
+        b.vertices.push(BRepVertex{id:TopologyId(2),point:Point3([-2.,0.,0.]),tolerance:1e-7});
+        let e=BRepEdge{id,vertices:vec![TopologyId(1),TopologyId(2)],curve:CurveGeometry::Ellipse{center:Point3([0.,0.,0.]),axis:frame.z,major_radius:3.,minor_radius:2.},
+            range:ParameterRange{start:0.,end:std::f64::consts::FRAC_PI_2},orientation:Orientation::Forward,tolerance:1e-7,is_closed:false};
+        let samples=curve_samples(&b,&frames,&e,1e-7).unwrap();
+        assert!(near(samples[0],DVec3::new(0.,3.,0.),1e-7));
+        assert!(near(samples[8],DVec3::new(-2f64.sqrt(),3./2f64.sqrt(),0.),1e-7));
+        assert!(curve_samples(&b,&BRepParameterFrames::default(),&e,1e-7).is_err());
+    }
 }
