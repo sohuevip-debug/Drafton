@@ -1948,10 +1948,15 @@ impl MyCadApp {
         self.render_dirty = true;
     }
 
+    fn srgb_to_linear(value: f32) -> f32 {
+        let v = value.clamp(0.0, 1.0);
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }
+
     fn make_vertex(point: DVec3, color: [f32; 4]) -> GpuVertex {
         GpuVertex {
             world_position: [point.x as f32, point.y as f32, point.z as f32, 1.0],
-            color,
+            color: [Self::srgb_to_linear(color[0]), Self::srgb_to_linear(color[1]), Self::srgb_to_linear(color[2]), color[3]],
             normal: [0.0; 4],
         }
     }
@@ -2032,13 +2037,13 @@ impl MyCadApp {
                 .map(|c| c.to_linear()).unwrap_or([0.78, 0.81, 0.86]);
             // Appearance Profiler override (muted: preserves shading, applies to all faces of the model).
             if let Some(tint) = color_override {
-                color = [tint[0], tint[1], tint[2]];
+                color = tint.map(Self::srgb_to_linear);
             }
             if selected_model == Some(model_index) && selected_face == Some(face_id) {
-                color = [1.0, 0.58, 0.12];
+                color = [1.0, 0.58, 0.12].map(Self::srgb_to_linear);
             }
             if clash_triangles.binary_search(&triangle).is_ok() {
-                color = [1.0, 0.18, 0.72];
+                color = [1.0, 0.18, 0.72].map(Self::srgb_to_linear);
             }
             let normal_at = |index: usize| {
                 let supplied = (mesh.normals.len() == mesh.vertices.len())
@@ -3665,6 +3670,13 @@ mod model_tree_tests {
         let mut item = model(hierarchy, name);
         item.hierarchy_keys = keys.iter().map(|key| (*key).to_string()).collect();
         item
+    }
+
+    #[test]
+    fn viewport_srgb_conversion_reference_values() {
+        assert_eq!(MyCadApp::srgb_to_linear(0.0), 0.0);
+        assert!((MyCadApp::srgb_to_linear(1.0) - 1.0).abs() < 1.0e-6);
+        assert!((MyCadApp::srgb_to_linear(0.5) - 0.21404114).abs() < 1.0e-6);
     }
 
     #[test]
