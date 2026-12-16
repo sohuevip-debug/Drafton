@@ -443,6 +443,69 @@ fn verify_surface(f:&BRepFace,frames:&BRepParameterFrames,face:&Face,tol:f64)->R
     Ok(())
 }
 
+/// Sufficient mathematical equivalence checks, independent of display samples.
+/// Equal B-spline bases permit a common rational weight factor. Linear
+/// polynomial functions are represented exactly by their Greville coefficients.
+/// A different knot insertion/degree elevation is conservatively rejected
+/// until a common-basis conversion is available.
+fn verify_pcurve_basis(source:&EdgeOnFace,actual:&cadrum::PCurveData)->R<()>{
+    if !actual.nurbs_found || actual.periodic || actual.control_points.is_empty()
+        || !same(actual.first,source.range.start,1e-8)||!same(actual.last,source.range.end,1e-8) {
+        return Err("missing exact UV basis or changed edge parameter domain".into());
+    }
+    let eq=|a:f64,b:f64|same(a,b,1e-9*(1.+a.abs().max(b.abs())));
+    let n=actual.control_points.len();
+    let degree=actual.degree as usize;
+    if degree==0||degree>=n||actual.knots.len()!=actual.multiplicities.len(){
+        return Err("invalid returned UV spline basis".into());
+    }
+    let mut knots=Vec::new();
+    for (k,m) in actual.knots.iter().zip(&actual.multiplicities){
+        if *m<=0||*m as usize>degree+1||!k.is_finite(){return Err("invalid UV knot multiplicity".into());}
+        knots.extend(std::iter::repeat_n(*k,*m as usize));
+    }
+    if knots.len()!=n+degree+1||knots.windows(2).any(|w|w[0]>w[1]){
+        return Err("invalid expanded UV knots".into());
+    }
+    let weights=if actual.weights.is_empty(){vec![1.;n]}else{actual.weights.clone()};
+    if weights.len()!=n||weights.iter().any(|w|!w.is_finite()||*w<=0.){
+        return Err("invalid returned UV weights".into());
+    }
+    match &source.curve{
+        Curve2D::Line{origin,direction}=>{
+            if weights.iter().any(|w|!eq(*w/weights[0],1.)){return Err("rational UV line has nonuniform weights".into());}
+            let span=actual.basis_last-actual.basis_first;
+            if span<=0.||!span.is_finite(){return Err("invalid UV line basis domain".into());}
+            for j in 0..n{
+                let g=knots[j+1..j+degree+1].iter().sum::<f64>()/degree as f64;
+                let t=source.range.start+(g-actual.basis_first)/span*(source.range.end-source.range.start);
+                let p=actual.control_points[j];
+                if !eq(p.x,origin.0[0]+direction.0[0]*t)||!eq(p.y,origin.0[1]+direction.0[1]*t){
+                    return Err("UV line polynomial coefficients differ".into());
+                }
+            }
+        },
+        Curve2D::BSpline(c)=>{
+            if c.periodic||c.degree as usize!=degree||c.control_points.len()!=n
+                ||c.knots.len()!=actual.knots.len()||c.multiplicities.len()!=actual.multiplicities.len()
+                ||!c.knots.iter().zip(&actual.knots).all(|(a,b)|eq(*a,*b))
+                ||!c.multiplicities.iter().zip(&actual.multiplicities).all(|(a,b)|i32::try_from(*a).ok()==Some(*b)){
+                return Err("UV spline differs in degree or knot basis (common-basis conversion required)".into());
+            }
+            let expected=if c.weights.is_empty(){vec![1.;n]}else{c.weights.clone()};
+            if expected.len()!=n||expected.iter().any(|w|!w.is_finite()||*w<=0.){return Err("invalid source UV weights".into());}
+            for j in 0..n{
+                let p=actual.control_points[j];let q=c.control_points[j];
+                if !eq(p.x,q.0[0])||!eq(p.y,q.0[1])||!eq(weights[j]/weights[0],expected[j]/expected[0]){
+                    return Err("UV spline homogeneous coefficients differ".into());
+                }
+            }
+        },
+        _=>return Err("exact UV conic basis equivalence is not implemented".into()),
+    }
+    Ok(())
+}
+
 fn verify_pcurves(source:&BRepFace,face:&Face,map:&HashMap<TopologyId,u64>)->R<()>{
     // Planar legacy boundaries have no source UV data to compare. All
     // explicitly supplied UV branches must survive, including both seam uses.
@@ -482,7 +545,8 @@ fn verify_pcurves(source:&BRepFace,face:&Face,map:&HashMap<TopologyId,u64>)->R<(
             let match_idx=unique(actual.iter().enumerate().filter(|(idx,a)|{
                 !used.contains(idx)&&a.points.len()==17&&expected.iter().zip(&a.points)
                     .all(|(e,a)|same(e.0[0],a.x,1e-6)&&same(e.0[1],a.y,1e-6))
-            }).map(|(i,_)|i),&format!("edge {} UV branch",id.0))?;
+                    && verify_pcurve_basis(c,a).is_ok()
+            }).map(|(i,_)|i),&format!("edge {} UV branch (exact basis and trim)",id.0))?;
             used.insert(match_idx);
         }
     }
