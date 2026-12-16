@@ -92,7 +92,7 @@ jobs:
           rustup show
 
       - name: Build release executable
-        run: cargo build --workspace --release --target x86_64-pc-windows-msvc --bin navifuse
+        run: cargo build --workspace --release --target x86_64-pc-windows-msvc --bin drafton
 
       # Save even when a later Rust/C++ consumer compilation fails: OCCT itself may
       # already have completed successfully. Validate the installed headers, libs,
@@ -136,13 +136,13 @@ jobs:
           BUILD_REASON: ${{ inputs.build_reason }}
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = "target/x86_64-pc-windows-msvc/release/navifuse.exe"
+          $exe = "target/x86_64-pc-windows-msvc/release/drafton.exe"
           if (!(Test-Path $exe)) {
             throw "Expected executable was not produced: $exe"
           }
 
-          New-Item -ItemType Directory -Force -Path "navifuse" | Out-Null
-          Copy-Item $exe "navifuse/navifuse.exe" -Force
+          New-Item -ItemType Directory -Force -Path "drafton" | Out-Null
+          Copy-Item $exe "drafton/drafton.exe" -Force
 
           @(
             "Product: Navifuse"
@@ -153,7 +153,7 @@ jobs:
             "Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             "Build reason: $env:BUILD_REASON"
             "Built at (UTC): $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
-          ) | Set-Content -Path "navifuse/BUILD_INFO.txt" -Encoding utf8
+          ) | Set-Content -Path "drafton/BUILD_INFO.txt" -Encoding utf8
 
       - name: Upload Windows x64 artifact
         if: success()
@@ -161,7 +161,7 @@ jobs:
         with:
           name: Navifuse-Windows-x86_64
           path: |
-            navifuse/navifuse.exe
-            navifuse/BUILD_INFO.txt
+            drafton/drafton.exe
+            drafton/BUILD_INFO.txt
           if-no-files-found: error
           retention-days: 14

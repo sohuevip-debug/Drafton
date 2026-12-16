@@ -77,16 +77,16 @@ jobs:
       - name: Build release executable
         shell: pwsh
         run: |
-          cargo build --release --bin navifuse
+          cargo build --release --bin drafton
           if ($LASTEXITCODE -ne 0) { throw "release build failed" }
-          if (!(Test-Path target\release\navifuse.exe)) { throw "release executable was not produced" }
+          if (!(Test-Path target\release\drafton.exe)) { throw "release executable was not produced" }
 
       - name: Stage Windows executable
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path navifuse | Out-Null
-          Copy-Item target\release\navifuse.exe navifuse\navifuse.exe -Force
+          Copy-Item target\release\drafton.exe navifuse\drafton.exe -Force
           @(
             "Source commit: $env:GITHUB_SHA"
             "Workflow run: $env:GITHUB_RUN_ID"
@@ -101,7 +101,7 @@ jobs:
         with:
           name: Navifuse-Windows-x86_64
           path: |
-            navifuse/navifuse.exe
+            navifuse/drafton.exe
             navifuse/BUILD_INFO.txt
           if-no-files-found: error
           retention-days: 14
