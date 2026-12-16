@@ -633,20 +633,23 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let view_dir = select(view_delta / max(length(view_delta), 0.00001), camera.view_direction.xyz, camera.view_direction.w > 0.5);
     let n0 = normalize(in.normal);
     let n = select(-n0, n0, dot(n0, view_dir) >= 0.0);
+    // Use a single camera frame for the entire model, matching Camera::matrices.
+    let axis = camera.view_direction.xyz;
     let reference_up = select(vec3<f32>(0.0, 0.0, 1.0),
                               vec3<f32>(0.0, 1.0, 0.0),
-                              abs(view_dir.z) > 0.98);
-    let right = normalize(cross(reference_up, view_dir));
-    let up = cross(view_dir, right);
-    let light_dir = normalize(view_dir * 0.85 - right * 0.48 + up * 0.65);
-    let fill_dir = normalize(view_dir * 0.55 + right * 0.75 + up * 0.15);
+                              abs(axis.z) > 0.985);
+    let right = normalize(cross(reference_up, axis));
+    let up = cross(axis, right);
+    let light_dir = normalize(axis * 0.85 - right * 0.48 + up * 0.65);
+    let fill_dir = normalize(axis * 0.55 + right * 0.75 + up * 0.15);
     let diffuse = max(dot(n, light_dir), 0.0);
     let fill = max(dot(n, fill_dir), 0.0);
     let half_vector = normalize(light_dir + view_dir);
     let specular = pow(max(dot(n, half_vector), 0.0), 40.0)
                    * 0.12 * diffuse;
     let illumination = 0.34 + 0.49 * diffuse + 0.17 * fill;
-    let base = mix(vec3<f32>(0.035), in.color.rgb, vec3<f32>(0.965));
+    // Material colors are linear; the render target handles its own encoding.
+    let base = mix(vec3<f32>(0.035), clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.965));
     let lit = clamp(base * illumination + vec3<f32>(specular),
                     vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(lit, in.color.a);
