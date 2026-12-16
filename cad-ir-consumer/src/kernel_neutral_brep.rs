@@ -47,24 +47,8 @@ pub fn recover_brep(b:&BRepTopology,options:RecoveryOptions)->R<RecoveredBrep>{
 
 pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,options:RecoveryOptions)->R<RecoveredBrep>{
     frames.validate_for(b)?;
-    // The source arena remains untouched. Expand only periodic 3D curves
-    // whose importer declared the compact OCCT pole/knot convention.
-    let normalized;
-    let b = if frames.occt_compact_periodic_curves.is_empty() {
-        b
-    } else {
-        normalized = {
-            let mut copy=b.clone();
-            for edge in &mut copy.edges {
-                if frames.occt_compact_periodic_curves.contains(&edge.id) {
-                    let CurveGeometry::BSpline(curve)=&edge.curve else {return Err("periodic convention requires spline".into());};
-                    edge.curve=CurveGeometry::BSpline(curve.unroll_occt_compact()?);
-                }
-            }
-            copy
-        };
-        &normalized
-    };
+    let normalized=normalize_parameter_curves(b,frames)?;
+    let b=&normalized;
     b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     let tol=tolerance(b,options)?;
     let groups=step_brep::regions(b)?;
@@ -95,6 +79,65 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
     result.diagnostics.push(format!("OCCT STEP recovery: {} verified volume(s), {} face, {} edge, {} vertex identity pairs",
         result.solids.len(),result.face_ids.len(),result.edge_ids.len(),result.vertex_ids.len()));
     Ok(result)
+}
+
+/// Reparameterize an exact UV curve onto increasing 3D curve parameters.
+/// Orientation is relative to the edge's topological forward direction,
+/// so compare the edge and p-curve signs, not the face orientation.
+fn normalize_parameter_curves(b:&BRepTopology,frames:&BRepParameterFrames)->R<BRepTopology>{
+    let mut copy=b.clone();
+    for edge in &mut copy.edges {
+        if frames.occt_compact_periodic_curves.contains(&edge.id) {
+            let CurveGeometry::BSpline(curve)=&edge.curve else{return Err("periodic convention requires spline".into());};
+            edge.curve=CurveGeometry::BSpline(curve.expand_occt_compact(edge.range)?);
+        }
+    }
+    for face in &mut copy.faces {
+        for (i,p) in face.edge_curves.iter_mut().enumerate(){
+            let edge=copy.edges.iter().find(|e|e.id==p.edge).ok_or("UV curve references missing edge")?;
+            if frames.occt_compact_periodic_pcurves.contains(&(face.id,i as u32)){
+                let Curve2D::BSpline(curve)=&p.curve else{return Err("periodic p-curve convention requires spline".into());};
+                p.curve=Curve2D::BSpline(curve.expand_occt_compact(p.range)?);
+            }
+            reparameterize_pcurve(p,edge)?;
+        }
+    }
+    Ok(copy)
+}
+
+fn reparameterize_pcurve(p:&mut EdgeOnFace,e:&BRepEdge)->R<()>{
+    if !matches!(e.orientation,Orientation::Forward|Orientation::Reversed)
+        || !matches!(p.orientation,Orientation::Forward|Orientation::Reversed)
+        || !e.range.is_valid() || !p.range.is_valid()
+        || e.range.end<=e.range.start || p.range.end<=p.range.start {
+        return Err("invalid p-curve parameter domain/orientation".into());
+    }
+    let reverse=p.orientation!=e.orientation;
+    let scale=(p.range.end-p.range.start)/(e.range.end-e.range.start)*if reverse{-1.}else{1.};
+    let offset=if reverse{p.range.end}else{p.range.start}-scale*e.range.start;
+    if !scale.is_finite()||!offset.is_finite()||scale==0.{return Err("invalid p-curve affine map".into());}
+    match &mut p.curve{
+        Curve2D::Line{origin,direction}=>{
+            for i in 0..2{origin.0[i]+=offset*direction.0[i];direction.0[i]*=scale;}
+        },
+        Curve2D::BSpline(c)=>{
+            if c.periodic{return Err("periodic UV curve has no explicit cyclic convention".into());}
+            for knot in &mut c.knots{*knot=(*knot-offset)/scale;}
+            if reverse{c.knots.reverse();c.multiplicities.reverse();c.control_points.reverse();c.weights.reverse();}
+        },
+        Curve2D::Circle{..}|Curve2D::Ellipse{..}=>{
+            // This IR conic has no independently directed 2D reference frame.
+            // Do not convert an angular reversal into a different rational
+            // parameter law by silently fitting an arc.
+            if (scale-1.).abs()>1e-12 || (offset/std::f64::consts::TAU-(offset/std::f64::consts::TAU).round()).abs()>1e-12 {
+                return Err("UV conic needs an explicit directed parameter frame for affine reversal".into());
+            }
+        },
+        Curve2D::Other{..}=>return Err("unsupported p-curve family".into()),
+    }
+    p.range=ParameterRange2D{start:e.range.start,end:e.range.end};
+    p.orientation=e.orientation;
+    Ok(())
 }
 
 fn tolerance(b:&BRepTopology,options:RecoveryOptions)->R<f64>{
@@ -345,7 +388,9 @@ fn spline_point(c:&BSplineCurve,t:f64)->R<DVec3>{
 }
 
 fn verify_surface(f:&BRepFace,frames:&BRepParameterFrames,face:&Face,tol:f64)->R<()>{
-    if let SurfaceGeometry::BSpline(s)=&f.surface{
+    if let SurfaceGeometry::BSpline(source)=&f.surface{
+        let expanded=step_brep::expanded_surface(f,frames,source)?;
+        let s=expanded.as_ref().unwrap_or(source);
         let actual=face.nurbs_surface_data().ok_or("NURBS support lost during transfer")?;
         let poles:Vec<_>=s.control_points.iter().flatten().map(|p|DVec3::from_array(p.0)).collect();
         let weights:Vec<_>=s.weights.iter().flatten().copied().collect();
@@ -462,5 +507,24 @@ mod curve_tests{
         assert!(near(samples[0],DVec3::new(0.,3.,0.),1e-7));
         assert!(near(samples[8],DVec3::new(-2f64.sqrt(),3./2f64.sqrt(),0.),1e-7));
         assert!(curve_samples(&b,&BRepParameterFrames::default(),&e,1e-7).is_err());
+    }
+}
+
+#[cfg(test)]
+mod uv_affine_tests{
+    use super::*;
+    #[test]
+    fn reversed_uv_line_and_rational_spline_preserve_parameter_values(){
+        let edge=BRepEdge{id:TopologyId(1),vertices:vec![],curve:CurveGeometry::Line{origin:Point3([0.,0.,0.]),direction:Direction3([1.,0.,0.])},range:ParameterRange{start:2.,end:6.},orientation:Orientation::Forward,tolerance:0.,is_closed:false};
+        for curve in [Curve2D::Line{origin:Point2([2.,3.]),direction:Point2([1.,2.])},
+            Curve2D::BSpline(BSplineCurve2D{degree:1,control_points:vec![Point2([1.,0.]),Point2([3.,4.])],knots:vec![10.,12.],multiplicities:vec![2,2],weights:vec![1.,2.],periodic:false,rational:true})]{
+            let mut p=EdgeOnFace{edge:edge.id,curve:curve.clone(),range:ParameterRange2D{start:10.,end:12.},orientation:Orientation::Reversed};
+            reparameterize_pcurve(&mut p,&edge).unwrap();
+            for i in 0..=4{
+                let a=p.curve.point_at_parameter(2.+i as f64).unwrap();
+                let b=curve.point_at_parameter(12.-0.5*i as f64).unwrap();
+                assert!(same(a.0[0],b.0[0],1e-12)&&same(a.0[1],b.0[1],1e-12));
+            }
+        }
     }
 }
