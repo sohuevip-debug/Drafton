@@ -3293,8 +3293,13 @@ impl eframe::App for MyCadApp {
                                     ui.label(format!("视口模型索引：{}", model_index));
                                     if self.selected_model == Some(model_index) {
                                         if let Some(selected_face_id) = self.selected_face {
-                                            let mut mapped_topology_faces = Vec::new();
-                                            if let Some(document) = self.ir_document.as_deref() {
+                                            let mut mapped_topology_faces = exact.occt_face_ids.iter()
+                                                .filter_map(|(topology_id, occt_face_id)| {
+                                                    (*occt_face_id == selected_face_id).then_some(*topology_id)
+                                                })
+                                                .collect::<Vec<_>>();
+                                            if mapped_topology_faces.is_empty() {
+                                                if let Some(document) = self.ir_document.as_deref() {
                                                 if let Some(geometry) = document.geometries.get(&exact.geometry_id) {
                                                     if let cad_ir::GeometryData::Hybrid {
                                                         triangle_face_map, ..
@@ -3311,6 +3316,7 @@ impl eframe::App for MyCadApp {
                                                         }
                                                     }
                                                 }
+                                            }
                                             }
                                             mapped_topology_faces.sort_unstable();
                                             mapped_topology_faces.dedup();
