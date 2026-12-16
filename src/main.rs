@@ -456,6 +456,15 @@ const VERTEX_BUFFER_LAYOUT: [Option<wgpu::VertexBufferLayout<'static>>; 1] =
         attributes: &VERTEX_ATTRIBUTES,
     })];
 
+const EDGE_ATTRIBUTES: [wgpu::VertexAttribute; 6] =
+    wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+const EDGE_BUFFER_LAYOUT: [Option<wgpu::VertexBufferLayout<'static>>; 1] =
+    [Some(wgpu::VertexBufferLayout {
+        array_stride: (2 * std::mem::size_of::<GpuVertex>()) as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &EDGE_ATTRIBUTES,
+    })];
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuVertex {
@@ -469,6 +478,8 @@ struct GpuVertex {
 struct CameraUniform {
     view_projection: [[f32; 4]; 4],
     camera_position: [f32; 4],
+    viewport: [f32; 4],
+    view_direction: [f32; 4],
 }
 
 struct ModelRenderBuffer {
@@ -535,6 +546,8 @@ struct VertexOut {
 struct Camera {
     view_projection: mat4x4<f32>,
     camera_position: vec4<f32>,
+    viewport: vec4<f32>,
+    view_direction: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -552,21 +565,45 @@ fn vs_main(
     return out;
 }
 
-// Only topology edges receive a small normalized-depth offset.
+// Expand each existing pair of edge vertices into a screen-space quad.
 @vertex
 fn vs_edge(
-    @location(0) world_position: vec4<f32>,
+    @builtin(vertex_index) vertex: u32,
+    @location(0) start: vec4<f32>,
     @location(1) color: vec4<f32>,
-    @location(2) normal: vec4<f32>
+    @location(3) finish: vec4<f32>
 ) -> VertexOut {
     var out: VertexOut;
-    out.position = camera.view_projection * world_position;
-    if out.position.w > 0.0 && out.position.z >= 0.0 {
-        out.position.z = max(0.0, out.position.z - 0.0000005 * out.position.w);
-    }
     out.color = color;
-    out.normal = normal.xyz;
-    out.world_position = world_position.xyz;
+    out.normal = vec3<f32>(0.0);
+    out.world_position = vec3<f32>(0.0);
+    var a = camera.view_projection * start;
+    var b = camera.view_projection * finish;
+    // Clip against the near plane before perspective division.
+    if a.z < 0.0 && b.z < 0.0 {
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    if a.z < 0.0 { a = mix(a, b, -a.z / (b.z - a.z)); }
+    if b.z < 0.0 { b = mix(b, a, -b.z / (a.z - b.z)); }
+    if min(a.w, b.w) <= 0.000001 {
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let size = max(camera.viewport.xy, vec2<f32>(1.0));
+    let delta = (b.xy / b.w - a.xy / a.w) * size;
+    let len = length(delta);
+    if len < 0.00001 {
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let perpendicular = vec2<f32>(-delta.y, delta.x) / len;
+    let at_end = vertex == 2u || vertex == 4u || vertex == 5u;
+    let side = select(-1.0, 1.0, vertex == 1u || vertex == 2u || vertex == 4u);
+    var p = select(a, b, at_end);
+    let offset = perpendicular * side * camera.viewport.z / size * p.w;
+    p = vec4<f32>(p.xy + offset, max(0.0, p.z - 0.0000005 * p.w), p.w);
+    out.position = p;
     return out;
 }
 
@@ -580,7 +617,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     // Camera-relative studio lighting, stable while orbiting the model.
     let view_delta = camera.camera_position.xyz - in.world_position;
-    let view_dir = view_delta / max(length(view_delta), 0.00001);
+    let view_dir = select(view_delta / max(length(view_delta), 0.00001), camera.view_direction.xyz, camera.view_direction.w > 0.5);
     let n0 = normalize(in.normal);
     let n = select(-n0, n0, dot(n0, view_dir) >= 0.0);
     let reference_up = select(vec3<f32>(0.0, 0.0, 1.0),
@@ -681,10 +718,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 entry_point: Some("vs_edge"),
+                buffers: &EDGE_BUFFER_LAYOUT,
                 ..make_vertex_state()
             },
             primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
+                topology: wgpu::PrimitiveTopology::TriangleList,
                 cull_mode: None,
                 ..Default::default()
             },
@@ -693,7 +731,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
-                // wgpu forbids depth bias for LineList topology.
+                // Keep the existing conservative shader depth offset.
                 // The edge vertex shader applies a small clip-space offset.
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -900,7 +938,7 @@ impl CallbackTrait for ViewportCallback {
             for batch in buffers.batch_buffers.iter().flatten() {
                 if batch.line_count > 0 {
                     render_pass.set_vertex_buffer(0, batch.line_buffer.slice(..));
-                    render_pass.draw(0..batch.line_count, 0..1);
+                    render_pass.draw(0..6, 0..batch.line_count / 2);
                 }
             }
         }
@@ -1996,7 +2034,7 @@ impl MyCadApp {
         (triangles, lines)
     }
 
-    fn update_camera_uniform(&self, aspect: f32) {
+    fn update_camera_uniform(&self, aspect: f32, rect: Rect) {
         let radius = self.model_bounds()
             .map(|(min, max)| (max - min).length() * 0.5)
             .unwrap_or(100.0)
@@ -2009,6 +2047,13 @@ impl MyCadApp {
                 std::array::from_fn(|row| columns[column * 4 + row] as f32)
             }),
             camera_position: [camera_position.x as f32, camera_position.y as f32, camera_position.z as f32, 1.0],
+            viewport: [rect.width().max(1.0), rect.height().max(1.0), 1.25, 0.0],
+            view_direction: [
+                self.camera.direction().x as f32,
+                self.camera.direction().y as f32,
+                self.camera.direction().z as f32,
+                if self.camera.orthographic { 1.0 } else { 0.0 },
+            ],
         };
         self.gpu_queue.write_buffer(
             &self.gpu_buffers.lock().expect("GPU buffers poisoned").camera_buffer,
@@ -2019,7 +2064,7 @@ impl MyCadApp {
 
     fn rebuild_gpu_scene(&mut self, rect: Rect) {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
-        self.update_camera_uniform(aspect);
+        self.update_camera_uniform(aspect, rect);
 
         if !self.geometry_dirty {
             self.render_dirty = false;
