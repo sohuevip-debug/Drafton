@@ -2772,6 +2772,58 @@ impl MyCadApp {
             },
         )));
 
+        // Screen-space handles on all six faces of the world-aligned section box.
+        let mut section_dragging = false;
+        if let Some((mut lo, mut hi)) = self.section_box {
+            let radius = self.model_bounds().map(|(a,b)| (b-a).length()*0.5).unwrap_or(100.0).max(1.0);
+            let (matrix, _) = self.camera.matrices(aspect.max(0.01) as f64, radius);
+            let project = |p: DVec3| -> Option<Pos2> {
+                let clip = matrix * p.extend(1.0);
+                if clip.w <= 1.0e-6 { return None; }
+                let n = clip / clip.w;
+                Some(Pos2::new(rect.left() + (n.x as f32+1.0)*0.5*rect.width(), rect.top()+(1.0-n.y as f32)*0.5*rect.height()))
+            };
+            let corners: [DVec3;8] = std::array::from_fn(|i| DVec3::new(if i&1==0 {lo[0]} else {hi[0]},if i&2==0 {lo[1]} else {hi[1]},if i&4==0 {lo[2]} else {hi[2]}));
+            for i in 0..8 {
+                for axis in 0..3 {
+                    if i & (1<<axis) == 0 {
+                        if let (Some(a),Some(b)) = (project(corners[i]),project(corners[i|(1<<axis)])) {
+                            painter.line_segment([a,b],egui::Stroke::new(1.2,Color32::from_rgb(94,167,223)));
+                        }
+                    }
+                }
+            }
+            let center = DVec3::new((lo[0]+hi[0])*0.5,(lo[1]+hi[1])*0.5,(lo[2]+hi[2])*0.5);
+            for axis in 0..3 {
+                for side in 0..2 {
+                    let mut point = center;
+                    point[axis] = if side==0 {lo[axis]} else {hi[axis]};
+                    let mut next = point;
+                    let step = radius*0.1;
+                    next[axis] += step;
+                    if let (Some(p),Some(q)) = (project(point),project(next)) {
+                        if !rect.contains(p) { continue; }
+                        let handle = ui.interact(Rect::from_center_size(p,Vec2::splat(20.0)),ui.id().with(("section_face",axis,side)),Sense::drag());
+                        let color = [Color32::from_rgb(231,99,91),Color32::from_rgb(91,200,130),Color32::from_rgb(91,158,241)][axis];
+                        painter.circle_filled(p,if handle.hovered() {7.0} else {5.0},color);
+                        if handle.dragged() {
+                            section_dragging = true;
+                            let v = q-p;
+                            let delta = ui.input(|i| i.pointer.delta());
+                            let amount = if v.length_sq()>1.0 { (delta.dot(v)/v.length_sq()) as f64*step } else { -delta.y as f64*radius/rect.height().max(1.0) as f64 };
+                            if let Some((a,b)) = self.model_bounds() {
+                                if side==0 {lo[axis]=(lo[axis]+amount).max(a[axis].min(hi[axis])).min(hi[axis]);}
+                                else {hi[axis]=(hi[axis]+amount).min(b[axis].max(lo[axis])).max(lo[axis]);}
+                            }
+                            self.render_dirty = true;
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
+            }
+            self.section_box = Some((lo,hi));
+        }
+
         // Overlay clash-pair centroids in screen space. These are review markers,
         // not penetration vectors or exact contact-face outlines. Keep their screen
         // positions for direct marker picking below.
@@ -2785,7 +2837,7 @@ impl MyCadApp {
             }
         }
 
-        if response.dragged_by(egui::PointerButton::Primary) {
+        if !section_dragging && response.dragged_by(egui::PointerButton::Primary) {
             let delta = response.drag_delta();
             self.camera.yaw -= delta.x as f64 * 0.008;
             self.camera.pitch =
@@ -2812,7 +2864,7 @@ impl MyCadApp {
             self.render_dirty = true;
         }
 
-        if response.clicked_by(egui::PointerButton::Primary) {
+        if !section_dragging && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
                 if self.edge_selection_mode {
                     self.selected_edge = self.pick_edge(rect, pos);
