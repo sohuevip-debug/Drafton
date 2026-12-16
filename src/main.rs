@@ -2900,7 +2900,7 @@ impl MyCadApp {
                     next[axis] += step;
                     if let (Some(p),Some(q)) = (project(point),project(next)) {
                         if !rect.contains(p) { continue; }
-                        let handle = ui.interact(Rect::from_center_size(p,Vec2::splat(20.0)),ui.id().with(("section_face",axis,side)),Sense::drag());
+                        let handle = ui.interact(Rect::from_center_size(p,Vec2::splat(20.0)),ui.scope_id().with(("section_face",axis,side)),Sense::drag());
                         let color = [Color32::from_rgb(231,99,91),Color32::from_rgb(91,200,130),Color32::from_rgb(91,158,241)][axis];
                         painter.circle_filled(p,if handle.hovered() {7.0} else {5.0},color);
                         if handle.dragged() {
