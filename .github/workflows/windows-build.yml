@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/windows-build.yml'
-      # Rebuild viewport section and explosion regression
+      # Rebuild after egui scope ID compatibility fix
   workflow_dispatch:
     inputs:
       build_reason:
