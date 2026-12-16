@@ -406,7 +406,25 @@ fn verify_pcurves(source:&BRepFace,face:&Face,map:&HashMap<TopologyId,u64>)->R<(
     for (id,curves) in by_edge{
         let eid=map.get(&id).ok_or("p-curve edge has no final identity")?;
         let edge=face.iter_edge().find(|e|e.id()==*eid).ok_or("p-curve edge missing from final face")?;
-        let actual=face.pcurves_for_edge(edge,17).map_err(|e|format!("cannot inspect final p-curves: {e:?}"))?;
+        let mut actual=face.pcurves_for_edge(edge,17).map_err(|e|format!("cannot inspect final p-curves: {e:?}"))?;
+        // Some OCCT versions expose the seam branch selected by the edge
+        // occurrence orientation. Inspect both occurrences in the face wires
+        // rather than using only the unique edge cache.
+        if curves.len()==2 && edge.is_seam_on(face) {
+            for wire in Shape::from_face(face).children().into_iter().filter(|s|s.kind()==ShapeKind::Wire) {
+                for occurrence in wire.children().into_iter().filter(|s|s.kind()==ShapeKind::Edge && s.id()==*eid) {
+                    let oriented=occurrence.try_as_edge().map_err(|e|format!("seam occurrence: {e:?}"))?;
+                    for branch in face.pcurves_for_edge(&oriented,17).map_err(|e|format!("seam p-curve: {e:?}"))? {
+                        let duplicate=actual.iter().any(|a|{
+                            a.points.len()==branch.points.len()
+                                && same(a.first,branch.first,1e-10)&&same(a.last,branch.last,1e-10)
+                                && a.points.iter().zip(&branch.points).all(|(p,q)|same(p.x,q.x,1e-10)&&same(p.y,q.y,1e-10))
+                        });
+                        if !duplicate{actual.push(branch);}
+                    }
+                }
+            }
+        }
         if actual.len()!=curves.len()||(curves.len()==2&&!edge.is_seam_on(face)){
             return Err(format!("edge {} lost p-curve branches or seam topology",id.0));
         }
