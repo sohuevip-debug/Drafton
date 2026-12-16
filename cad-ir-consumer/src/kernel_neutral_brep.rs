@@ -67,7 +67,7 @@ pub fn recover_brep(
 
     let mut faces = HashMap::<TopologyId, Face>::new();
     for face in &brep.faces {
-        match build_face(brep, face.id, &edges) {
+        match build_face(brep, face.id, &edges, &vertex_points) {
             Ok(value) => { faces.insert(face.id, value); }
             Err(reason) => result.diagnostics.push(format!(
                 "Face {} not recoverable: {reason}", face.id.0
@@ -218,7 +218,9 @@ fn build_edge(
                 return Err("circle center/radius is invalid".into());
             }
             match source.vertices.as_slice() {
-                [vertex_id] => {
+                [vertex_id] if source.is_closed
+                    && (range.end - range.start - std::f64::consts::TAU).abs() <= 1.0e-6 =>
+                {
                     let point = *vertices.get(vertex_id)
                         .ok_or_else(|| format!("missing seam vertex {}", vertex_id.0))?;
                     if ((point - center).length() - *radius).abs() > tolerance {
@@ -233,7 +235,7 @@ fn build_edge(
                     circle = circle.rotate(center, axis, angle);
                     Ok(circle)
                 }
-                [start_id, end_id] => {
+                [start_id, end_id] if !source.is_closed => {
                     let start = *vertices.get(start_id)
                         .ok_or_else(|| format!("missing start vertex {}", start_id.0))?;
                     let end = *vertices.get(end_id)
@@ -246,22 +248,17 @@ fn build_edge(
                     }
                     let major_axis = unit(radial, "circle start radial")?;
                     let sweep = range.end - range.start;
-                    let mut arc = Edge::ellipse_arc(
+                    let arc = Edge::ellipse_arc(
                         center, axis, major_axis, *radius, *radius, 0.0, sweep,
                     ).map_err(|error| format!("OCCT circular arc constructor: {error:?}"))?;
-                    if (arc.end_point() - end).length() > tolerance {
-                        let reversed = arc.reversed();
-                        if (reversed.start_point() - start).length() <= tolerance
-                            && (reversed.end_point() - end).length() <= tolerance
-                        {
-                            arc = reversed;
-                        } else {
-                            return Err("circle parameter range and endpoint vertices disagree".into());
-                        }
+                    if (arc.start_point() - start).length() > tolerance
+                        || (arc.end_point() - end).length() > tolerance
+                    {
+                        return Err("circle parameter range and endpoint vertices disagree".into());
                     }
                     Ok(arc)
                 }
-                _ => Err("circle edge requires one seam vertex or two endpoint vertices".into()),
+                _ => Err("circle edge requires a closed one-vertex full circle or a trimmed two-vertex arc".into()),
             }
         },
         CurveGeometry::Ellipse { .. } =>
@@ -275,6 +272,7 @@ fn build_face(
     brep: &BRepTopology,
     face_id: TopologyId,
     edges: &HashMap<TopologyId, Edge>,
+    vertices: &HashMap<TopologyId, DVec3>,
 ) -> Result<Face, String> {
     let source = brep.faces.iter().find(|item| item.id == face_id)
         .ok_or_else(|| "face record is missing".to_string())?;
@@ -331,8 +329,39 @@ fn build_face(
                 kind: SurfaceKind::Torus { major_radius: *major_radius, minor_radius: *minor_radius },
             }, edge_handles.iter())
         }
-        SurfaceGeometry::Cone { .. } =>
-            return Err("cone apex/reference radius is not represented in the current CAD-IR SurfaceGeometry descriptor".into()),
+        SurfaceGeometry::Cone { origin, axis, semi_angle } => {
+            let axis = unit(DVec3::from_array(axis.0), "cone axis")?;
+            if !semi_angle.is_finite() || semi_angle.abs() <= f64::EPSILON
+                || semi_angle.abs() >= std::f64::consts::FRAC_PI_2
+            {
+                return Err("cone semi-angle is invalid".into());
+            }
+            // CAD-IR stores the cone axis and semi-angle but not the reference
+            // radius. Re-anchor the OCCT cone at a known boundary vertex: this
+            // preserves the same infinite conical surface without guessing a
+            // radius or assuming the source origin is the apex.
+            let source_origin = DVec3::from_array(origin.0);
+            let boundary_point = face_boundary_uses(brep, face_id)?.iter()
+                .filter_map(|(edge_id, _)| brep.edges.iter().find(|edge| edge.id == *edge_id))
+                .flat_map(|edge| edge.vertices.iter())
+                .filter_map(|vertex_id| vertices.get(vertex_id).copied())
+                .map(|point| {
+                    let axial = (point - source_origin).dot(axis);
+                    let projected_origin = source_origin + axis * axial;
+                    let radius = (point - projected_origin).length();
+                    (projected_origin, radius)
+                })
+                .filter(|(_, radius)| radius > Edge::precision_distance())
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let (reference_origin, reference_radius) = boundary_point
+                .ok_or_else(|| "no non-apex boundary vertex is available to establish cone reference radius".to_string())?;
+            Face::face(&Surface {
+                origin: reference_origin,
+                axis_z: axis,
+                axis_x: perpendicular(axis),
+                kind: SurfaceKind::Cone { radius: reference_radius, semi_angle: *semi_angle },
+            }, edge_handles.iter())
+        },
         SurfaceGeometry::BSpline(surface) => {
             let rows = surface.control_points.len();
             let cols = surface.control_points.first().map_or(0, Vec::len);
