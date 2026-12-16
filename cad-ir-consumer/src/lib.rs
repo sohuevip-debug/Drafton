@@ -1497,53 +1497,49 @@ fn materialize_exact_geometry_mesh(
         match occt_brep_payload(document, geometry_id) {
             Ok(Some(_)) => {}
             Ok(None) => {
-                // Pure kernel-neutral B-Rep with no OCCT payload (Creo, Inventor,
-                // CATIA, NX). Tessellate the analytic/NURBS surfaces directly so
-                // the part becomes visible instead of silently dropping it.
-                let from_brep = match geometry_data_kind {
-                    Some(GeometryData::BRep(brep)) => {
-                        cad_ir::brep_tessellate::tessellate_brep(
-                            brep, &cad_ir::brep_tessellate::TessellationOptions::default(),
-                        )
-                    }
-                    Some(GeometryData::Hybrid { mesh, .. }) if mesh.positions.is_empty() => {
-                        // A Hybrid whose display mesh was intentionally left empty
-                        // still carries the exact topology; tessellate that.
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(tessellated) = from_brep {
-                    let tri_count = tessellated.indices.len() / 3;
-                    let vertices = tessellated.positions.iter()
-                        .map(|p| DVec3::new(p[0], p[1], p[2]))
-                        .collect::<Vec<_>>();
-                    let normals = tessellated.normals.iter()
-                        .map(|n| DVec3::new(n[0], n[1], n[2]))
-                        .collect::<Vec<_>>();
-                    if !vertices.is_empty() && normals.len() == vertices.len() && tri_count > 0 {
-                        let face_ids = (0..tri_count as u64).collect::<Vec<_>>();
-                        occt_mesh_cache.insert(geometry_id, cadrum::Mesh {
-                            vertices,
-                            normals,
-                            indices: tessellated.indices.iter().map(|i| *i as usize).collect(),
-                            face_ids,
-                            colormap: HashMap::new(),
-                            edges: Vec::new(),
-                        });
-                        scene.diagnostics.push(format!(
-                            "Geometry {:?} kernel-neutral B-Rep was tessellated from {} analytic/NURBS surface(s) into {} display triangle(s).",
-                            geometry_id,
-                            document.geometries.get(&geometry_id)
-                                .and_then(|g| if let GeometryData::BRep(b) = &g.data { Some(b.faces.len()) } else { None })
-                                .unwrap_or(0),
-                            tri_count,
-                        ));
+                // Prefer the exact OCCT tessellator when the kernel-neutral
+                // recovery pass already produced valid solids. Only fall back
+                // to the CAD-IR tessellator when no exact solid was recovered;
+                // this keeps face_ids tied to OCCT TShape identity whenever
+                // that identity is available for picking and downstream tools.
+                if !occt_solids_cache.contains_key(&geometry_id) {
+                    let from_brep = match geometry_data_kind {
+                        Some(GeometryData::BRep(brep)) => {
+                            cad_ir::brep_tessellate::tessellate_brep(
+                                brep, &cad_ir::brep_tessellate::TessellationOptions::default(),
+                            )
+                        }
+                        Some(GeometryData::Hybrid { mesh, .. }) if mesh.positions.is_empty() => None,
+                        _ => None,
+                    };
+                    if let Some(tessellated) = from_brep {
+                        let tri_count = tessellated.indices.len() / 3;
+                        let vertices = tessellated.positions.iter()
+                            .map(|p| DVec3::new(p[0], p[1], p[2]))
+                            .collect::<Vec<_>>();
+                        let normals = tessellated.normals.iter()
+                            .map(|n| DVec3::new(n[0], n[1], n[2]))
+                            .collect::<Vec<_>>();
+                        if !vertices.is_empty() && normals.len() == vertices.len() && tri_count > 0 {
+                            let face_ids = (0..tri_count as u64).collect::<Vec<_>>();
+                            occt_mesh_cache.insert(geometry_id, cadrum::Mesh {
+                                vertices,
+                                normals,
+                                indices: tessellated.indices.iter().map(|i| *i as usize).collect(),
+                                face_ids,
+                                colormap: HashMap::new(),
+                                edges: Vec::new(),
+                            });
+                            scene.diagnostics.push(format!(
+                                "Geometry {:?} kernel-neutral B-Rep fallback tessellation produced {} display triangle(s).",
+                                geometry_id, tri_count,
+                            ));
+                        } else {
+                            return None;
+                        }
                     } else {
                         return None;
                     }
-                } else {
-                    return None;
                 }
             }
             Err(reason) => {
