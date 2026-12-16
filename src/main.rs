@@ -1857,29 +1857,35 @@ impl MyCadApp {
     ) -> (Vec<GpuVertex>, Vec<GpuVertex>) {
         let mut triangles = Vec::<GpuVertex>::with_capacity(mesh.indices.len());
         let mut lines = Vec::<GpuVertex>::with_capacity(mesh.edges.len().saturating_mul(2));
-        // Area-weighted fallback normals keep imported curved surfaces smooth
-        // when the source mesh does not provide a complete vertex-normal array.
-        let mut accumulated_normals = vec![DVec3::ZERO; mesh.vertices.len()];
-        for triangle in 0..(mesh.indices.len() / 3) {
-            let base = triangle * 3;
-            let i0 = mesh.indices[base];
-            let i1 = mesh.indices[base + 1];
-            let i2 = mesh.indices[base + 2];
+        // Smooth fallback normals within a known CAD face, never across
+        // topological face boundaries. Unknown face IDs use a crease check.
+        let mut accumulated_normals = std::collections::HashMap::<(usize, Option<u64>), DVec3>::new();
+        for (triangle, indices) in mesh.indices.chunks_exact(3).enumerate() {
+            let [i0, i1, i2] = [indices[0], indices[1], indices[2]];
+            if [i0, i1, i2].iter().any(|&i| i >= mesh.vertices.len()) {
+                continue;
+            }
             let weighted = (mesh.vertices[i1] - mesh.vertices[i0]).cross(mesh.vertices[i2] - mesh.vertices[i0]);
-            if weighted.is_finite() && weighted.length_squared() > 1.0e-18 {
-                accumulated_normals[i0] += weighted;
-                accumulated_normals[i1] += weighted;
-                accumulated_normals[i2] += weighted;
+            if weighted.is_finite() && weighted.length_squared() > 0.0 {
+                let face = mesh.face_ids.get(triangle).copied().filter(|&id| id != 0);
+                for index in [i0, i1, i2] {
+                    *accumulated_normals.entry((index, face)).or_insert(DVec3::ZERO) += weighted;
+                }
             }
         }
-        for triangle in 0..(mesh.indices.len() / 3) {
-            let i0 = mesh.indices[triangle * 3];
-            let i1 = mesh.indices[triangle * 3 + 1];
-            let i2 = mesh.indices[triangle * 3 + 2];
+        for (triangle, indices) in mesh.indices.chunks_exact(3).enumerate() {
+            let [i0, i1, i2] = [indices[0], indices[1], indices[2]];
+            if [i0, i1, i2].iter().any(|&i| i >= mesh.vertices.len() || !mesh.vertices[i].is_finite()) {
+                continue;
+            }
             let face_id = mesh.face_ids.get(triangle).copied().unwrap_or(0);
+            let face_key = mesh.face_ids.get(triangle).copied().filter(|&id| id != 0);
             let fallback_normal = (mesh.vertices[i1] - mesh.vertices[i0])
                 .cross(mesh.vertices[i2] - mesh.vertices[i0])
                 .normalize_or_zero();
+            if !fallback_normal.is_finite() || fallback_normal.length_squared() == 0.0 {
+                continue;
+            }
             let mut color = mesh.colormap.get(&face_id)
                 .map(|c| c.to_linear()).unwrap_or([0.78, 0.81, 0.86]);
             // Appearance Profiler override (muted: preserves shading, applies to all faces of the model).
@@ -1896,9 +1902,12 @@ impl MyCadApp {
                 let supplied = (mesh.normals.len() == mesh.vertices.len())
                     .then(|| mesh.normals.get(index).copied()).flatten()
                     .filter(|normal| normal.is_finite() && normal.length_squared() > 1.0e-12);
-                supplied.or_else(|| accumulated_normals.get(index).copied()
-                    .filter(|normal| normal.is_finite() && normal.length_squared() > 1.0e-12))
-                    .unwrap_or(fallback_normal).normalize_or_zero()
+                let smooth = accumulated_normals.get(&(index, face_key)).copied()
+                    .filter(|normal| normal.is_finite() && normal.length_squared() > 0.0)
+                    .map(|normal| normal.normalize_or_zero())
+                    .filter(|normal| face_key.is_some() || normal.dot(fallback_normal) >= 0.8660254);
+                supplied.map(|normal| normal.normalize_or_zero())
+                    .or(smooth).unwrap_or(fallback_normal)
             };
             triangles.extend_from_slice(&[
                 Self::make_surface_vertex(mesh.vertices[i0], [color[0], color[1], color[2], 1.0], normal_at(i0)),
