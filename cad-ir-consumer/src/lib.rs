@@ -425,7 +425,9 @@ fn record_exact_geometry(
                         source_brep,&frames,kernel_neutral_brep::RecoveryOptions::default()));
                 match result {
                     Ok(recovered) => {
-                        occt_solids_cache.insert(geometry_id,recovered.solids);
+                        if !recovered.solids.is_empty(){
+                            occt_solids_cache.insert(geometry_id,recovered.solids);
+                        }
                         recovered_shells = recovered.shells;
                         recovered_face_ids = recovered.face_ids;
                         recovered_edge_ids = recovered.edge_ids;
