@@ -655,7 +655,18 @@ fn camera_output_is_srgb() -> bool { return TARGET_IS_SRGB; }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    if camera.section_min.w > 0.5 && (any(in.world_position < camera.section_min.xyz) || any(in.world_position > camera.section_max.xyz)) { discard; }
+    // Derivatives must be evaluated before the non-uniform clipping discard.
+    let lower = in.world_position - camera.section_min.xyz;
+    let upper = camera.section_max.xyz - in.world_position;
+    let plane_distance = min(lower, upper);
+    let pixel_width = max(fwidth(in.world_position), vec3<f32>(0.000001));
+    if camera.section_min.w > 0.5 {
+        if any(plane_distance < vec3<f32>(0.0)) { discard; }
+        let edge = plane_distance / pixel_width;
+        if length(in.normal) > 0.001 && min(edge.x,min(edge.y,edge.z)) < 1.15 {
+            return vec4<f32>(encode_output(vec3<f32>(0.92,0.34,0.08)),1.0);
+        }
+    }
     return shade(in, 1.0);
 }
 
