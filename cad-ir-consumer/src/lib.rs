@@ -384,7 +384,16 @@ fn record_exact_geometry(
         // the canonical solid cache; the IR remains the source of truth.
         let already_seen = scene.exact_geometries.iter()
             .any(|item| item.geometry_id == geometry_id);
-        if !already_seen && occt_restore_attempted.insert(geometry_id) {
+        if already_seen {
+            if let Some(previous) = scene.exact_geometries.iter()
+                .find(|item| item.geometry_id == geometry_id)
+            {
+                recovered_shells = previous.occt_shells.clone();
+                recovered_face_ids = previous.occt_face_ids.clone();
+                recovered_edge_ids = previous.occt_edge_ids.clone();
+                recovered_vertex_ids = previous.occt_vertex_ids.clone();
+            }
+        } else if occt_restore_attempted.insert(geometry_id) {
             let source_brep = match &geometry.data {
                 GeometryData::BRep(brep) | GeometryData::Hybrid { brep, .. } => Some(brep),
                 _ => None,
