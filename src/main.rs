@@ -520,6 +520,7 @@ impl ModelRenderBuffer {
 
 struct RenderBuffers {
     triangle_pipeline: wgpu::RenderPipeline,
+    fallback_triangle_pipeline: wgpu::RenderPipeline,
     depth_prepass_pipeline: wgpu::RenderPipeline,
     ao_depth: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
     ao_layout: wgpu::BindGroupLayout,
@@ -815,6 +816,31 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
             stencil: Default::default(),
             bias: Default::default(),
         });
+        let fallback_triangle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Drafton shaded fallback pipeline"),
+            layout: Some(&layout),
+            vertex: make_vertex_state(),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: depth.clone(),
+            multisample: wgpu::MultisampleState { count: 4, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let triangle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Drafton shaded solid pipeline"),
             layout: Some(&shaded_layout),
@@ -943,6 +969,7 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
 
         Self {
             triangle_pipeline,
+            fallback_triangle_pipeline,
             depth_prepass_pipeline,
             ao_depth: None,
             ao_layout,
@@ -1145,9 +1172,12 @@ impl CallbackTrait for ViewportCallback {
         let Ok(buffers) = self.buffers.lock() else { return };
         render_pass.set_bind_group(0, &buffers.camera_bind_group, &[]);
         if self.display_mode != DisplayMode::Wireframe {
-            let Some(ao_group) = &buffers.ao_group else { return; };
-            render_pass.set_pipeline(&buffers.triangle_pipeline);
-            render_pass.set_bind_group(1, ao_group, &[]);
+            if let Some(ao_group) = &buffers.ao_group {
+                render_pass.set_pipeline(&buffers.triangle_pipeline);
+                render_pass.set_bind_group(1, ao_group, &[]);
+            } else {
+                render_pass.set_pipeline(&buffers.fallback_triangle_pipeline);
+            }
             for batch in buffers.batch_buffers.iter().flatten() {
                 if batch.triangle_count > 0 {
                     render_pass.set_vertex_buffer(0, batch.triangle_buffer.slice(..));
