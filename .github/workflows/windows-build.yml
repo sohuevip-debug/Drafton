@@ -113,6 +113,9 @@ jobs:
       - name: Build release executable
         run: cargo build --workspace --release --target x86_64-pc-windows-msvc --bin drafton
 
+      - name: Run CAD-IR geometry and adapter unit tests
+        run: cargo test --manifest-path ../cad-IR/Cargo.toml --release --target x86_64-pc-windows-msvc --lib
+
       # Save even when a later Rust/C++ consumer compilation fails: OCCT itself may
       # already have completed successfully. Validate the installed headers, libs,
       # and CMake package before saving so a partial native build is never cached.
