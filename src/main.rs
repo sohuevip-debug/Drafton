@@ -1418,12 +1418,14 @@ impl MyCadApp {
             if !exact.occt_solids.is_empty() {
                 solids_by_geometry
                     .entry(exact.geometry_id)
-                    .or_insert_with(|| exact.occt_solids.clone());
+                    .or_insert_with(|| exact.occt_solids.iter().map(Solid::shallow).collect::<Vec<_>>());
             }
         }
         self.face_details_by_model = vec![std::collections::HashMap::new(); self.models.len()];
         self.ir_model_solids = vec![Vec::new(); self.models.len()];
-        self.ir_solids_by_geometry = solids_by_geometry.clone();
+        self.ir_solids_by_geometry = solids_by_geometry.iter()
+            .map(|(id,solids)| (*id,solids.iter().map(Solid::shallow).collect()))
+            .collect();
         let mut bound_geometry_ids = std::collections::HashMap::<usize, std::collections::HashSet<_>>::new();
         for exact in &self.ir_exact_geometries {
             let Some(model_index) = exact.viewport_model_index else { continue };
@@ -1439,10 +1441,10 @@ impl MyCadApp {
             if !seen.insert(exact.geometry_id) {
                 continue;
             }
-            self.ir_model_solids[model_index].extend(solids.iter().cloned());
+            self.ir_model_solids[model_index].extend(solids.iter().map(Solid::shallow));
         }
         for model_index in 0..self.models.len() {
-            let Some(primary_solid) = self.ir_model_solids[model_index].first().cloned() else {
+            let Some(primary_solid) = self.ir_model_solids[model_index].first().map(Solid::shallow) else {
                 continue;
             };
             // Keep the legacy single-solid handle for existing tools while
@@ -3293,12 +3295,12 @@ impl eframe::App for MyCadApp {
                                     ui.label(format!("视口模型索引：{}", model_index));
                                     if self.selected_model == Some(model_index) {
                                         if let Some(selected_face_id) = self.selected_face {
-                                            let mut mapped_topology_faces = exact.occt_face_ids.iter()
-                                                .filter_map(|(topology_id, occt_face_id)| {
-                                                    (*occt_face_id == selected_face_id).then_some(*topology_id)
-                                                })
-                                                .collect::<Vec<_>>();
-                                            if mapped_topology_faces.is_empty() {
+                                            let mut mapped_topology_faces = if exact.viewport_uses_occt_face_ids {
+                                                exact.source_face_from_occt(selected_face_id).into_iter().collect::<Vec<_>>()
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            if exact.viewport_uses_source_mesh && mapped_topology_faces.is_empty() {
                                                 if let Some(document) = self.ir_document.as_deref() {
                                                     if let Some(geometry) = document.geometries.get(&exact.geometry_id) {
                                                         if let cad_ir::GeometryData::Hybrid {
