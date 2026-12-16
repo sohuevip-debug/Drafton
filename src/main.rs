@@ -1324,7 +1324,7 @@ impl MyCadApp {
             display_mode: DisplayMode::ShadedWithEdges,
             render_dirty: true,
             geometry_dirty: true,
-            last_aspect: 0.0,
+            last_aspect: 1.0,
             last_viewport_size: Vec2::ZERO,
             last_viewport_mode: DisplayMode::ShadedWithEdges,
             gpu_device: render_state.device.clone(),
@@ -1877,7 +1877,7 @@ impl MyCadApp {
                         let triangles: usize = meshes.iter().map(|mesh| mesh.indices.len() / 3).sum();
                         self.meshes.extend(meshes);
                         self.model_vertex_cache.extend(model_vertices);
-                        self.dirty_models.extend(std::iter::repeat_n(false, batch_count));
+                        self.dirty_models.extend(std::iter::repeat_n(self.explode > 0.0 || self.display_mode == DisplayMode::FreeShaded, batch_count));
                         self.gpu_dirty_models.extend(std::iter::repeat_n(true, batch_count));
                         self.total_triangles += triangles;
                         self.visible_triangles += triangles;
@@ -2132,7 +2132,7 @@ impl MyCadApp {
     fn original_bounds(&self) -> Option<(DVec3, DVec3)> {
         let mut min = DVec3::splat(f64::INFINITY);
         let mut max = DVec3::splat(f64::NEG_INFINITY);
-        for model in self.models.iter().filter(|model| model.visible) {
+        for model in &self.models {
             min = min.min(model.bounds[0]);
             max = max.max(model.bounds[1]);
         }
@@ -2727,13 +2727,15 @@ impl MyCadApp {
                 self.render_dirty = true;
             }
             if ui.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).text("爆炸")).changed() {
-                self.mark_all_models_dirty(); self.fit_all();
+                self.section_box = None; self.mark_all_models_dirty(); self.fit_all();
             }
-            if ui.small_button("复位爆炸").clicked() { self.explode = 0.0; self.mark_all_models_dirty(); self.fit_all(); }
+            if ui.small_button("自动爆炸").clicked() { self.explode = 0.65; self.section_box = None; self.mark_all_models_dirty(); self.fit_all(); }
+            if ui.small_button("复位爆炸").clicked() { self.explode = 0.0; self.section_box = None; self.mark_all_models_dirty(); self.fit_all(); }
             if ui.small_button("适应窗口").clicked() { self.fit_all(); }
         });
         if let Some((mut lo,mut hi)) = self.section_box {
             if let Some((a,b)) = self.model_bounds() {
+                for axis in 0..3 { lo[axis] = lo[axis].clamp(a[axis], b[axis]); hi[axis] = hi[axis].clamp(lo[axis], b[axis]); }
                 ui.horizontal_wrapped(|ui| {
                     for axis in 0..3 { ui.label(["X","Y","Z"][axis]);
                         if ui.add(egui::DragValue::new(&mut lo[axis]).speed(((b[axis]-a[axis]).abs()/200.0).max(0.001)).range(a[axis]..=hi[axis])).changed() { self.render_dirty = true; }
@@ -2754,6 +2756,10 @@ impl MyCadApp {
         painter.rect_filled(rect, 2.0, viewport_fill);
 
         let aspect = rect.width() / rect.height().max(1.0);
+        if self.explode > 0.0 && (aspect - self.last_aspect).abs() > 0.002 {
+            self.last_aspect = aspect;
+            self.fit_all();
+        }
         if self.render_dirty || (aspect - self.last_aspect).abs() > 0.002
             || self.last_viewport_size != rect.size() || self.last_viewport_mode != self.display_mode {
             self.rebuild_gpu_scene(rect);
