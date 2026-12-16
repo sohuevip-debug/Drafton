@@ -519,6 +519,7 @@ impl ModelRenderBuffer {
 
 struct RenderBuffers {
     triangle_pipeline: wgpu::RenderPipeline,
+    depth_prepass_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     camera_bind_group: wgpu::BindGroup,
@@ -740,6 +741,30 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             cache: None,
         });
 
+        // Single-sample depth prepass for future screen-space sampling.
+        // Keep it independent of the egui multisampled depth attachment.
+        let depth_prepass_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Drafton screen-space depth prepass"),
+            layout: Some(&layout),
+            vertex: make_vertex_state(),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+
         let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Drafton topology edge pipeline"),
             layout: Some(&layout),
@@ -819,6 +844,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
         Self {
             triangle_pipeline,
+            depth_prepass_pipeline,
             line_pipeline,
             grid_pipeline,
             camera_bind_group,
