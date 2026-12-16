@@ -509,6 +509,7 @@ impl ModelRenderBuffer {
 struct RenderBuffers {
     triangle_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
+    grid_pipeline: wgpu::RenderPipeline,
     camera_bind_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
     batch_buffers: Vec<Option<ModelRenderBuffer>>,
@@ -545,6 +546,24 @@ fn vs_main(
 ) -> VertexOut {
     var out: VertexOut;
     out.position = camera.view_projection * world_position;
+    out.color = color;
+    out.normal = normal.xyz;
+    out.world_position = world_position.xyz;
+    return out;
+}
+
+// Only topology edges receive a small normalized-depth offset.
+@vertex
+fn vs_edge(
+    @location(0) world_position: vec4<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) normal: vec4<f32>
+) -> VertexOut {
+    var out: VertexOut;
+    out.position = camera.view_projection * world_position;
+    if out.position.w > 0.0 && out.position.z >= 0.0 {
+        out.position.z = max(0.0, out.position.z - 0.0000005 * out.position.w);
+    }
     out.color = color;
     out.normal = normal.xyz;
     out.world_position = world_position.xyz;
@@ -660,6 +679,42 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Drafton topology edge pipeline"),
             layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                entry_point: Some("vs_edge"),
+                ..make_vertex_state()
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                // wgpu forbids depth bias for LineList topology.
+                // The edge vertex shader applies a small clip-space offset.
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: 4, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Drafton unbiased grid pipeline"),
+            layout: Some(&layout),
             vertex: make_vertex_state(),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::LineList,
@@ -700,6 +755,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         Self {
             triangle_pipeline,
             line_pipeline,
+            grid_pipeline,
             camera_bind_group,
             camera_buffer,
             batch_buffers: Vec::new(),
@@ -849,6 +905,7 @@ impl CallbackTrait for ViewportCallback {
             }
         }
         if buffers.grid_count > 0 {
+            render_pass.set_pipeline(&buffers.grid_pipeline);
             render_pass.set_vertex_buffer(0, buffers.grid_buffer.slice(..));
             render_pass.draw(0..buffers.grid_count, 0..1);
         }
@@ -1928,8 +1985,10 @@ impl MyCadApp {
                 } else {
                     [0.12, 0.14, 0.18, 1.0]
                 };
-                lines.push(Self::make_vertex(last, edge_color));
-                lines.push(Self::make_vertex(*point, edge_color));
+                if last != *point {
+                    lines.push(Self::make_vertex(last, edge_color));
+                    lines.push(Self::make_vertex(*point, edge_color));
+                }
                 edge_index += 1;
             }
             previous = Some(*point);
