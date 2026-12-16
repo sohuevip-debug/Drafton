@@ -692,7 +692,7 @@ fn record_solid_topology_map(
         let source_matches = brep.edges.iter()
             .filter(|edge| shell_edge_ids.contains(&edge.id))
             .flat_map(|edge| edge.vertices.iter())
-            .filter(|id| source_vertices.get(id)
+            .filter(|id| source_vertices.get(*id)
                 .is_some_and(|other| (*other - *point).length() <= tolerance))
             .count();
         let output_matches: Vec<_> = output_vertices.iter()
