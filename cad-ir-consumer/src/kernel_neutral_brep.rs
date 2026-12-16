@@ -678,19 +678,28 @@ fn record_solid_topology_map(
     // Vertex TShape IDs are mapped by unique point coincidence only. If two
     // source or OCCT vertices occupy the same point (common at seams), the
     // mapping is intentionally omitted rather than guessed.
-    for source_vertex in &brep.vertices {
-        let Some(point) = source_vertices.get(&source_vertex.id) else { continue; };
-        let source_matches = brep.vertices.iter()
-            .filter(|candidate| {
-                source_vertices.get(&candidate.id)
-                    .is_some_and(|other| (*other - *point).length() <= tolerance)
-            })
+    let shell_edge_ids: HashSet<TopologyId> = brep.shell_edge_incidence(shell.id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|incidence| incidence.edge)
+        .collect();
+    let shell_vertex_ids: HashSet<TopologyId> = brep.edges.iter()
+        .filter(|edge| shell_edge_ids.contains(&edge.id))
+        .flat_map(|edge| edge.vertices.iter().copied())
+        .collect();
+    for source_vertex_id in shell_vertex_ids {
+        let Some(point) = source_vertices.get(&source_vertex_id) else { continue; };
+        let source_matches = brep.edges.iter()
+            .filter(|edge| shell_edge_ids.contains(&edge.id))
+            .flat_map(|edge| edge.vertices.iter())
+            .filter(|id| source_vertices.get(id)
+                .is_some_and(|other| (*other - *point).length() <= tolerance))
             .count();
         let output_matches: Vec<_> = output_vertices.iter()
             .filter(|(_, other)| (*other - *point).length() <= tolerance)
             .collect();
         if source_matches == 1 && output_matches.len() == 1 {
-            result.vertex_ids.insert(source_vertex.id, output_matches[0].0);
+            result.vertex_ids.insert(source_vertex_id, output_matches[0].0);
         }
     }
 }
