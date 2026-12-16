@@ -466,7 +466,10 @@ fn verify_face_pcurves(
 
 fn periodic_delta(a: f64, b: f64, period: Option<f64>) -> f64 {
     let direct = (a - b).abs();
-    period.map_or(direct, |value| direct.min((direct - value).abs()))
+    period.map_or(direct, |value| {
+        let wrapped = direct.rem_euclid(value);
+        wrapped.min(value - wrapped)
+    })
 }
 
 fn face_boundary_uses(
