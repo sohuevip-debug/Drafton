@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/windows-build.yml'
-      # Rebuild after egui scope ID compatibility fix
+      # Rebuild with egui 0.38 screenshot callback
   workflow_dispatch:
     inputs:
       build_reason:
