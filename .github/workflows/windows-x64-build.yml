@@ -38,6 +38,7 @@ jobs:
           }
           $credential = "x-access-token:$env:PRIVATE_DEPS_TOKEN"
           $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($credential))
+          Write-Host "::add-mask::$encoded"
           $header = "AUTHORIZATION: basic $encoded"
           git config --global --replace-all http.https://github.com/.extraheader $header
           if ($LASTEXITCODE -ne 0) { throw "Failed to configure authenticated GitHub HTTP header." }
@@ -48,6 +49,27 @@ jobs:
           git ls-remote https://github.com/sohuevip-debug/cad-IR.git HEAD | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "Private cad-IR access check failed." }
           Write-Host "Private cad-IR access verified."
+
+      - name: Checkout pinned cad-IR sibling dependency
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $revision = "951e9e8d04bbc43f0fcf4030d4ce120947dcd264"
+          $sibling = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) "cad-IR"
+          if (Test-Path $sibling) { throw "Expected a clean cad-IR sibling directory: $sibling" }
+          git init $sibling
+          if ($LASTEXITCODE -ne 0) { throw "cad-IR git init failed" }
+          git -C $sibling remote add origin https://github.com/sohuevip-debug/cad-IR.git
+          if ($LASTEXITCODE -ne 0) { throw "cad-IR remote setup failed" }
+          git -C $sibling -c core.longpaths=true fetch --no-tags --depth=1 origin $revision
+          if ($LASTEXITCODE -ne 0) { throw "cad-IR fetch failed" }
+          git -C $sibling -c core.longpaths=true checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw "cad-IR checkout failed" }
+          $actual = git -C $sibling rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $revision) { throw "Unexpected cad-IR revision" }
+          if (!(Test-Path (Join-Path $sibling "Cargo.toml") -PathType Leaf)) { throw "Missing cad-IR Cargo.toml at sibling path" }
+          Write-Host "cad-IR checkout: $actual at $sibling"
+          "CAD_IR_REVISION=$actual" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install Rust 1.95 (MSVC)
         uses: dtolnay/rust-toolchain@master
