@@ -699,7 +699,18 @@ fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
             }
         }
     }
-    let ao = clamp(1.0 - 0.65 * occlusion / max(weight, 1.0), 0.35, 1.0);
+    // Fade AO at depth discontinuities to avoid dark halos on silhouettes.
+    var continuity = 0.0;
+    for (var k = 0u; k < 4u; k += 1u) {
+        let axis = vec2<i32>(select(0, 1, k == 0u) - select(0, 1, k == 1u), select(0, 1, k == 2u) - select(0, 1, k == 3u));
+        let q = clamp(pixel + axis, vec2<i32>(0), dims - vec2<i32>(1));
+        let d = textureLoad(ao_depth, q, 0);
+        if d < 1.0 {
+            let separation = length(reconstruct_position(q, dims, d) - origin);
+            continuity += 1.0 - smoothstep(pixel_scale * 2.0, pixel_scale * 5.0, separation);
+        }
+    }
+    let ao = clamp(1.0 - 0.65 * occlusion / max(weight, 1.0) * continuity * 0.25, 0.35, 1.0);
     return shade(in, ao);
 }
 
