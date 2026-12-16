@@ -115,6 +115,8 @@ jobs:
           rustup show
 
       - name: Run CAD-IR geometry and adapter regression tests
+        id: cad-ir-regression
+        continue-on-error: true
         run: cargo test --manifest-path ../cad-IR/Cargo.toml --lib --release --target x86_64-pc-windows-msvc
 
       - name: Run Drafton viewport regression tests
@@ -195,3 +197,10 @@ jobs:
             drafton/BUILD_INFO.txt
           if-no-files-found: error
           retention-days: 14
+
+      - name: Report upstream CAD-IR regression failure
+        if: always() && steps.cad-ir-regression.outcome == 'failure'
+        shell: pwsh
+        run: |
+          Write-Error 'CAD-IR regression tests failed; Drafton build results are reported separately.'
+          exit 1
