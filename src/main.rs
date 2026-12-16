@@ -521,6 +521,8 @@ struct RenderBuffers {
     triangle_pipeline: wgpu::RenderPipeline,
     depth_prepass_pipeline: wgpu::RenderPipeline,
     ao_depth: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
+    ao_layout: wgpu::BindGroupLayout,
+    ao_group: Option<wgpu::BindGroup>,
     line_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     camera_bind_group: wgpu::BindGroup,
@@ -633,8 +635,40 @@ fn encode_output(linear: vec3<f32>) -> vec3<f32> {
 }
 fn camera_output_is_srgb() -> bool { return TARGET_IS_SRGB; }
 
+@group(1) @binding(0) var ao_depth: texture_depth_2d;
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return shade(in, 1.0);
+}
+
+@fragment
+fn fs_ao(in: VertexOut) -> @location(0) vec4<f32> {
+    let clip = camera.view_projection * vec4<f32>(in.world_position, 1.0);
+    let ndc = clip.xyz / clip.w;
+    let dims = vec2<i32>(textureDimensions(ao_depth));
+    let pixel = vec2<i32>((ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * vec2<f32>(dims));
+    let center = textureLoad(ao_depth, clamp(pixel, vec2<i32>(0), dims - vec2<i32>(1)), 0);
+    var occlusion = 0.0;
+    var weight = 0.0;
+    for (var i = 0u; i < 8u; i += 1u) {
+        let angle = f32(i) * 0.78539816;
+        let direction = vec2<f32>(cos(angle), sin(angle));
+        for (var ring = 1u; ring <= 3u; ring += 1u) {
+            let q = pixel + vec2<i32>(round(direction * f32(ring) * 3.0));
+            if all(q >= vec2<i32>(0)) && all(q < dims) {
+                let d = textureLoad(ao_depth, q, 0);
+                let delta = center - d;
+                let w = 1.0 - smoothstep(0.002, 0.02, abs(delta));
+                occlusion += smoothstep(0.00002, 0.0003, delta) * w;
+                weight += 1.0;
+            }
+        }
+    }
+    return shade(in, 1.0 - 0.65 * occlusion / max(weight, 1.0));
+}
+
+fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
     // Lines and grid vertices carry a zero normal and keep their authored color.
     let normal_length = length(in.normal);
     if normal_length < 0.001 {
@@ -660,7 +694,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let half_vector = normalize(light_dir + view_dir);
     let specular = pow(max(dot(n, half_vector), 0.0), 40.0)
                    * 0.12 * diffuse;
-    let illumination = 0.34 + 0.49 * diffuse + 0.17 * fill;
+    let illumination = 0.34 * ao + 0.49 * diffuse + 0.17 * fill;
     // Material colors are linear; the render target handles its own encoding.
     let base = mix(vec3<f32>(0.035), clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.965));
     let lit = clamp(base * illumination + vec3<f32>(specular),
@@ -698,6 +732,24 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 resource: camera_buffer.as_entire_binding(),
             }],
         });
+        let ao_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Drafton AO depth sampling layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let shaded_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Drafton AO shaded layout"),
+            bind_group_layouts: &[Some(&camera_layout), Some(&ao_layout)],
+            immediate_size: 0,
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Drafton viewport pipeline layout"),
             bind_group_layouts: &[Some(&camera_layout)],
@@ -719,7 +771,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         });
         let triangle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Drafton shaded solid pipeline"),
-            layout: Some(&layout),
+            layout: Some(&shaded_layout),
             vertex: make_vertex_state(),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -730,7 +782,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             multisample: wgpu::MultisampleState { count: 4, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some("fs_ao"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
@@ -847,6 +899,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             triangle_pipeline,
             depth_prepass_pipeline,
             ao_depth: None,
+            ao_layout,
+            ao_group: None,
             line_pipeline,
             grid_pipeline,
             camera_bind_group,
@@ -876,6 +930,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.ao_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Drafton AO depth sampling group"),
+            layout: &self.ao_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+        }));
         self.ao_depth = Some((texture, view, size));
     }
 
@@ -1040,7 +1099,9 @@ impl CallbackTrait for ViewportCallback {
         let Ok(buffers) = self.buffers.lock() else { return };
         render_pass.set_bind_group(0, &buffers.camera_bind_group, &[]);
         if self.display_mode != DisplayMode::Wireframe {
+            let Some(ao_group) = &buffers.ao_group else { return; };
             render_pass.set_pipeline(&buffers.triangle_pipeline);
+            render_pass.set_bind_group(1, ao_group, &[]);
             for batch in buffers.batch_buffers.iter().flatten() {
                 if batch.triangle_count > 0 {
                     render_pass.set_vertex_buffer(0, batch.triangle_buffer.slice(..));
