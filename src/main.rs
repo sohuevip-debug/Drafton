@@ -481,6 +481,8 @@ struct CameraUniform {
     camera_position: [f32; 4],
     viewport: [f32; 4],
     view_direction: [f32; 4],
+    section_min: [f32; 4],
+    section_max: [f32; 4],
 }
 
 struct ModelRenderBuffer {
@@ -555,6 +557,8 @@ struct Camera {
     camera_position: vec4<f32>,
     viewport: vec4<f32>,
     view_direction: vec4<f32>,
+    section_min: vec4<f32>,
+    section_max: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -635,6 +639,7 @@ fn vs_edge(
     let offset = (perpendicular * side + tangent * cap) * camera.viewport.z / size * p.w;
     p = vec4<f32>(p.xy + offset, max(0.0, p.z - 0.0000005 * p.w), p.w);
     out.position = p;
+    out.world_position = mix(start.xyz, finish.xyz, select(0.0, 1.0, at_end));
     return out;
 }
 
@@ -650,6 +655,7 @@ fn camera_output_is_srgb() -> bool { return TARGET_IS_SRGB; }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    if camera.section_min.w > 0.5 && (any(in.world_position < camera.section_min.xyz) || any(in.world_position > camera.section_max.xyz)) { discard; }
     return shade(in, 1.0);
 }
 
@@ -1128,6 +1134,7 @@ struct ViewportCallback {
     buffers: Arc<Mutex<RenderBuffers>>,
     display_mode: DisplayMode,
     depth_size: [u32; 2],
+    section_active: bool,
 }
 
 impl CallbackTrait for ViewportCallback {
@@ -1139,7 +1146,7 @@ impl CallbackTrait for ViewportCallback {
         encoder: &mut wgpu::CommandEncoder,
         _resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if matches!(self.display_mode, DisplayMode::ShadedWithEdges | DisplayMode::FreeShaded) {
+        if !self.section_active && matches!(self.display_mode, DisplayMode::ShadedWithEdges | DisplayMode::FreeShaded) {
             if let Ok(mut buffers) = self.buffers.lock() {
                 buffers.ensure_ao_depth(device, self.depth_size);
                 if let Some((_, view, _)) = &buffers.ao_depth {
@@ -1179,7 +1186,7 @@ impl CallbackTrait for ViewportCallback {
         let Ok(buffers) = self.buffers.lock() else { return };
         render_pass.set_bind_group(0, &buffers.camera_bind_group, &[]);
         if self.display_mode != DisplayMode::Wireframe {
-            if let Some(ao_group) = buffers.ao_group.as_ref().filter(|_| self.display_mode != DisplayMode::Shaded) {
+            if let Some(ao_group) = buffers.ao_group.as_ref().filter(|_| !self.section_active && self.display_mode != DisplayMode::Shaded) {
                 render_pass.set_pipeline(&buffers.triangle_pipeline);
                 render_pass.set_bind_group(1, ao_group, &[]);
             } else {
@@ -1201,7 +1208,7 @@ impl CallbackTrait for ViewportCallback {
                 }
             }
         }
-        if buffers.grid_count > 0 && self.display_mode != DisplayMode::Shaded {
+        if buffers.grid_count > 0 && !self.section_active && self.display_mode != DisplayMode::Shaded {
             render_pass.set_pipeline(&buffers.grid_pipeline);
             render_pass.set_vertex_buffer(0, buffers.grid_buffer.slice(..));
             render_pass.draw(0..buffers.grid_count, 0..1);
@@ -1245,6 +1252,8 @@ struct MyCadApp {
     log: Vec<String>,
     status: String,
     camera: Camera,
+    section_box: Option<([f64; 3], [f64; 3])>,
+    explode: f64,
     show_grid: bool,
     display_mode: DisplayMode,
     render_dirty: bool,
@@ -1309,6 +1318,8 @@ impl MyCadApp {
             log: vec!["Drafton Rust CAD application started.".into()],
             status: "就绪".into(),
             camera: Camera::default(),
+            section_box: None,
+            explode: 0.0,
             show_grid: true,
             display_mode: DisplayMode::ShadedWithEdges,
             render_dirty: true,
@@ -1665,6 +1676,8 @@ impl MyCadApp {
             meshes.push(imported.mesh);
         }
 
+        self.section_box = None;
+        self.explode = 0.0;
         self.models = imported_models;
         self.model_tree_cache = None;
         self.meshes = meshes;
@@ -1818,6 +1831,8 @@ impl MyCadApp {
                 match message {
                     StepLoadMessage::Metadata { metrics, step_parse } => {
                         let count = metrics.len();
+                        self.section_box = None;
+                        self.explode = 0.0;
                         self.models = metrics.into_iter().map(|metrics| ModelItem {
                             hierarchy: metrics.hierarchy,
                             hierarchy_keys: metrics.hierarchy_keys,
@@ -2114,7 +2129,7 @@ impl MyCadApp {
         }
     }
 
-    fn model_bounds(&self) -> Option<(DVec3, DVec3)> {
+    fn original_bounds(&self) -> Option<(DVec3, DVec3)> {
         let mut min = DVec3::splat(f64::INFINITY);
         let mut max = DVec3::splat(f64::NEG_INFINITY);
         for model in self.models.iter().filter(|model| model.visible) {
@@ -2128,10 +2143,33 @@ impl MyCadApp {
         }
     }
 
+    fn explosion_offset(&self, index: usize, bounds: Option<(DVec3,DVec3)>) -> DVec3 {
+        if self.explode <= 0.0 { return DVec3::ZERO; }
+        let Some((min,max)) = bounds else { return DVec3::ZERO; };
+        let Some(part) = self.models.get(index) else { return DVec3::ZERO; };
+        let delta = (part.bounds[0] + part.bounds[1] - min - max) * 0.5;
+        let angle = index as f64 * 2.399963229728653;
+        let fallback = DVec3::new(angle.cos(), angle.sin(), if index % 2 == 0 { 0.5 } else { -0.5 }).normalize();
+        let direction = if delta.length_squared() > 1.0e-12 { delta.normalize() } else { fallback };
+        direction * (max-min).length().max(1.0) * self.explode * (0.35 + 0.25 * (index % 7) as f64 / 6.0)
+    }
+
+    fn model_bounds(&self) -> Option<(DVec3,DVec3)> {
+        let original = self.original_bounds();
+        if self.explode <= 0.0 { return original; }
+        let mut min = DVec3::splat(f64::INFINITY);
+        let mut max = DVec3::splat(f64::NEG_INFINITY);
+        for (index, part) in self.models.iter().enumerate().filter(|(_, p)| p.visible) {
+            let offset = self.explosion_offset(index, original);
+            min = min.min(part.bounds[0] + offset); max = max.max(part.bounds[1] + offset);
+        }
+        if min.is_finite() && max.is_finite() { Some((min,max)) } else { None }
+    }
+
     fn fit_all(&mut self) {
         if let Some((min, max)) = self.model_bounds() {
             self.camera.target = (min + max) * 0.5;
-            self.camera.distance = (max - min).length().max(1.0) * 2.6;
+            self.camera.distance = (max - min).length().max(1.0) * 2.6 / (self.last_aspect as f64).clamp(0.05, 1.0);
         } else {
             self.camera = Camera::default();
         }
@@ -2144,6 +2182,8 @@ impl MyCadApp {
         let Some(index) = self.selected_model else { return; };
         let Some(item) = self.models.get(index).filter(|item| item.visible) else { return; };
         let [min, max] = item.bounds;
+        let offset = self.explosion_offset(index, self.original_bounds());
+        let (min,max) = (min+offset,max+offset);
         self.camera.target = (min + max) * 0.5;
         self.camera.distance = (max - min).length().max(1.0) * 2.6;
         self.grid_dirty = true;
@@ -2363,7 +2403,10 @@ impl MyCadApp {
         let columns = view_projection.to_cols_array();
         let inverse_columns = view_projection.inverse().to_cols_array();
         let camera_position = self.camera.target + self.camera.direction() * self.camera.distance;
+        let section = self.section_box.unwrap_or(([-1.0e30;3],[1.0e30;3]));
         let uniform = CameraUniform {
+            section_min: [section.0[0] as f32, section.0[1] as f32, section.0[2] as f32, if self.section_box.is_some() { 1.0 } else { 0.0 }],
+            section_max: [section.1[0] as f32, section.1[1] as f32, section.1[2] as f32, 0.0],
             view_projection: std::array::from_fn(|column| {
                 std::array::from_fn(|row| columns[column * 4 + row] as f32)
             }),
@@ -2429,6 +2472,7 @@ impl MyCadApp {
         // the UI. Convert a bounded slice per frame and continue next frame.
         const VERTEX_BUILD_MODELS_PER_FRAME: usize = 256;
         const VERTEX_BUILD_TRIANGLE_BUDGET: usize = 1_000_000;
+        let original_bounds = self.original_bounds();
         let mut built_models = 0usize;
         let mut built_triangles = 0usize;
         let mut build_budget_exhausted = false;
@@ -2448,6 +2492,13 @@ impl MyCadApp {
             } else {
                 (Vec::new(), Vec::new())
             };
+            let offset = self.explosion_offset(model_index, original_bounds);
+            let (triangles, lines) = &mut self.model_vertex_cache[model_index];
+            for vertex in triangles.iter_mut().chain(lines.iter_mut()) {
+                vertex.world_position[0] += offset.x as f32;
+                vertex.world_position[1] += offset.y as f32;
+                vertex.world_position[2] += offset.z as f32;
+            }
             built_models += 1;
             built_triangles += mesh.indices.len() / 3;
             self.dirty_models[model_index] = false;
@@ -2561,6 +2612,8 @@ impl MyCadApp {
         let direction = (far.truncate() / far.w - origin).normalize();
         // Reject clicks outside the selected solid's bounds before testing every
         // triangle. This makes miss-clicks on dense STEP meshes much cheaper.
+        let offset = self.explosion_offset(model_index, self.original_bounds());
+        let origin = origin - offset;
         if !ray_intersects_aabb(origin, direction, model.bounds[0], model.bounds[1]) {
             return None;
         }
@@ -2571,6 +2624,8 @@ impl MyCadApp {
             let b = mesh.vertices[mesh.indices[tri * 3 + 1]];
             let c = mesh.vertices[mesh.indices[tri * 3 + 2]];
             if let Some(distance) = ray_triangle(origin, direction, a, b, c) {
+                let hit = origin + direction * distance + offset;
+                if let Some((lo,hi)) = self.section_box { if (0..3).any(|i| hit[i] < lo[i] || hit[i] > hi[i]) { continue; } }
                 if distance < nearest {
                     nearest = distance;
                     selected = mesh.face_ids.get(tri).copied();
@@ -2589,7 +2644,10 @@ impl MyCadApp {
             .map(|(min, max)| (max - min).length() * 0.5)
             .unwrap_or(100.0).max(1.0);
         let (matrix, _) = self.camera.matrices(aspect as f64, radius);
+        let offset = self.explosion_offset(model_index, self.original_bounds());
         let project = |p: DVec3| -> Option<Pos2> {
+            let p = p + offset;
+            if let Some((lo,hi)) = self.section_box { if (0..3).any(|i| p[i] < lo[i] || p[i] > hi[i]) { return None; } }
             let clip = matrix * p.extend(1.0);
             if clip.w <= 1.0e-6 { return None; }
             let ndc = clip / clip.w;
@@ -2663,6 +2721,28 @@ impl MyCadApp {
         });
         ui.separator();
 
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(self.section_box.is_some(), "剖切盒").clicked() {
+                self.section_box = if self.section_box.is_some() { None } else { self.model_bounds().map(|(a,b)| ([a.x,a.y,a.z],[b.x,b.y,b.z])) };
+                self.render_dirty = true;
+            }
+            if ui.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).text("爆炸")).changed() {
+                self.mark_all_models_dirty(); self.fit_all();
+            }
+            if ui.small_button("复位爆炸").clicked() { self.explode = 0.0; self.mark_all_models_dirty(); self.fit_all(); }
+            if ui.small_button("适应窗口").clicked() { self.fit_all(); }
+        });
+        if let Some((mut lo,mut hi)) = self.section_box {
+            if let Some((a,b)) = self.model_bounds() {
+                ui.horizontal_wrapped(|ui| {
+                    for axis in 0..3 { ui.label(["X","Y","Z"][axis]);
+                        if ui.add(egui::DragValue::new(&mut lo[axis]).speed(((b[axis]-a[axis]).abs()/200.0).max(0.001)).range(a[axis]..=hi[axis])).changed() { self.render_dirty = true; }
+                        if ui.add(egui::DragValue::new(&mut hi[axis]).speed(((b[axis]-a[axis]).abs()/200.0).max(0.001)).range(lo[axis]..=b[axis])).changed() { self.render_dirty = true; }
+                    }
+                });
+                self.section_box = Some((lo,hi));
+            }
+        }
         let available = ui.available_size().max(Vec2::splat(80.0));
         let (rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -2687,6 +2767,7 @@ impl MyCadApp {
             ViewportCallback {
                 buffers: self.gpu_buffers.clone(),
                 display_mode: self.display_mode,
+                section_active: self.section_box.is_some(),
                 depth_size: [(rect.width() * ui.ctx().pixels_per_point()).ceil() as u32, (rect.height() * ui.ctx().pixels_per_point()).ceil() as u32],
             },
         )));
@@ -3986,7 +4067,7 @@ mod model_tree_tests {
     #[test]
     fn viewport_gpu_layout_matches_shader() {
         assert_eq!(std::mem::size_of::<GpuVertex>(), 48);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 176);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 208);
         assert_eq!(EDGE_BUFFER_LAYOUT[0].as_ref().unwrap().array_stride, 96);
         assert_eq!(EDGE_ATTRIBUTES[5].offset, 80);
     }
