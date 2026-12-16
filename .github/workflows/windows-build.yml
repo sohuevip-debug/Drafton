@@ -120,6 +120,8 @@ jobs:
         run: cargo test --manifest-path ../cad-IR/Cargo.toml --lib --release --target x86_64-pc-windows-msvc
 
       - name: Run Drafton viewport regression tests
+        id: drafton-regression
+        continue-on-error: true
         run: cargo test --release --target x86_64-pc-windows-msvc --bin drafton
 
       - name: Build release executable
@@ -204,3 +206,8 @@ jobs:
         run: |
           Write-Error 'CAD-IR regression tests failed; Drafton build results are reported separately.'
           exit 1
+
+      - name: Report Drafton regression failure
+        if: always() && steps.drafton-regression.outcome == 'failure'
+        shell: pwsh
+        run: exit 1
