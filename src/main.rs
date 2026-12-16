@@ -559,25 +559,27 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         return in.color;
     }
 
-    let n = normalize(in.normal);
-    let light_dir = normalize(vec3<f32>(-0.45, -0.55, 0.72));
-    let fill_dir = normalize(vec3<f32>(0.60, 0.35, 0.55));
-    let view_dir = normalize(camera.camera_position.xyz - in.world_position);
+    // Camera-relative studio lighting, stable while orbiting the model.
+    let view_delta = camera.camera_position.xyz - in.world_position;
+    let view_dir = view_delta / max(length(view_delta), 0.00001);
+    let n0 = normalize(in.normal);
+    let n = select(-n0, n0, dot(n0, view_dir) >= 0.0);
+    let reference_up = select(vec3<f32>(0.0, 0.0, 1.0),
+                              vec3<f32>(0.0, 1.0, 0.0),
+                              abs(view_dir.z) > 0.98);
+    let right = normalize(cross(reference_up, view_dir));
+    let up = cross(view_dir, right);
+    let light_dir = normalize(view_dir * 0.85 - right * 0.48 + up * 0.65);
+    let fill_dir = normalize(view_dir * 0.55 + right * 0.75 + up * 0.15);
     let diffuse = max(dot(n, light_dir), 0.0);
     let fill = max(dot(n, fill_dir), 0.0);
-
-    // Blinn-Phong highlight adds a controlled CAD-style polished-metal sheen.
     let half_vector = normalize(light_dir + view_dir);
-    let specular = pow(max(dot(n, half_vector), 0.0), 48.0) * 0.32;
-    let rim = pow(1.0 - max(dot(n, view_dir), 0.0), 3.0) * 0.06;
-    // Lift the ambient floor for CAD assets whose source materials are dark
-    // or whose normals are sparse; diffuse/fill still preserve shape definition.
-    let illumination = 0.58 + 0.38 * diffuse + 0.20 * fill;
-    // Keep a small neutral floor so source-black CAD materials still read as
-    // dark grey instead of disappearing into the background.
-    let base = mix(vec3<f32>(0.08), in.color.rgb, vec3<f32>(0.92)) * illumination;
-    let highlight = vec3<f32>(1.0, 0.96, 0.88) * (specular + rim);
-    let lit = min(base + highlight, vec3<f32>(1.0));
+    let specular = pow(max(dot(n, half_vector), 0.0), 40.0)
+                   * 0.12 * diffuse;
+    let illumination = 0.34 + 0.49 * diffuse + 0.17 * fill;
+    let base = mix(vec3<f32>(0.035), in.color.rgb, vec3<f32>(0.965));
+    let lit = clamp(base * illumination + vec3<f32>(specular),
+                    vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(lit, in.color.a);
 }
 "#.into(),
