@@ -39,14 +39,14 @@ jobs:
       - name: Configure private GitHub authentication
         shell: pwsh
         env:
-          PRIVATE_DEPS_TOKEN: ${{ secrets.PRIVATE_DEPS_TOKEN }}
+          SAICAD: ${{ secrets.SAICAD }}
         run: |
           $ErrorActionPreference = "Stop"
-          if ([string]::IsNullOrWhiteSpace($env:PRIVATE_DEPS_TOKEN)) {
-            throw "Missing PRIVATE_DEPS_TOKEN. Add a GitHub token with read access to the private cad-IR repository as a repository Actions secret."
+          if ([string]::IsNullOrWhiteSpace($env:SAICAD)) {
+            throw "Missing SAICAD. Add a GitHub token with read access to the private cad-IR repository as a repository Actions secret."
           }
 
-          $credential = "x-access-token:$env:PRIVATE_DEPS_TOKEN"
+          $credential = "x-access-token:$env:SAICAD"
           $encoded = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($credential))
           Write-Host "::add-mask::$encoded"
           $header = "AUTHORIZATION: basic $encoded"
@@ -66,7 +66,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           git ls-remote https://github.com/sohuevip-debug/cad-IR.git HEAD | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            throw "Cannot authenticate to private cad-IR. Check PRIVATE_DEPS_TOKEN access to sohuevip-debug/cad-IR."
+            throw "Cannot authenticate to private cad-IR. Check SAICAD access to sohuevip-debug/cad-IR."
           }
           Write-Host "Private cad-IR access verified."
 
