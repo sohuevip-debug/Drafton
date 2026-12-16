@@ -584,15 +584,19 @@ fn vs_edge(
 ) -> VertexOut {
     var out: VertexOut;
     out.color = color;
+    let wire = camera.viewport.w == 1.0 || camera.viewport.w == 3.0;
+    if wire && color.r < 0.2 {
+        out.color = vec4<f32>(select(vec3<f32>(0.52, 0.65, 0.78), vec3<f32>(0.045, 0.07, 0.11), camera.viewport.w == 3.0), color.a);
+    }
     out.normal = vec3<f32>(0.0);
     out.world_position = vec3<f32>(0.0);
     // Generated smooth-surface silhouette candidates carry two face normals.
     // Authored topology edges have zero flags and remain visible.
-    if adjacent_a.w > 0.5 && adjacent_a.w < 1.5 && camera.viewport.w > 0.5 {
+    if adjacent_a.w > 2.5 && !wire {
         out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return out;
     }
-    if adjacent_a.w > 0.5 && (adjacent_a.w < 1.5 || camera.viewport.w < 0.5) {
+    if !wire && adjacent_a.w > 0.5 && adjacent_a.w < 2.5 {
         let midpoint = (start.xyz + finish.xyz) * 0.5;
         let eye = select(camera.camera_position.xyz - midpoint,
                          camera.view_direction.xyz, camera.view_direction.w > 0.5);
@@ -741,7 +745,7 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
     let half_vector = normalize(light_dir + view_dir);
     let specular = pow(max(dot(n, half_vector), 0.0), 40.0)
                    * 0.12 * diffuse;
-    let free = camera.viewport.w > 1.5;
+    let free = camera.viewport.w == 2.0;
     let illumination = select(0.43 * ao + 0.43 * diffuse + 0.14 * fill, 0.60 * ao + 0.28 * diffuse + 0.12 * fill, free);
     // Material colors are linear; the render target handles its own encoding.
     let base = mix(vec3<f32>(0.035), clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.965));
@@ -2337,13 +2341,14 @@ impl MyCadApp {
         for ((a, b), (na, nb, fa, fb, count)) in silhouette_edges {
             // Across CAD face boundaries require a tighter tangent threshold.
             let threshold = if fa != fb { 0.98480775 } else { 0.8660254 };
-            if count != 2 || na.dot(nb) < threshold || authored_segments.contains(&(a, b)) {
+            if authored_segments.contains(&(a, b)) {
                 continue;
             }
             let mut va = Self::make_vertex(mesh.vertices[a], [0.12, 0.14, 0.18, 1.0]);
             let mut vb = Self::make_vertex(mesh.vertices[b], [0.12, 0.14, 0.18, 1.0]);
-            va.normal = [na.x as f32, na.y as f32, na.z as f32, 1.0];
-            vb.normal = [nb.x as f32, nb.y as f32, nb.z as f32, 1.0];
+            let flag = if count != 2 || na.dot(nb) < threshold { 0.0 } else if mesh.edges.is_empty() { 1.0 } else { 3.0 };
+            va.normal = [na.x as f32, na.y as f32, na.z as f32, flag];
+            vb.normal = [nb.x as f32, nb.y as f32, nb.z as f32, flag];
             lines.extend_from_slice(&[va, vb]);
         }
         (triangles, lines)
@@ -2366,7 +2371,7 @@ impl MyCadApp {
                 std::array::from_fn(|row| inverse_columns[column * 4 + row] as f32)
             }),
             camera_position: [camera_position.x as f32, camera_position.y as f32, camera_position.z as f32, 1.0],
-            viewport: [rect.width().max(1.0), rect.height().max(1.0), 1.0, match self.display_mode { DisplayMode::Wireframe => 1.0, DisplayMode::FreeShaded => 2.0, _ => 0.0 }],
+            viewport: [rect.width().max(1.0), rect.height().max(1.0), 1.0, match self.display_mode { DisplayMode::Wireframe => if self.theme == 2 { 3.0 } else { 1.0 }, DisplayMode::FreeShaded => 2.0, _ => 0.0 }],
             view_direction: [
                 self.camera.direction().x as f32,
                 self.camera.direction().y as f32,
@@ -3323,6 +3328,7 @@ impl eframe::App for MyCadApp {
                                     for (value, label) in [(0, "深色·工业"), (1, "深色·蓝灰"), (2, "浅色·工程")] {
                                         if ui.selectable_value(&mut self.theme, value, label).changed() {
                                             apply_cad_theme(ui.ctx(), self.theme);
+                                            self.render_dirty = true;
                                         }
                                     }
                                 });
