@@ -614,7 +614,10 @@ fn vs_edge(
     let at_end = vertex == 2u || vertex == 4u || vertex == 5u;
     let side = select(-1.0, 1.0, vertex == 1u || vertex == 2u || vertex == 4u);
     var p = select(a, b, at_end);
-    let offset = perpendicular * side * camera.viewport.z / size * p.w;
+    // Extend ends by half the stroke width to cover joins between segments.
+    let tangent = delta / len;
+    let cap = select(-1.0, 1.0, at_end);
+    let offset = (perpendicular * side + tangent * cap) * camera.viewport.z / size * p.w;
     p = vec4<f32>(p.xy + offset, max(0.0, p.z - 0.0000005 * p.w), p.w);
     out.position = p;
     return out;
@@ -1007,6 +1010,7 @@ struct MyCadApp {
     render_dirty: bool,
     geometry_dirty: bool,
     last_aspect: f32,
+    last_viewport_size: Vec2,
     gpu_device: wgpu::Device,
     gpu_queue: wgpu::Queue,
     gpu_buffers: Arc<Mutex<RenderBuffers>>,
@@ -1069,6 +1073,7 @@ impl MyCadApp {
             render_dirty: true,
             geometry_dirty: true,
             last_aspect: 0.0,
+            last_viewport_size: Vec2::ZERO,
             gpu_device: render_state.device.clone(),
             gpu_queue: render_state.queue.clone(),
             gpu_buffers,
@@ -2119,6 +2124,7 @@ impl MyCadApp {
     fn rebuild_gpu_scene(&mut self, rect: Rect) {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
         self.update_camera_uniform(aspect, rect);
+        self.last_viewport_size = rect.size();
 
         if !self.geometry_dirty {
             self.render_dirty = false;
@@ -2381,7 +2387,8 @@ impl MyCadApp {
         painter.rect_filled(rect, 2.0, viewport_fill);
 
         let aspect = rect.width() / rect.height().max(1.0);
-        if self.render_dirty || (aspect - self.last_aspect).abs() > 0.002 {
+        if self.render_dirty || (aspect - self.last_aspect).abs() > 0.002
+            || self.last_viewport_size != rect.size() {
             self.rebuild_gpu_scene(rect);
             if self.render_dirty {
                 ui.ctx().request_repaint();
@@ -3642,6 +3649,14 @@ mod model_tree_tests {
         let mut item = model(hierarchy, name);
         item.hierarchy_keys = keys.iter().map(|key| (*key).to_string()).collect();
         item
+    }
+
+    #[test]
+    fn viewport_gpu_layout_matches_shader() {
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 48);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 112);
+        assert_eq!(EDGE_BUFFER_LAYOUT[0].as_ref().unwrap().array_stride, 96);
+        assert_eq!(EDGE_ATTRIBUTES[5].offset, 80);
     }
 
     #[test]
