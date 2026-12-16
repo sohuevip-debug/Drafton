@@ -104,8 +104,7 @@ fn rectangular_through_hole_thin_wall(){
         vec![vec![8,12,13,9]],vec![vec![9,13,14,10]],vec![vec![10,14,15,11]],vec![vec![11,15,12,8]]];
     let shell=f.polygon_shell(&p,&faces);f.solid(shell);verify(&f,&[16.8]);
 }
-#[test]
-fn cylinder_with_two_seam_pcurves(){
+fn cylinder_fixture(include_caps:bool)->Fixture{
     let mut f=Fixture::new();let tau=std::f64::consts::TAU;let radius=2.;let h=3.;
     let a=f.vertex([radius,0.,0.]);let b=f.vertex([radius,0.,h]);
     let e0=f.edge(vec![a],CurveGeometry::Circle{center:Point3([0.,0.,0.]),axis:Direction3([0.,0.,1.]),radius},tau,true);
@@ -113,8 +112,12 @@ fn cylinder_with_two_seam_pcurves(){
     let e2=f.edge(vec![a,b],CurveGeometry::Line{origin:Point3([radius,0.,0.]),direction:Direction3([0.,0.,1.])},h,false);
     let frame=ParameterFrame3{x:Direction3([1.,0.,0.]),z:Direction3([0.,0.,1.])};
     f.frames.curves.insert(e0,frame);f.frames.curves.insert(e1,frame);
-    let w0=f.wire(vec![use_edge(e0,false)]);let w1=f.wire(vec![use_edge(e1,true)]);
-    let cap0=f.plane([0.,0.,0.],[0.,0.,-1.],vec![w0]);let cap1=f.plane([0.,0.,h],[0.,0.,1.],vec![w1]);
+    let mut faces=Vec::new();
+    if include_caps{
+        let w0=f.wire(vec![use_edge(e0,false)]);let w1=f.wire(vec![use_edge(e1,true)]);
+        let cap0=f.plane([0.,0.,0.],[0.,0.,-1.],vec![w0]);let cap1=f.plane([0.,0.,h],[0.,0.,1.],vec![w1]);
+        faces.extend([cap0,cap1]);
+    }
     let side=f.id();f.frames.surfaces.insert(side,frame);
     let pc=|edge,origin,direction,end|EdgeOnFace{edge,curve:Curve2D::Line{origin:Point2(origin),direction:Point2(direction)},range:ParameterRange2D{start:0.,end},orientation:Orientation::Forward};
     f.b.faces.push(BRepFace{id:side,wires:vec![],wire_roles:vec![],edge_curves:vec![
@@ -127,10 +130,36 @@ fn cylinder_with_two_seam_pcurves(){
         let id=f.id();f.b.coedges.push(BRepCoedge{id,edge,orientation:use_edge(edge,forward).orientation,pcurve_indices:indices});coedges.push(id);
     }
     let loop_id=f.id();f.b.loops.push(BRepLoop{id:loop_id,face:side,role:WireRole::Outer,coedges,is_closed:true});
-    let shell=f.shell(vec![cap0,cap1,side]);f.solid(shell);
+    faces.push(side);
+    let shell=f.shell(faces);
+    if include_caps{f.solid(shell);}else{
+        f.b.shells[0].is_closed=false;
+        let id=f.id();f.b.bodies.push(BRepBody{id,kind:BRepBodyKind::Sheet,regions:vec![],shells:vec![shell]});
+    }
+    f
+}
+#[test]
+fn cylinder_with_two_seam_pcurves(){
+    let f=cylinder_fixture(true);
     let groups=step_brep::regions(&f.b).unwrap();let (step,..)=step_brep::encode_region(&f.b,&f.frames,&groups[0],1e-7).unwrap();
     assert!(step.contains("SEAM_CURVE"));assert_eq!(step.matches("PCURVE(").count(),4);
-    verify(&f,&[std::f64::consts::PI*radius*radius*h]);
+    verify(&f,&[12.*std::f64::consts::PI]);
+}
+#[test]
+fn open_cylindrical_sheet_preserves_seam_and_boundary(){
+    let f=cylinder_fixture(false);
+    f.b.validate().unwrap();
+    let (step,..)=step_brep::encode_sheet(&f.b,&f.frames,f.b.shells[0].id,1e-7).unwrap();
+    assert!(step.contains("OPEN_SHELL"));
+    assert!(step.contains("SHELL_BASED_SURFACE_MODEL"));
+    assert!(step.contains("SEAM_CURVE"));
+    assert!(!step.contains("MANIFOLD_SOLID_BREP"));
+    let recovered=recover_brep_with_frames(&f.b,&f.frames,RecoveryOptions::default()).unwrap();
+    assert_eq!(recovered.shells.len(),1);
+    assert!(recovered.solids.is_empty());
+    assert_eq!(recovered.face_ids.len(),1);
+    assert_eq!(recovered.edge_ids.len(),3);
+    assert_eq!(recovered.vertex_ids.len(),2);
 }
 #[test]
 fn box_with_explicit_tensor_product_nurbs_face(){
