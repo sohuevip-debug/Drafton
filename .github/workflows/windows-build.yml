@@ -101,7 +101,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/occt-8_0_2_rev0-x86_64_pc_windows_msvc_MD
-          key: ${{ runner.os }}-occt-8.0.2-rev0-x64-vs18-msvc-md-static-cadrum-46ee649bb41d-v2
+          key: ${{ runner.os }}-occt-8.0.2-rev0-x64-vs18-msvc-md-static-cadrum-b789c27bb491-v3
 
       - name: Show build environment
         shell: pwsh
@@ -149,7 +149,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: target/occt-8_0_2_rev0-x86_64_pc_windows_msvc_MD
-          key: ${{ runner.os }}-occt-8.0.2-rev0-x64-vs18-msvc-md-static-cadrum-46ee649bb41d-v2
+          key: ${{ runner.os }}-occt-8.0.2-rev0-x64-vs18-msvc-md-static-cadrum-b789c27bb491-v3
 
       - name: Prepare build output
         shell: pwsh
