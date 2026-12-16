@@ -46,8 +46,26 @@ pub fn recover_brep(b:&BRepTopology,options:RecoveryOptions)->R<RecoveredBrep>{
 }
 
 pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,options:RecoveryOptions)->R<RecoveredBrep>{
-    b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     frames.validate_for(b)?;
+    // The source arena remains untouched. Expand only periodic 3D curves
+    // whose importer declared the compact OCCT pole/knot convention.
+    let normalized;
+    let b = if frames.occt_compact_periodic_curves.is_empty() {
+        b
+    } else {
+        normalized = {
+            let mut copy=b.clone();
+            for edge in &mut copy.edges {
+                if frames.occt_compact_periodic_curves.contains(&edge.id) {
+                    let CurveGeometry::BSpline(curve)=&edge.curve else {return Err("periodic convention requires spline".into());};
+                    edge.curve=CurveGeometry::BSpline(curve.unroll_occt_compact()?);
+                }
+            }
+            copy
+        };
+        &normalized
+    };
+    b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     let tol=tolerance(b,options)?;
     let groups=step_brep::regions(b)?;
     if groups.is_empty(){return Err("no explicitly owned closed volume; open shells remain in CAD-IR".into());}
