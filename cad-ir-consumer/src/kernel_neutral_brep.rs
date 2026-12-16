@@ -13,8 +13,7 @@ type R<T> = Result<T,String>;
 #[derive(Default)]
 pub struct RecoveredBrep {
     pub solids:Vec<Solid>,
-    /// Reserved for a future typed open-shell transfer API. The current
-    /// STEP reader returns solids only; sheet-only input stays in the IR.
+    /// Independently recovered open sheets; never treated as volumes.
     pub shells:Vec<Shell>,
     pub diagnostics:Vec<String>,
     pub source_faces:usize,
@@ -52,11 +51,18 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
     b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     let tol=tolerance(b,options)?;
     let groups=step_brep::regions(b)?;
-    if groups.is_empty(){return Err("no explicitly owned closed volume; open shells remain in CAD-IR".into());}
+    let sheet_ids:BTreeSet<_>=b.bodies.iter().flat_map(|body|body.shells.iter().copied()).collect();
+    if groups.is_empty()&&sheet_ids.is_empty(){return Err("no explicitly owned volume or sheet".into());}
     // An entire geometry must be recoverable before it can replace the
     // display tessellation. Do not lose sheet bodies, orphan faces or edges.
     let shell_ids:BTreeSet<_>=groups.iter().flat_map(|g|std::iter::once(g.outer).chain(g.voids.iter().copied())).collect();
-    if shell_ids.len()!=b.shells.len(){return Err("geometry includes unowned/open shell(s); retain its original representation".into());}
+    if !sheet_ids.is_disjoint(&shell_ids)||sheet_ids.len()+shell_ids.len()!=b.shells.len(){
+        return Err("geometry includes unowned or multiply owned shell(s); retain its original representation".into());
+    }
+    // The frontend still renders solids and sheets through different paths.
+    // Reject mixed geometry rather than replacing a complete source display
+    // with a solid-only mesh.
+    if !groups.is_empty()&&!sheet_ids.is_empty(){return Err("mixed solid/sheet display recovery not supported".into());}
     let mut result=RecoveredBrep{source_faces:b.faces.len(),..Default::default()};
     let mut covered_faces=BTreeSet::new();
     let mut covered_edges=BTreeSet::new();
@@ -71,13 +77,22 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
         covered_faces.extend(faces);covered_edges.extend(edges);covered_vertices.extend(vertices);
         result.solids.push(solid);
     }
+    for id in sheet_ids {
+        let source=b.shells.iter().find(|s|s.id==id).ok_or("missing sheet shell")?;
+        let (shell,faces,edges,vertices)=recover_sheet(b,frames,source,tol,&mut result)?;
+        if !covered_faces.is_disjoint(&faces)||!covered_edges.is_disjoint(&edges)||!covered_vertices.is_disjoint(&vertices){
+            return Err("independent sheets share source topology IDs".into());
+        }
+        covered_faces.extend(faces);covered_edges.extend(edges);covered_vertices.extend(vertices);
+        result.shells.push(shell);
+    }
     if covered_faces.len()!=b.faces.len()||covered_edges.len()!=b.edges.len()||covered_vertices.len()!=b.vertices.len(){
         return Err(format!("incomplete recovery coverage: faces {}/{}, edges {}/{}, vertices {}/{}",
             covered_faces.len(),b.faces.len(),covered_edges.len(),b.edges.len(),covered_vertices.len(),b.vertices.len()));
     }
     result.recovered_faces=covered_faces.len();
-    result.diagnostics.push(format!("OCCT STEP recovery: {} verified volume(s), {} face, {} edge, {} vertex identity pairs",
-        result.solids.len(),result.face_ids.len(),result.edge_ids.len(),result.vertex_ids.len()));
+    result.diagnostics.push(format!("OCCT recovery: {} verified volume(s), {} open sheet(s), {} face, {} edge, {} vertex identity pairs",
+        result.solids.len(),result.shells.len(),result.face_ids.len(),result.edge_ids.len(),result.vertex_ids.len()));
     Ok(result)
 }
 
@@ -198,9 +213,31 @@ fn verify_region(b:&BRepTopology,frames:&BRepParameterFrames,group:&step_brep::R
     let shape=Shape::from_solid(solid);
     let shells:Vec<_>=shape.children().into_iter().filter(|s|s.kind()==ShapeKind::Shell).collect();
     if shells.len()!=group.voids.len()+1 {return Err(format!("OCCT changed shell count: expected {}, got {}",group.voids.len()+1,shells.len()));}
-    let final_points=points(&shape)?;
-    let final_edges:Vec<_>=solid.iter_edge().collect();
-    let final_faces:Vec<_>=solid.iter_face().collect();
+    verify_topology(b,frames,face_ids,edge_ids,vertex_ids,&shape,
+        solid.iter_face().collect(),solid.iter_edge().collect(),tol,out)?;
+    // Validate shell membership after the transfer; a cavity must not become
+    // an independent solid or be silently discarded.
+    let mut expected=Vec::new();
+    for id in std::iter::once(group.outer).chain(group.voids.iter().copied()){
+        let shell=b.shells.iter().find(|s|s.id==id).ok_or("missing source shell")?;
+        let mut ids=shell.faces.iter().map(|id|out.face_ids[id]).collect::<Vec<_>>();ids.sort_unstable();expected.push(ids);
+    }
+    let mut actual=shells.iter().map(|s|{let mut ids=s.children().into_iter().filter(|f|f.kind()==ShapeKind::Face).map(|f|f.id()).collect::<Vec<_>>();ids.sort_unstable();ids}).collect::<Vec<_>>();
+    expected.sort();actual.sort();
+    if expected!=actual{return Err("OCCT changed shell/face ownership".into());}
+    if let Some(expected_volume)=planar_region_volume(b,group)? {
+        let volume=solid.volume();
+        if expected_volume<=0.0 || !same(volume,expected_volume,(expected_volume.abs()*1e-7).max(tol.powi(3))){
+            return Err(format!("planar region signed volume changed: source {expected_volume}, OCCT {volume}"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_topology(b:&BRepTopology,frames:&BRepParameterFrames,
+    face_ids:&BTreeSet<TopologyId>,edge_ids:&BTreeSet<TopologyId>,vertex_ids:&BTreeSet<TopologyId>,
+    shape:&Shape,final_faces:Vec<&Face>,final_edges:Vec<&Edge>,tol:f64,out:&mut RecoveredBrep)->R<()>{
+    let final_points=points(shape)?;
     if final_points.len()!=vertex_ids.len()||final_edges.len()!=edge_ids.len()||final_faces.len()!=face_ids.len(){
         return Err(format!("OCCT changed topology counts: V {}/{}, E {}/{}, F {}/{}",
             final_points.len(),vertex_ids.len(),final_edges.len(),edge_ids.len(),final_faces.len(),face_ids.len()));
@@ -268,23 +305,76 @@ fn verify_region(b:&BRepTopology,frames:&BRepParameterFrames,group:&step_brep::R
         let target=unique(valid.into_iter(),&format!("face {} ({})",id.0,failures.join("; ")))?;
         insert_pair(&mut out.face_ids,*id,target.id())?;
     }
-    // Validate shell membership after the transfer; a cavity must not become
-    // an independent solid or be silently discarded.
-    let mut expected=Vec::new();
-    for id in std::iter::once(group.outer).chain(group.voids.iter().copied()){
-        let shell=b.shells.iter().find(|s|s.id==id).ok_or("missing source shell")?;
-        let mut ids=shell.faces.iter().map(|id|out.face_ids[id]).collect::<Vec<_>>();ids.sort_unstable();expected.push(ids);
-    }
-    let mut actual=shells.iter().map(|s|{let mut ids=s.children().into_iter().filter(|f|f.kind()==ShapeKind::Face).map(|f|f.id()).collect::<Vec<_>>();ids.sort_unstable();ids}).collect::<Vec<_>>();
-    expected.sort();actual.sort();
-    if expected!=actual{return Err("OCCT changed shell/face ownership".into());}
-    if let Some(expected_volume)=planar_region_volume(b,group)? {
-        let volume=solid.volume();
-        if expected_volume<=0.0 || !same(volume,expected_volume,(expected_volume.abs()*1e-7).max(tol.powi(3))){
-            return Err(format!("planar region signed volume changed: source {expected_volume}, OCCT {volume}"));
-        }
-    }
     Ok(())
+}
+
+/// The pinned public API exposes Shell::sew but not a STEP sheet reader.
+/// Construct planar, line-bounded sheets explicitly, then verify the final
+/// topology with the same identity checks as volumes. Other surface families
+/// remain in the source IR rather than being promoted by an unverified sew.
+fn recover_sheet(b:&BRepTopology,frames:&BRepParameterFrames,source:&BRepShell,tol:f64,out:&mut RecoveredBrep)
+    ->R<(Shell,BTreeSet<TopologyId>,BTreeSet<TopologyId>,BTreeSet<TopologyId>)>{
+    if source.is_closed{return Err("closed shell declared as open sheet".into());}
+    let closure=b.shell_closure_report(source.id).ok_or("missing sheet closure report")?;
+    if closure.open_edges.is_empty()||!closure.non_manifold_edges.is_empty(){
+        return Err("sheet must have a manifold open boundary".into());
+    }
+    let orientation=b.shell_orientation_report(source.id).ok_or("missing sheet orientation report")?;
+    if !orientation.conflicting_edges.is_empty()||!orientation.unknown_edges.is_empty(){
+        return Err("sheet contains inconsistent or unknown orientation".into());
+    }
+    let mut faces=BTreeSet::new();let mut edges=BTreeSet::new();let mut vertices=BTreeSet::new();
+    let mut built=Vec::new();
+    for fid in &source.faces{
+        faces.insert(*fid);
+        let face=b.faces.iter().find(|f|f.id==*fid).ok_or("missing sheet face")?;
+        let SurfaceGeometry::Plane{origin,normal}=&face.surface else{
+            return Err("open sheet construction currently supports planar support only".into());
+        };
+        if face.orientation!=Orientation::Forward||!face.edge_curves.is_empty()
+            ||b.loops.iter().any(|l|l.face==*fid){
+            return Err("open sheet requires explicit forward planar wire-only topology".into());
+        }
+        if face.wire_roles.len()!=face.wires.len()||face.wire_roles.iter().filter(|r|**r==WireRole::Outer).count()!=1
+            ||face.wire_roles.contains(&WireRole::Unknown){return Err("sheet has ambiguous loop roles".into());}
+        let z=DVec3::from_array(normal.0);
+        if !z.is_finite()||z.length_squared()<1e-24{return Err("invalid sheet normal".into());}
+        let z=z.normalize();
+        let x=frames.surfaces.get(fid).map(|f|DVec3::from_array(f.x.0))
+            .unwrap_or_else(||z.cross(if z.x.abs()<0.8{DVec3::X}else{DVec3::Y}).normalize());
+        let mut order:Vec<_>=(0..face.wires.len()).collect();
+        order.sort_by_key(|i|if face.wire_roles[*i]==WireRole::Outer{0}else{1});
+        let mut profile=Vec::new();
+        for i in order{
+            let w=b.wires.iter().find(|w|w.id==face.wires[i]).ok_or("missing sheet wire")?;
+            if !w.is_closed||w.edge_uses.len()<3{return Err("sheet wire must be a closed polygon".into());}
+            for (j,u) in w.edge_uses.iter().enumerate(){
+                let e=b.edges.iter().find(|e|e.id==u.edge).ok_or("missing sheet edge")?;
+                let next=b.edges.iter().find(|e|e.id==w.edge_uses[(j+1)%w.edge_uses.len()].edge).ok_or("missing sheet edge")?;
+                if e.oriented_end_vertex(u.orientation)!=next.oriented_start_vertex(w.edge_uses[(j+1)%w.edge_uses.len()].orientation){
+                    return Err("discontinuous sheet wire".into());
+                }
+                if !matches!(&e.curve,CurveGeometry::Line{..})||e.vertices.len()!=2{
+                    return Err("open sheet supports nondegenerate straight edges only".into());
+                }
+                let samples=curve_samples(b,frames,e,tol)?;
+                let a=samples[0];let c=*samples.last().ok_or("empty edge samples")?;
+                let (a,c)=if e.orientation==u.orientation{(a,c)}else{(c,a)};
+                profile.push(Edge::line(a,c).map_err(|err|format!("sheet edge: {err:?}"))?);
+                edges.insert(e.id);vertices.extend(e.vertices.iter().copied());
+            }
+        }
+        built.push(Face::face(&cadrum::Surface{origin:DVec3::from_array(origin.0),axis_z:z,axis_x:x,kind:SurfaceKind::Plane},
+            profile.iter()).map_err(|err|format!("sheet face: {err:?}"))?);
+    }
+    let shell=Shell::sew(built.iter(),tol).map_err(|err|format!("open shell sewing: {err:?}"))?;
+    if !shell.is_valid(){return Err("open shell BRepCheck failed".into());}
+    let shape=Shape::from_shell(&shell);
+    let final_faces:Vec<_>=shell.iter_face().collect();
+    let mut unique_edges=BTreeMap::new();
+    for face in &final_faces{for e in face.iter_edge(){unique_edges.entry(e.id()).or_insert(e);}}
+    verify_topology(b,frames,&faces,&edges,&vertices,&shape,final_faces,unique_edges.into_values().collect(),tol,out)?;
+    Ok((shell,faces,edges,vertices))
 }
 
 /// Divergence-theorem volume for all-line planar boundaries, including
