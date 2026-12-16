@@ -5,6 +5,8 @@
 
 pub mod kernel_neutral_brep;
 mod step_brep;
+#[cfg(test)]
+mod recovery_tests;
 
 use std::{collections::{BTreeMap, HashMap, HashSet}, io::Cursor};
 
