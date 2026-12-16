@@ -137,7 +137,19 @@ fn reparameterize_pcurve(p:&mut EdgeOnFace,e:&BRepEdge)->R<()>{
         },
         Curve2D::BSpline(c)=>{
             if c.periodic{return Err("periodic UV curve has no explicit cyclic convention".into());}
-            for knot in &mut c.knots{*knot=(*knot-offset)/scale;}
+            // Anchor trim endpoints exactly instead of subtracting a
+            // potentially large affine offset. This avoids rejecting the
+            // mapped trim because its boundary knot rounded inward.
+            let anchor=if reverse{p.range.end}else{p.range.start};
+            let other=if reverse{p.range.start}else{p.range.end};
+            for knot in &mut c.knots{
+                *knot=if *knot==anchor{e.range.start}
+                    else if *knot==other{e.range.end}
+                    else{e.range.start+(*knot-anchor)/scale};
+            }
+            if c.knots.iter().any(|k|!k.is_finite()){
+                return Err("nonfinite reparameterized UV knot".into());
+            }
             if reverse{c.knots.reverse();c.multiplicities.reverse();c.control_points.reverse();c.weights.reverse();}
         },
         Curve2D::Circle{..}|Curve2D::Ellipse{..}=>{
@@ -653,6 +665,34 @@ mod uv_affine_tests{
                 let b=curve.point_at_parameter(12.-0.5*i as f64).unwrap();
                 assert!(same(a.0[0],b.0[0],1e-12)&&same(a.0[1],b.0[1],1e-12));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod periodic_uv_affine_regressions {
+    use super::*;
+    #[test]
+    fn reversed_periodic_rational_uv_trim_crosses_seam() {
+        let source=BSplineCurve2D{degree:2,
+            control_points:vec![Point2([0.,0.]),Point2([1.,0.]),Point2([1.,1.]),Point2([0.,1.])],
+            knots:vec![0.1,0.2,0.3,0.4,0.7],multiplicities:vec![1;5],
+            weights:vec![1.,2.,3.,4.],periodic:true,rational:true};
+        let range=ParameterRange2D{start:0.45,end:0.95};
+        let expanded=source.expand_occt_compact(range).unwrap();
+        let edge=BRepEdge{id:TopologyId(1),vertices:vec![],
+            curve:CurveGeometry::Line{origin:Point3([0.,0.,0.]),direction:Direction3([1.,0.,0.])},
+            range:ParameterRange{start:2.3,end:6.7},orientation:Orientation::Forward,tolerance:0.,is_closed:false};
+        let mut p=EdgeOnFace{edge:edge.id,curve:Curve2D::BSpline(expanded.clone()),range,orientation:Orientation::Reversed};
+        reparameterize_pcurve(&mut p,&edge).unwrap();
+        assert_eq!(p.orientation,edge.orientation);
+        for i in 0..=32 {
+            let f=i as f64/32.;
+            let t=if i==32{edge.range.end}else{edge.range.start+f*(edge.range.end-edge.range.start)};
+            let u=if i==32{range.start}else{range.end-f*(range.end-range.start)};
+            let actual=p.curve.point_at_parameter(t).unwrap();
+            let expected=expanded.point_at_parameter(u).unwrap();
+            assert!(same(actual.0[0],expected.0[0],1e-10)&&same(actual.0[1],expected.0[1],1e-10));
         }
     }
 }
