@@ -430,7 +430,7 @@ fn curve_samples(b:&BRepTopology,frames:&BRepParameterFrames,e:&BRepEdge,tol:f64
     let start_id=e.vertices.first().ok_or("edge has no explicit start vertex")?;
     let start=b.vertices.iter().find(|v|v.id==*start_id).ok_or("missing start vertex")?;
     let end_id=e.vertices.last().ok_or("missing end vertex")?;
-    let end=b.vertices.iter().find(|v|v.id==*end_id).ok_or("missing end vertex")?
+    let end=b.vertices.iter().find(|v|v.id==*end_id).ok_or("missing end vertex")?;
     let (a,z)=match e.orientation{Orientation::Forward=>(samples[0],samples[count-1]),Orientation::Reversed=>(samples[count-1],samples[0]),_=>return Err("unknown edge orientation".into())};
     if !near(a,DVec3::from_array(start.point.0),tol)||!near(z,DVec3::from_array(end.point.0),tol){
         return Err(format!("edge {} range does not match its source vertices",e.id.0));
