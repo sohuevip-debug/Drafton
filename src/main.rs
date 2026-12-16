@@ -581,7 +581,7 @@ fn vs_edge(
     out.world_position = vec3<f32>(0.0);
     // Generated smooth-surface silhouette candidates carry two face normals.
     // Authored topology edges have zero flags and remain visible.
-    if adjacent_a.w > 0.5 {
+    if adjacent_a.w > 0.5 && (adjacent_a.w < 1.5 || camera.viewport.w < 0.5) {
         let midpoint = (start.xyz + finish.xyz) * 0.5;
         let eye = select(camera.camera_position.xyz - midpoint,
                          camera.view_direction.xyz, camera.view_direction.w > 0.5);
@@ -1011,6 +1011,7 @@ struct MyCadApp {
     geometry_dirty: bool,
     last_aspect: f32,
     last_viewport_size: Vec2,
+    last_viewport_mode: DisplayMode,
     gpu_device: wgpu::Device,
     gpu_queue: wgpu::Queue,
     gpu_buffers: Arc<Mutex<RenderBuffers>>,
@@ -1074,6 +1075,7 @@ impl MyCadApp {
             geometry_dirty: true,
             last_aspect: 0.0,
             last_viewport_size: Vec2::ZERO,
+            last_viewport_mode: DisplayMode::ShadedWithEdges,
             gpu_device: render_state.device.clone(),
             gpu_queue: render_state.queue.clone(),
             gpu_buffers,
@@ -2055,6 +2057,7 @@ impl MyCadApp {
                 Self::make_surface_vertex(mesh.vertices[i2], [color[0], color[1], color[2], 1.0], normal_at(i2)),
             ]);
         }
+        let mut authored_segments = std::collections::HashSet::new();
         let mut previous: Option<DVec3> = None;
         let mut edge_index = 0usize;
         for point in &mesh.edges {
@@ -2069,8 +2072,20 @@ impl MyCadApp {
                     [0.12, 0.14, 0.18, 1.0]
                 };
                 if last != *point {
-                    lines.push(Self::make_vertex(last, edge_color));
-                    lines.push(Self::make_vertex(*point, edge_color));
+                    let mut va = Self::make_vertex(last, edge_color);
+                    let mut vb = Self::make_vertex(*point, edge_color);
+                    if let (Some(&a), Some(&b)) = (position_ids.get(&position_key(last)), position_ids.get(&position_key(*point))) {
+                        let key = (a.min(b), a.max(b));
+                        authored_segments.insert(key);
+                        if let Some(&(na, nb, fa, fb, count)) = silhouette_edges.get(&key) {
+                            let selected = selected_model == Some(model_index) && selected_edge == Some(edge_index);
+                            if !selected && count == 2 && na.dot(nb) >= 0.98480775 && fa.is_some() && fb.is_some() {
+                                va.normal = [na.x as f32, na.y as f32, na.z as f32, 2.0];
+                                vb.normal = [nb.x as f32, nb.y as f32, nb.z as f32, 2.0];
+                            }
+                        }
+                    }
+                    lines.extend_from_slice(&[va, vb]);
                 }
                 edge_index += 1;
             }
@@ -2081,7 +2096,7 @@ impl MyCadApp {
         for ((a, b), (na, nb, fa, fb, count)) in silhouette_edges {
             // Across CAD face boundaries require a tighter tangent threshold.
             let threshold = if fa != fb { 0.98480775 } else { 0.8660254 };
-            if count != 2 || na.dot(nb) < threshold {
+            if count != 2 || na.dot(nb) < threshold || authored_segments.contains(&(a, b)) {
                 continue;
             }
             let mut va = Self::make_vertex(mesh.vertices[a], [0.12, 0.14, 0.18, 1.0]);
@@ -2106,7 +2121,7 @@ impl MyCadApp {
                 std::array::from_fn(|row| columns[column * 4 + row] as f32)
             }),
             camera_position: [camera_position.x as f32, camera_position.y as f32, camera_position.z as f32, 1.0],
-            viewport: [rect.width().max(1.0), rect.height().max(1.0), 1.25, 0.0],
+            viewport: [rect.width().max(1.0), rect.height().max(1.0), 1.25, if self.display_mode == DisplayMode::Wireframe { 1.0 } else { 0.0 }],
             view_direction: [
                 self.camera.direction().x as f32,
                 self.camera.direction().y as f32,
@@ -2125,6 +2140,7 @@ impl MyCadApp {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
         self.update_camera_uniform(aspect, rect);
         self.last_viewport_size = rect.size();
+        self.last_viewport_mode = self.display_mode;
 
         if !self.geometry_dirty {
             self.render_dirty = false;
@@ -2388,7 +2404,7 @@ impl MyCadApp {
 
         let aspect = rect.width() / rect.height().max(1.0);
         if self.render_dirty || (aspect - self.last_aspect).abs() > 0.002
-            || self.last_viewport_size != rect.size() {
+            || self.last_viewport_size != rect.size() || self.last_viewport_mode != self.display_mode {
             self.rebuild_gpu_scene(rect);
             if self.render_dirty {
                 ui.ctx().request_repaint();
