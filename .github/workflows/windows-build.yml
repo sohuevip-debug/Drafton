@@ -111,13 +111,10 @@ jobs:
           rustup show
 
       - name: Run CAD-IR geometry and adapter regression tests
-        run: cargo test -p cad-ir --lib --release --target x86_64-pc-windows-msvc
+        run: cargo test --manifest-path ../cad-IR/Cargo.toml --lib --release --target x86_64-pc-windows-msvc
 
       - name: Build release executable
         run: cargo build --workspace --release --target x86_64-pc-windows-msvc --bin drafton
-
-      - name: Run CAD-IR geometry and adapter unit tests
-        run: cargo test --manifest-path ../cad-IR/Cargo.toml --release --target x86_64-pc-windows-msvc --lib
 
       # Save even when a later Rust/C++ consumer compilation fails: OCCT itself may
       # already have completed successfully. Validate the installed headers, libs,
