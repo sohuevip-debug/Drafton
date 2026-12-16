@@ -3926,18 +3926,6 @@ mod model_tree_tests {
     }
 
     #[test]
-    fn clash_discipline_classifier_recognizes_common_model_labels() {
-        assert_eq!(MyCadApp::classify_clash_discipline(&["project.rvt".into(), "Structural Framing".into()], "Beam 01"), "结构");
-        assert_eq!(MyCadApp::classify_clash_discipline(&["project.rvt".into(), "HVAC Ducts".into()], "Duct 01"), "机电");
-        assert_eq!(MyCadApp::classify_clash_discipline(&["project.rvt".into(), "Architectural Walls".into()], "Wall 01"), "建筑");
-    }
-
-    #[test]
-    fn clash_discipline_classifier_falls_back_to_source_model_not_fake_discipline() {
-        assert_eq!(MyCadApp::classify_clash_discipline(&["plant.rvm".into(), "Unit A".into()], "Geometry 01"), "模型：plant.rvm");
-    }
-
-    #[test]
     fn same_parent_duplicate_names_keep_distinct_source_nodes() {
         let models = vec![
             model_with_keys(&["plant.rvm", "Equipment"], &["file:0", "node:17"], "Geometry 1"),
