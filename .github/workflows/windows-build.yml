@@ -1,9 +1,6 @@
 name: Navifuse Windows x64 Build
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       build_reason:
