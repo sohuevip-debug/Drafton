@@ -1496,7 +1496,7 @@ fn materialize_exact_geometry_mesh(
 ) -> Option<(Mesh, [DVec3; 2])> {
     if !occt_mesh_cache.contains_key(&geometry_id) {
         if let Some(solids) = occt_solids_cache.get(&geometry_id) {
-            let source = match Solid::mesh(solids.iter(),cadrum::Tessellation::default()) {
+            let source = match Solid::mesh(solids.iter(), cadrum::Tessellation { deflection_linear: 0.0005, deflection_angular: 0.10, relative_linear: true }) {
                 Ok(mesh) => mesh,
                 Err(error) => {
                     scene.diagnostics.push(format!("Geometry {:?} OCCT tessellation failed: {:?}",geometry_id,error));
