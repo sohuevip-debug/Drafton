@@ -93,7 +93,7 @@ pub fn recover_brep(
             result.diagnostics.push(format!("Solid {} references missing shell {}.", solid.id.0, shell_id.0));
             continue;
         };
-        match build_solid_from_shell(shell.faces.as_slice(), brep, &faces, tolerance) {
+        match build_solid_from_shell(shell_id, brep, &faces, tolerance) {
             Ok(value) => {
                 if value.is_valid() {
                     result.solids.push(value);
@@ -123,7 +123,7 @@ pub fn recover_brep(
             continue;
         };
         owned_shells.insert(shell.id);
-        match build_solid_from_shell(&shell.faces, brep, &faces, tolerance) {
+        match build_solid_from_shell(shell.id, brep, &faces, tolerance) {
             Ok(value) if value.is_valid() => result.solids.push(value),
             Ok(_) => result.diagnostics.push(format!("Region {} produced an invalid OCCT solid.", region.id.0)),
             Err(reason) => result.diagnostics.push(format!("Region {} not recovered: {reason}", region.id.0)),
@@ -358,13 +358,13 @@ fn face_boundary_uses(
 }
 
 fn build_solid_from_shell(
-    shell_faces: &[TopologyId],
+    shell_id: TopologyId,
     brep: &BRepTopology,
     faces: &HashMap<TopologyId, Face>,
     tolerance: f64,
 ) -> Result<Solid, String> {
-    let shell = brep.shells.iter().find(|item| shell_faces.iter().all(|id| item.faces.contains(id)))
-        .ok_or_else(|| "shell record is missing or does not own the requested faces".to_string())?;
+    let shell = brep.shells.iter().find(|item| item.id == shell_id)
+        .ok_or_else(|| format!("shell {} is missing", shell_id.0))?;
     if !shell.is_closed { return Err("source shell is declared open".into()); }
     let report = brep.shell_closure_report(shell.id)
         .ok_or_else(|| "cannot calculate source shell closure".to_string())?;
@@ -374,7 +374,12 @@ fn build_solid_from_shell(
             report.open_edges.len(), report.non_manifold_edges.len()
         ));
     }
-    let face_refs: Result<Vec<&Face>, _> = shell_faces.iter()
+    if brep.shell_orientation_report(shell.id)
+        .is_some_and(|orientation| !orientation.conflicting_edges.is_empty())
+    {
+        return Err("source shell has conflicting edge traversal orientations".into());
+    }
+    let face_refs: Result<Vec<&Face>, _> = shell.faces.iter()
         .map(|id| faces.get(id).ok_or_else(|| format!("face {} was not recovered", id.0)))
         .collect();
     Solid::sew(face_refs?, tolerance)
