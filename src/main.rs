@@ -135,7 +135,18 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             startup_log("Native window created; initializing Drafton application and GPU resources.");
-            Ok(Box::new(MyCadApp::new(cc)))
+            let mut app = MyCadApp::new(cc);
+            let args: Vec<_> = std::env::args_os().collect();
+            if args.get(1).is_some_and(|v| v == "--render-test") {
+                let model = args.get(2).expect("--render-test requires model path");
+                let output = args.get(3).expect("--render-test requires output directory");
+                let dir = PathBuf::from(output);
+                std::fs::create_dir_all(&dir).expect("create screenshot directory");
+                app.capture_dir = Some(dir);
+                app.show_grid = false;
+                app.open_model_path(PathBuf::from(model));
+            }
+            Ok(Box::new(app))
         }),
     ) {
         Ok(()) => {
@@ -1263,6 +1274,10 @@ struct MyCadApp {
     log: Vec<String>,
     status: String,
     camera: Camera,
+    capture_dir: Option<PathBuf>,
+    capture_stage: usize,
+    capture_wait: u32,
+    capture_pending: bool,
     section_box: Option<([f64; 3], [f64; 3])>,
     explode: f64,
     show_grid: bool,
@@ -1329,6 +1344,10 @@ impl MyCadApp {
             log: vec!["Drafton Rust CAD application started.".into()],
             status: "就绪".into(),
             camera: Camera::default(),
+            capture_dir: None,
+            capture_stage: 0,
+            capture_wait: 0,
+            capture_pending: false,
             section_box: None,
             explode: 0.0,
             show_grid: true,
@@ -1437,6 +1456,58 @@ impl MyCadApp {
                     | "ipt" | "iam" | "sldprt" | "sldasm"
                     | "catpart" | "catproduct" | "prt" | "asm"
             ))
+    }
+
+    fn capture_regression(&mut self, ctx: &egui::Context) {
+        let Some(dir) = self.capture_dir.clone() else { return; };
+        const NAMES: [&str; 6] = ["01_shaded", "02_shaded_edges", "03_free_shaded", "04_wireframe", "05_section", "06_exploded"];
+        if self.capture_pending {
+            let screenshot = ctx.input(|i| i.events.iter().find_map(|event| {
+                if let egui::Event::Screenshot { image, .. } = event { Some(image.clone()) } else { None }
+            }));
+            if let Some(image) = screenshot {
+                use std::io::Write as _;
+                let path = dir.join(format!("{}.ppm", NAMES[self.capture_stage]));
+                let mut file = std::io::BufWriter::new(std::fs::File::create(path).expect("create screenshot"));
+                write!(file, "P6\n{} {}\n255\n", image.size[0], image.size[1]).expect("write screenshot header");
+                let rgb: Vec<u8> = image.pixels.iter().flat_map(|p| [p.r(),p.g(),p.b()]).collect();
+                file.write_all(&rgb).expect("write screenshot pixels");
+                file.flush().expect("flush screenshot");
+                self.capture_stage += 1;
+                self.capture_pending = false;
+                self.capture_wait = 0;
+                if self.capture_stage == NAMES.len() {
+                    std::fs::write(dir.join("complete.txt"), "6 screenshots captured").expect("write completion marker");
+                    self.capture_dir = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+            }
+        } else if self.pending_load.is_none() && !self.meshes.is_empty() {
+            if self.capture_wait == 0 {
+                self.section_box = None;
+                self.explode = 0.0;
+                self.display_mode = match self.capture_stage {
+                    0 => DisplayMode::Shaded, 1 => DisplayMode::ShadedWithEdges,
+                    2 => DisplayMode::FreeShaded, 3 => DisplayMode::Wireframe,
+                    _ => DisplayMode::ShadedWithEdges,
+                };
+                if self.capture_stage == 4 {
+                    self.section_box = self.model_bounds().map(|(a,b)| ([a.x,a.y,a.z],[(a.x+b.x)*0.5,b.y,b.z]));
+                }
+                if self.capture_stage == 5 { self.explode = 1.0; }
+                self.mark_all_models_dirty();
+                self.fit_all();
+                self.capture_wait = 1;
+            } else if !self.render_dirty && !self.geometry_dirty {
+                self.capture_wait += 1;
+                if self.capture_wait >= 4 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                    self.capture_pending = true;
+                }
+            }
+        }
+        ctx.request_repaint();
     }
 
     fn open_model_path(&mut self, path: PathBuf) {
@@ -3463,6 +3534,7 @@ fn ribbon_button(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
 impl eframe::App for MyCadApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_step_load(ui.ctx());
+        self.capture_regression(ui.ctx());
         egui::Panel::top("ribbon").resizable(false).show(ui, |ui| {
             egui::Frame::new()
                 .fill(ui.visuals().panel_fill)
