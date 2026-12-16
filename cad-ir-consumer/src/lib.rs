@@ -1,11 +1,13 @@
-//! The single format-neutral consumer of cad-IR documents for Navifuse.
+//! The single format-neutral consumer of cad-IR documents for Drafton.
+
+pub mod kernel_neutral_brep;
 //!
 //! Parser crates must translate source semantics into cad_ir::Document.
 //! This crate deliberately has no dependency on any parser or source format.
 
 use std::{collections::{BTreeMap, HashMap, HashSet}, io::Cursor};
 
-use cadrum::{Color, DVec3, Edge, Face, Frame, Mesh, Solid, Surface, SurfaceKind};
+use cadrum::{Color, DVec3, Edge, Face, Frame, Mesh, Shell, Solid, Surface, SurfaceKind};
 use cad_ir::{
     Document, GeometryData, GeometryId, MaterialId, NodeId, Property, SourceFormat, SourceId,
     Transform, UnitSystem, ValidationError,
@@ -106,6 +108,9 @@ pub struct ConsumedExactGeometry {
     /// Other instances share geometry_id without duplicating the B-Rep.
     /// Empty when only topology descriptors are available.
     pub occt_solids: Vec<Solid>,
+    /// Open or sheet OCCT shells recovered from kernel-neutral B-Rep. These
+    /// remain distinct from solids and are never promoted to closed volumes.
+    pub occt_shells: Vec<Shell>,
 }
 
 pub struct ConsumedScene {
@@ -363,13 +368,55 @@ fn record_exact_geometry(
     };
 
     let payload_state = occt_brep_payload(document, geometry_id);
-    if kind == ExactGeometryKind::Parametric && matches!(&payload_state, Ok(None)) {
+    let mut recovered_shells = Vec::new();
+    if matches!(kind, ExactGeometryKind::BRep | ExactGeometryKind::Hybrid)
+        && matches!(&payload_state, Ok(None))
+    {
+        // Recover a shared definition once. Repeated placed occurrences reuse
+        // the canonical solid cache; the IR remains the source of truth.
+        let already_seen = scene.exact_geometries.iter()
+            .any(|item| item.geometry_id == geometry_id);
+        if !already_seen && occt_restore_attempted.insert(geometry_id) {
+            let source_brep = match &geometry.data {
+                GeometryData::BRep(brep) | GeometryData::Hybrid { brep, .. } => Some(brep),
+                _ => None,
+            };
+            if let Some(source_brep) = source_brep {
+                match kernel_neutral_brep::recover_brep(
+                    source_brep,
+                    kernel_neutral_brep::RecoveryOptions::default(),
+                ) {
+                    Ok(recovered) => {
+                        if !recovered.solids.is_empty() {
+                            occt_solids_cache.insert(geometry_id, recovered.solids);
+                        }
+                        recovered_shells = recovered.shells;
+                        scene.diagnostics.extend(recovered.diagnostics.into_iter().map(|message| {
+                            format!("Geometry {:?} B-Rep recovery: {}", geometry_id, message)
+                        }));
+                        scene.diagnostics.push(format!(
+                            "Geometry {:?} kernel-neutral B-Rep recovery: {}/{} faces, {} OCCT solid(s), {} OCCT open shell(s).",
+                            geometry_id,
+                            recovered.recovered_faces,
+                            recovered.source_faces,
+                            occt_solids_cache.get(&geometry_id).map_or(0, Vec::len),
+                            recovered_shells.len(),
+                        ));
+                    }
+                    Err(reason) => scene.diagnostics.push(format!(
+                        "Geometry {:?} kernel-neutral B-Rep could not be converted to OCCT topology: {}",
+                        geometry_id, reason
+                    )),
+                }
+            }
+        }
+    } else if kind == ExactGeometryKind::Parametric && matches!(&payload_state, Ok(None)) {
         ensure_parametric_geometry_restored(
             document, geometry_id, occt_solids_cache, occt_restore_attempted, scene,
         );
     } else {
         // An explicit native OCCT payload takes precedence over reconstruction
-        // from the lower-fidelity parametric descriptor.
+        // from the kernel-neutral descriptor.
         ensure_occt_brep_restored(
             document, geometry_id, occt_solids_cache, occt_restore_attempted, scene,
         );
@@ -377,18 +424,14 @@ fn record_exact_geometry(
     if matches!(&payload_state, Ok(None)) {
         match kind {
             ExactGeometryKind::BRep | ExactGeometryKind::Hybrid => {
-                scene.diagnostics.push(format!(
-                    "Geometry {:?} contains kernel-neutral {:?} topology ({} faces, {} edges) but no occt.brep/brep_bin payload. The consumer retains the IR topology; it does not fabricate an OCCT Solid from incomplete or unverified kernel data.",
-                    geometry_id,
-                    kind,
-                    topology.faces,
-                    topology.edges,
-                ));
+                if !occt_solids_cache.contains_key(&geometry_id) && recovered_shells.is_empty() {
+                    scene.diagnostics.push(format!(
+                        "Geometry {:?} retains kernel-neutral {:?} topology ({} faces, {} edges), but no complete OCCT solid/shell was recovered.",
+                        geometry_id, kind, topology.faces, topology.edges,
+                    ));
+                }
             }
-            ExactGeometryKind::Parametric => {
-                // Parametric reconstruction reports its own supported/unsupported
-                // shape result above; do not misreport a reconstructed solid as missing.
-            }
+            ExactGeometryKind::Parametric => {}
             ExactGeometryKind::OcctPayload => {}
         }
     }
@@ -403,6 +446,7 @@ fn record_exact_geometry(
         hybrid_mapping,
         // Shared local-space solids are attached once after traversal.
         occt_solids: Vec::new(),
+        occt_shells: recovered_shells,
     });
     Some(scene.exact_geometries.len() - 1)
 }
