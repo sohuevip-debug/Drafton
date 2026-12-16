@@ -1,0 +1,421 @@
+//! Kernel-neutral CAD-IR B-Rep to OCCT topology recovery.
+//!
+//! This module is format-agnostic. It deliberately rejects topology that cannot
+//! be represented faithfully by the current public cadrum constructors; callers
+//! retain the original IR and diagnostics instead of receiving fabricated solids.
+
+use std::collections::{HashMap, HashSet};
+
+use cadrum::{DVec3, Edge, Face, Shell, Solid, Surface, SurfaceKind};
+use cad_ir::topology::{
+    BRepTopology, CurveGeometry, Orientation, SurfaceGeometry, TopologyId,
+};
+
+#[derive(Default)]
+pub struct RecoveredBrep {
+    /// Closed, validated OCCT solids in definition-local coordinates.
+    pub solids: Vec<Solid>,
+    /// Open sheet shells retained as exact OCCT topology.
+    pub shells: Vec<Shell>,
+    pub diagnostics: Vec<String>,
+    pub source_faces: usize,
+    pub recovered_faces: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RecoveryOptions {
+    /// Explicit sewing tolerance in source document units. None uses the
+    /// maximum declared source tolerance, bounded below by OCCT confusion.
+    pub sewing_tolerance: Option<f64>,
+}
+
+impl Default for RecoveryOptions {
+    fn default() -> Self { Self { sewing_tolerance: None } }
+}
+
+/// Recover the representable subset of a kernel-neutral B-Rep.
+///
+/// The source topology is validated before any OCCT object is constructed.
+/// Unsupported curve/surface families, seam branches, multiple-shell solids,
+/// and incomplete incidence are reported per face/body. They are never
+/// replaced by tessellated or guessed geometry.
+pub fn recover_brep(
+    brep: &BRepTopology,
+    options: RecoveryOptions,
+) -> Result<RecoveredBrep, String> {
+    if let Err(errors) = brep.validate() {
+        return Err(format!("CAD-IR topology validation failed: {errors:?}"));
+    }
+    let tolerance = choose_tolerance(brep, options)?;
+    let mut result = RecoveredBrep {
+        source_faces: brep.faces.len(),
+        ..RecoveredBrep::default()
+    };
+
+    let mut edges = HashMap::<TopologyId, Edge>::new();
+    for edge in &brep.edges {
+        match build_edge(edge) {
+            Ok(value) => { edges.insert(edge.id, value); }
+            Err(reason) => result.diagnostics.push(format!(
+                "Edge {} not recoverable: {reason}", edge.id.0
+            )),
+        }
+    }
+
+    let mut faces = HashMap::<TopologyId, Face>::new();
+    for face in &brep.faces {
+        match build_face(brep, face.id, &edges) {
+            Ok(value) => { faces.insert(face.id, value); }
+            Err(reason) => result.diagnostics.push(format!(
+                "Face {} not recoverable: {reason}", face.id.0
+            )),
+        }
+    }
+    result.recovered_faces = faces.len();
+
+    let mut owned_shells = HashSet::<TopologyId>::new();
+    let mut completed_solids = HashSet::<TopologyId>::new();
+
+    // Explicit BRepSolid records take precedence over region/body convenience
+    // groupings. The current cadrum public API constructs one closed shell per
+    // Solid; multi-shell void solids are rejected rather than misrepresented.
+    for solid in &brep.solids {
+        let shell_ids = &solid.shells;
+        if shell_ids.len() != 1 {
+            result.diagnostics.push(format!(
+                "Solid {} has {} shells; current cadrum public constructors cannot preserve a multi-shell solid with voids.",
+                solid.id.0, shell_ids.len()
+            ));
+            continue;
+        }
+        let shell_id = shell_ids[0];
+        owned_shells.insert(shell_id);
+        let Some(shell) = brep.shells.iter().find(|item| item.id == shell_id) else {
+            result.diagnostics.push(format!("Solid {} references missing shell {}.", solid.id.0, shell_id.0));
+            continue;
+        };
+        match build_solid_from_shell(shell.faces.as_slice(), brep, &faces, tolerance) {
+            Ok(value) => {
+                if value.is_valid() {
+                    result.solids.push(value);
+                    completed_solids.insert(solid.id);
+                } else {
+                    result.diagnostics.push(format!("Solid {} failed OCCT BRepCheck validation.", solid.id.0));
+                }
+            }
+            Err(reason) => result.diagnostics.push(format!("Solid {} not recovered: {reason}", solid.id.0)),
+        }
+    }
+
+    // Regions can describe a single outer shell. A region with void shells
+    // requires a multi-shell MakeSolid API and is therefore explicitly deferred.
+    for region in &brep.regions {
+        if region.void_shells.len() > 0 {
+            result.diagnostics.push(format!(
+                "Region {} has {} void shell(s); cavity construction is not exposed by the current cadrum API.",
+                region.id.0, region.void_shells.len()
+            ));
+            owned_shells.insert(region.outer_shell);
+            owned_shells.extend(region.void_shells.iter().copied());
+            continue;
+        }
+        if owned_shells.contains(&region.outer_shell) { continue; }
+        let Some(shell) = brep.shells.iter().find(|item| item.id == region.outer_shell) else {
+            result.diagnostics.push(format!("Region {} references missing outer shell {}.", region.id.0, region.outer_shell.0));
+            continue;
+        };
+        owned_shells.insert(shell.id);
+        match build_solid_from_shell(&shell.faces, brep, &faces, tolerance) {
+            Ok(value) if value.is_valid() => result.solids.push(value),
+            Ok(_) => result.diagnostics.push(format!("Region {} produced an invalid OCCT solid.", region.id.0)),
+            Err(reason) => result.diagnostics.push(format!("Region {} not recovered: {reason}", region.id.0)),
+        }
+    }
+
+    // Sheet bodies and other explicitly open shells remain shells, not solids.
+    for body in &brep.bodies {
+        for shell_id in &body.shells {
+            if owned_shells.contains(shell_id) { continue; }
+            let Some(shell) = brep.shells.iter().find(|item| item.id == *shell_id) else {
+                result.diagnostics.push(format!("Body {} references missing shell {}.", body.id.0, shell_id.0));
+                continue;
+            };
+            owned_shells.insert(*shell_id);
+            match build_open_shell(&shell.faces, &faces, tolerance) {
+                Ok(value) if value.is_valid() => result.shells.push(value),
+                Ok(_) => result.diagnostics.push(format!("Sheet shell {} failed OCCT validation.", shell.id.0)),
+                Err(reason) => result.diagnostics.push(format!("Sheet shell {} not recovered: {reason}", shell.id.0)),
+            }
+        }
+    }
+
+    for shell in &brep.shells {
+        if owned_shells.contains(&shell.id) { continue; }
+        result.diagnostics.push(format!(
+            "Shell {} is not owned by a Solid, Region, or Body; retained only in CAD-IR.",
+            shell.id.0
+        ));
+    }
+
+    if result.solids.is_empty() && result.shells.is_empty() {
+        return Err(format!(
+            "No OCCT topology could be recovered ({} source faces, {} recovered faces). {}",
+            result.source_faces,
+            result.recovered_faces,
+            result.diagnostics.join(" | ")
+        ));
+    }
+    Ok(result)
+}
+
+fn choose_tolerance(brep: &BRepTopology, options: RecoveryOptions) -> Result<f64, String> {
+    let declared = brep.edges.iter().map(|item| item.tolerance)
+        .chain(brep.faces.iter().map(|item| item.tolerance))
+        .chain(brep.vertices.iter().map(|item| item.tolerance))
+        .fold(0.0_f64, f64::max);
+    let value = options.sewing_tolerance.unwrap_or_else(|| declared.max(Edge::precision_distance()));
+    if !value.is_finite() || value <= 0.0 {
+        return Err(format!("invalid sewing tolerance {value}"));
+    }
+    Ok(value)
+}
+
+fn build_edge(source: &cad_ir::topology::BRepEdge) -> Result<Edge, String> {
+    let range = source.range;
+    if !range.is_valid() || range.end <= range.start {
+        return Err("invalid or zero-length parameter range".into());
+    }
+    match &source.curve {
+        CurveGeometry::Line { origin, direction } => {
+            let o = DVec3::from_array(origin.0);
+            let d = DVec3::from_array(direction.0);
+            if !o.is_finite() || !d.is_finite() || d.length_squared() <= f64::EPSILON {
+                return Err("line origin/direction is invalid".into());
+            }
+            Edge::line(o + d * range.start, o + d * range.end)
+                .map_err(|error| format!("OCCT line constructor: {error:?}"))
+        }
+        CurveGeometry::BSpline(curve) => {
+            let points: Vec<DVec3> = curve.control_points.iter()
+                .map(|point| DVec3::from_array(point.0)).collect();
+            let multiplicities: Result<Vec<i32>, _> = curve.multiplicities.iter()
+                .map(|value| i32::try_from(*value)).collect();
+            let multiplicities = multiplicities.map_err(|_| "B-spline knot multiplicity exceeds i32".to_string())?;
+            Edge::nurbs(
+                &points, &curve.weights, &curve.knots, &multiplicities,
+                u32::from(curve.degree), curve.periodic, range.start, range.end,
+            ).map_err(|error| format!("OCCT NURBS edge constructor: {error:?}"))
+        }
+        CurveGeometry::Circle { .. } =>
+            Err("circle parameter frame is absent from CurveGeometry; exact trimmed arc orientation cannot be inferred safely".into()),
+        CurveGeometry::Ellipse { .. } =>
+            Err("ellipse major-axis direction and parameter frame are absent; exact trimmed arc cannot be inferred safely".into()),
+        CurveGeometry::Other { type_name } =>
+            Err(format!("unsupported source curve family '{type_name}'")),
+    }
+}
+
+fn build_face(
+    brep: &BRepTopology,
+    face_id: TopologyId,
+    edges: &HashMap<TopologyId, Edge>,
+) -> Result<Face, String> {
+    let source = brep.faces.iter().find(|item| item.id == face_id)
+        .ok_or_else(|| "face record is missing".to_string())?;
+    let boundary = face_boundary_uses(brep, face_id)?;
+    if boundary.is_empty() { return Err("face has no explicit recoverable boundary".into()); }
+
+    let mut edge_handles = Vec::<Edge>::with_capacity(boundary.len());
+    for (edge_id, orientation) in boundary {
+        let edge = edges.get(&edge_id)
+            .ok_or_else(|| format!("boundary references unrecoverable edge {}", edge_id.0))?;
+        // reversed() is a shallow OCCT orientation view; applying it twice
+        // obtains a forward view without deep-copying the underlying TShape.
+        edge_handles.push(match orientation {
+            Orientation::Forward => edge.reversed().reversed(),
+            Orientation::Reversed => edge.reversed(),
+            _ => return Err(format!("edge {} has INTERNAL/EXTERNAL coedge orientation", edge_id.0)),
+        });
+    }
+
+    let mut face = match &source.surface {
+        SurfaceGeometry::Plane { origin, normal } => {
+            let normal = unit(DVec3::from_array(normal.0), "plane normal")?;
+            Face::face(&Surface {
+                origin: DVec3::from_array(origin.0),
+                axis_z: normal,
+                axis_x: perpendicular(normal),
+                kind: SurfaceKind::Plane,
+            }, edge_handles.iter())
+        }
+        SurfaceGeometry::Cylinder { origin, axis, radius } => {
+            let axis = unit(DVec3::from_array(axis.0), "cylinder axis")?;
+            Face::face(&Surface {
+                origin: DVec3::from_array(origin.0),
+                axis_z: axis,
+                axis_x: perpendicular(axis),
+                kind: SurfaceKind::Cylinder { radius: *radius },
+            }, edge_handles.iter())
+        }
+        SurfaceGeometry::Sphere { center, radius } => {
+            let axis = DVec3::Z;
+            Face::face(&Surface {
+                origin: DVec3::from_array(center.0),
+                axis_z: axis,
+                axis_x: DVec3::X,
+                kind: SurfaceKind::Sphere { radius: *radius },
+            }, edge_handles.iter())
+        }
+        SurfaceGeometry::Torus { center, axis, major_radius, minor_radius } => {
+            let axis = unit(DVec3::from_array(axis.0), "torus axis")?;
+            Face::face(&Surface {
+                origin: DVec3::from_array(center.0),
+                axis_z: axis,
+                axis_x: perpendicular(axis),
+                kind: SurfaceKind::Torus { major_radius: *major_radius, minor_radius: *minor_radius },
+            }, edge_handles.iter())
+        }
+        SurfaceGeometry::Cone { .. } =>
+            return Err("cone apex/reference radius is not represented in the current CAD-IR SurfaceGeometry descriptor".into()),
+        SurfaceGeometry::BSpline(surface) => {
+            let rows = surface.control_points.len();
+            let cols = surface.control_points.first().map_or(0, Vec::len);
+            if rows == 0 || cols == 0 || surface.control_points.iter().any(|row| row.len() != cols) {
+                return Err("NURBS surface control net is empty or ragged".into());
+            }
+            let points: Vec<DVec3> = surface.control_points.iter().flatten()
+                .map(|point| DVec3::from_array(point.0)).collect();
+            let weights: Vec<f64> = surface.weights.iter().flatten().copied().collect();
+            let u_mult: Result<Vec<i32>, _> = surface.u_multiplicities.iter()
+                .map(|value| i32::try_from(*value)).collect();
+            let v_mult: Result<Vec<i32>, _> = surface.v_multiplicities.iter()
+                .map(|value| i32::try_from(*value)).collect();
+            let u_mult = u_mult.map_err(|_| "U knot multiplicity exceeds i32".to_string())?;
+            let v_mult = v_mult.map_err(|_| "V knot multiplicity exceeds i32".to_string())?;
+            Face::nurbs_surface(
+                &points, &weights, rows as u32, cols as u32,
+                &surface.u_knots, &u_mult, &surface.v_knots, &v_mult,
+                u32::from(surface.u_degree), u32::from(surface.v_degree),
+                surface.u_periodic, surface.v_periodic, &edge_handles,
+            )
+        }
+        SurfaceGeometry::Other { type_name } =>
+            return Err(format!("unsupported source surface family '{type_name}'")),
+    }.map_err(|error| format!("OCCT face constructor: {error:?}"))?;
+
+    if source.orientation == Orientation::Reversed { face = face.reversed(); }
+    Ok(face)
+}
+
+fn face_boundary_uses(
+    brep: &BRepTopology,
+    face_id: TopologyId,
+) -> Result<Vec<(TopologyId, Orientation)>, String> {
+    let mut result = Vec::new();
+    let loops: Vec<_> = brep.loops.iter().filter(|item| item.face == face_id).collect();
+    if !loops.is_empty() {
+        for boundary_loop in loops {
+            if !boundary_loop.is_closed {
+                return Err(format!("loop {} is open", boundary_loop.id.0));
+            }
+            for coedge_id in &boundary_loop.coedges {
+                let coedge = brep.coedges.iter().find(|item| item.id == *coedge_id)
+                    .ok_or_else(|| format!("loop references missing coedge {}", coedge_id.0))?;
+                if coedge.pcurve_indices.len() != 1 {
+                    return Err(format!(
+                        "coedge {} has {} p-curve branches; seam/missing p-curve reconstruction is not yet supported",
+                        coedge.id.0, coedge.pcurve_indices.len()
+                    ));
+                }
+                result.push((coedge.edge, coedge.orientation));
+            }
+        }
+        return Ok(result);
+    }
+
+    let face = brep.faces.iter().find(|item| item.id == face_id)
+        .ok_or_else(|| "face record is missing".to_string())?;
+    for wire_id in &face.wires {
+        let wire = brep.wires.iter().find(|item| item.id == *wire_id)
+            .ok_or_else(|| format!("face references missing wire {}", wire_id.0))?;
+        if !wire.is_closed { return Err(format!("wire {} is open", wire.id.0)); }
+        if !wire.edge_uses.is_empty() {
+            result.extend(wire.edge_uses.iter().map(|use_| (use_.edge, use_.orientation)));
+        } else {
+            return Err(format!("wire {} has no oriented edge uses", wire.id.0));
+        }
+    }
+    Ok(result)
+}
+
+fn build_solid_from_shell(
+    shell_faces: &[TopologyId],
+    brep: &BRepTopology,
+    faces: &HashMap<TopologyId, Face>,
+    tolerance: f64,
+) -> Result<Solid, String> {
+    let shell = brep.shells.iter().find(|item| shell_faces.iter().all(|id| item.faces.contains(id)))
+        .ok_or_else(|| "shell record is missing or does not own the requested faces".to_string())?;
+    if !shell.is_closed { return Err("source shell is declared open".into()); }
+    let report = brep.shell_closure_report(shell.id)
+        .ok_or_else(|| "cannot calculate source shell closure".to_string())?;
+    if !report.closed_by_uses {
+        return Err(format!(
+            "source shell is not closed by edge uses (open={}, non-manifold={})",
+            report.open_edges.len(), report.non_manifold_edges.len()
+        ));
+    }
+    let face_refs: Result<Vec<&Face>, _> = shell_faces.iter()
+        .map(|id| faces.get(id).ok_or_else(|| format!("face {} was not recovered", id.0)))
+        .collect();
+    Solid::sew(face_refs?, tolerance)
+        .map_err(|error| format!("OCCT sewing/solid construction: {error:?}"))
+}
+
+fn build_open_shell(
+    shell_faces: &[TopologyId],
+    faces: &HashMap<TopologyId, Face>,
+    tolerance: f64,
+) -> Result<Shell, String> {
+    let face_refs: Result<Vec<&Face>, _> = shell_faces.iter()
+        .map(|id| faces.get(id).ok_or_else(|| format!("face {} was not recovered", id.0)))
+        .collect();
+    Shell::sew(face_refs?, tolerance)
+        .map_err(|error| format!("OCCT shell sewing: {error:?}"))
+}
+
+fn unit(vector: DVec3, label: &str) -> Result<DVec3, String> {
+    if !vector.is_finite() || vector.length_squared() <= f64::EPSILON {
+        return Err(format!("{label} is zero or non-finite"));
+    }
+    Ok(vector.normalize())
+}
+
+fn perpendicular(axis: DVec3) -> DVec3 {
+    let reference = if axis.x.abs() < 0.8 { DVec3::X } else { DVec3::Y };
+    axis.cross(reference).normalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perpendicular_is_orthogonal_and_unit_length() {
+        for axis in [DVec3::X, DVec3::Y, DVec3::Z, DVec3::new(1.0, 2.0, 3.0).normalize()] {
+            let value = perpendicular(axis);
+            assert!((axis.dot(value)).abs() < 1.0e-12);
+            assert!((value.length() - 1.0).abs() < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_sewing_tolerance() {
+        let empty = BRepTopology {
+            vertices: vec![], edges: vec![], wires: vec![], loops: vec![], coedges: vec![],
+            faces: vec![], shells: vec![], solids: vec![], regions: vec![], bodies: vec![],
+            compounds: vec![],
+        };
+        assert!(recover_brep(&empty, RecoveryOptions { sewing_tolerance: Some(f64::NAN) }).is_err());
+    }
+}
