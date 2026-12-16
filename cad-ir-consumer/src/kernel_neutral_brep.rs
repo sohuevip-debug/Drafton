@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use cadrum::{DVec3, Edge, Face, Shell, Solid, Surface, SurfaceKind};
 use cad_ir::topology::{
-    BRepTopology, CurveGeometry, Orientation, SurfaceGeometry, TopologyId,
+    BRepTopology, CurveGeometry, Orientation, SurfaceGeometry, TopologyId, WireRole,
 };
 
 #[derive(Default)]
@@ -73,7 +73,15 @@ pub fn recover_brep(
     let mut faces = HashMap::<TopologyId, Face>::new();
     for face in &brep.faces {
         match build_face(brep, face.id, &edges, &vertex_points) {
-            Ok(value) => { faces.insert(face.id, value); }
+            Ok(value) => {
+                if !matches!(&face.surface, SurfaceGeometry::BSpline(_)) {
+                    result.diagnostics.push(format!(
+                        "Face {}: analytic surface reference frame is not fully represented in CAD-IR; OCCT p-curves were regenerated from the exact 3D edges and support surface.",
+                        face.id.0
+                    ));
+                }
+                faces.insert(face.id, value);
+            }
             Err(reason) => result.diagnostics.push(format!(
                 "Face {} not recoverable: {reason}", face.id.0
             )),
@@ -528,8 +536,16 @@ fn face_boundary_uses(
     face_id: TopologyId,
 ) -> Result<Vec<(TopologyId, Orientation)>, String> {
     let mut result = Vec::new();
-    let loops: Vec<_> = brep.loops.iter().filter(|item| item.face == face_id).collect();
+    let mut loops: Vec<_> = brep.loops.iter().filter(|item| item.face == face_id).collect();
     if !loops.is_empty() {
+        let outer_count = loops.iter().filter(|item| item.role == WireRole::Outer).count();
+        if outer_count != 1 || loops.iter().any(|item| item.role == WireRole::Unknown) {
+            return Err(format!(
+                "face requires exactly one explicitly classified outer loop; found {outer_count} outer loop(s) and {} total loop(s)",
+                loops.len()
+            ));
+        }
+        loops.sort_by_key(|item| if item.role == WireRole::Outer { 0 } else { 1 });
         for boundary_loop in loops {
             if !boundary_loop.is_closed {
                 return Err(format!("loop {} is open", boundary_loop.id.0));
@@ -551,8 +567,17 @@ fn face_boundary_uses(
 
     let face = brep.faces.iter().find(|item| item.id == face_id)
         .ok_or_else(|| "face record is missing".to_string())?;
-    for wire_id in &face.wires {
-        let wire = brep.wires.iter().find(|item| item.id == *wire_id)
+    if face.wire_roles.len() != face.wires.len()
+        || face.wire_roles.iter().filter(|role| **role == WireRole::Outer).count() != 1
+        || face.wire_roles.iter().any(|role| *role == WireRole::Unknown)
+    {
+        return Err("face wires require exactly one explicit outer role and no unknown wire roles".into());
+    }
+    let mut wire_order: Vec<usize> = (0..face.wires.len()).collect();
+    wire_order.sort_by_key(|index| if face.wire_roles[*index] == WireRole::Outer { 0 } else { 1 });
+    for index in wire_order {
+        let wire_id = face.wires[index];
+        let wire = brep.wires.iter().find(|item| item.id == wire_id)
             .ok_or_else(|| format!("face references missing wire {}", wire_id.0))?;
         if !wire.is_closed { return Err(format!("wire {} is open", wire.id.0)); }
         if !wire.edge_uses.is_empty() {
