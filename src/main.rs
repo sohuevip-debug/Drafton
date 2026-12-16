@@ -741,10 +741,12 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
     let half_vector = normalize(light_dir + view_dir);
     let specular = pow(max(dot(n, half_vector), 0.0), 40.0)
                    * 0.12 * diffuse;
-    let illumination = 0.34 * ao + 0.49 * diffuse + 0.17 * fill;
+    let free = camera.viewport.w > 1.5;
+    let illumination = select(0.43 * ao + 0.43 * diffuse + 0.14 * fill, 0.60 * ao + 0.28 * diffuse + 0.12 * fill, free);
     // Material colors are linear; the render target handles its own encoding.
     let base = mix(vec3<f32>(0.035), clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.965));
-    let lit = clamp(base * illumination + vec3<f32>(specular),
+    let material = select(base, mix(vec3<f32>(dot(base, vec3<f32>(0.2126, 0.7152, 0.0722))), base, vec3<f32>(1.18)), free);
+    let lit = clamp(material * illumination + vec3<f32>(specular * select(0.65, 0.35, free)),
                     vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(encode_output(lit), in.color.a);
 }
@@ -1114,6 +1116,7 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
 enum DisplayMode {
     Shaded,
     ShadedWithEdges,
+    FreeShaded,
     Wireframe,
 }
 
@@ -1185,7 +1188,7 @@ impl CallbackTrait for ViewportCallback {
                 }
             }
         }
-        if self.display_mode != DisplayMode::Shaded {
+        if matches!(self.display_mode, DisplayMode::ShadedWithEdges | DisplayMode::Wireframe) {
             render_pass.set_pipeline(&buffers.line_pipeline);
             for batch in buffers.batch_buffers.iter().flatten() {
                 if batch.line_count > 0 {
@@ -2363,7 +2366,7 @@ impl MyCadApp {
                 std::array::from_fn(|row| inverse_columns[column * 4 + row] as f32)
             }),
             camera_position: [camera_position.x as f32, camera_position.y as f32, camera_position.z as f32, 1.0],
-            viewport: [rect.width().max(1.0), rect.height().max(1.0), 1.25, if self.display_mode == DisplayMode::Wireframe { 1.0 } else { 0.0 }],
+            viewport: [rect.width().max(1.0), rect.height().max(1.0), 1.0, match self.display_mode { DisplayMode::Wireframe => 1.0, DisplayMode::FreeShaded => 2.0, _ => 0.0 }],
             view_direction: [
                 self.camera.direction().x as f32,
                 self.camera.direction().y as f32,
@@ -2606,6 +2609,13 @@ impl MyCadApp {
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.strong("三维视口");
+            egui::ComboBox::from_id_salt("viewport_display_mode")
+                .selected_text(match self.display_mode { DisplayMode::Shaded => "平滑着色", DisplayMode::ShadedWithEdges => "带边着色", DisplayMode::FreeShaded => "自由着色", DisplayMode::Wireframe => "线框" })
+                .show_ui(ui, |ui| {
+                    for (mode, label) in [(DisplayMode::Shaded, "平滑着色"), (DisplayMode::ShadedWithEdges, "带边着色"), (DisplayMode::FreeShaded, "自由着色"), (DisplayMode::Wireframe, "线框")] {
+                        if ui.selectable_value(&mut self.display_mode, mode, label).changed() { self.render_dirty = true; }
+                    }
+                });
             ui.separator();
             ui.label(format!("三角面 {} / {}", self.visible_triangles, self.total_triangles));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3152,8 +3162,8 @@ fn apply_cad_theme(ctx: &egui::Context, theme: usize) {
 /// Every ribbon page must be composed from these groups. Mixing bare sliders or
 /// checkboxes directly into the page-level `ui.horizontal` lets their intrinsic
 /// width push the following buttons far to the right in the ribbon.
-const RIBBON_GROUP_H: f32 = 96.0;
-const RIBBON_BUTTON_SIZE: [f32; 2] = [78.0, 56.0];
+const RIBBON_GROUP_H: f32 = 76.0;
+const RIBBON_BUTTON_SIZE: [f32; 2] = [72.0, 49.0];
 
 /// Which part of a ribbon group is being rendered: the always-visible button
 /// row, or the overflow dropdown that opens from the group caption.
@@ -3345,8 +3355,9 @@ impl eframe::App for MyCadApp {
                                     ribbon_group(ui, "显示样式", |ui| {
                                         ui.horizontal(|ui| {
                                             for (label, base_icon, mode) in [
-                                                ("平滑着色", "🎨", DisplayMode::Shaded),
-                                                ("带边着色", "🔲", DisplayMode::ShadedWithEdges),
+                                                ("平滑着色", "●", DisplayMode::Shaded),
+                                                ("自由着色", "◉", DisplayMode::FreeShaded),
+                                                ("带边着色", "▣", DisplayMode::ShadedWithEdges),
                                                 ("线框", "▦", DisplayMode::Wireframe),
                                             ] {
                                                 let icon = if self.display_mode == mode { format!("✓{base_icon}") } else { base_icon.to_string() };
@@ -3452,7 +3463,7 @@ impl eframe::App for MyCadApp {
         }
 
         egui::Panel::left("model_tree")
-            .default_size(185.0)
+            .default_size(225.0)
             .min_size(120.0)
             .max_size(320.0)
             .resizable(true)
@@ -3569,7 +3580,7 @@ impl eframe::App for MyCadApp {
             });
 
         egui::Panel::right("properties")
-            .default_size(330.0)
+            .default_size(290.0)
             .min_size(270.0)
             .max_size(430.0)
             .resizable(true)
