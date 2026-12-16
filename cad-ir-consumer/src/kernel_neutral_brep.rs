@@ -687,19 +687,17 @@ fn record_solid_topology_map(
         .filter(|edge| shell_edge_ids.contains(&edge.id))
         .flat_map(|edge| edge.vertices.iter().copied())
         .collect();
-    for source_vertex_id in shell_vertex_ids {
-        let Some(point) = source_vertices.get(&source_vertex_id) else { continue; };
-        let source_matches = brep.edges.iter()
-            .filter(|edge| shell_edge_ids.contains(&edge.id))
-            .flat_map(|edge| edge.vertices.iter())
-            .filter(|id| source_vertices.get(*id)
+    for source_vertex_id in &shell_vertex_ids {
+        let Some(point) = source_vertices.get(source_vertex_id) else { continue; };
+        let source_matches = shell_vertex_ids.iter()
+            .filter(|candidate_id| source_vertices.get(*candidate_id)
                 .is_some_and(|other| (*other - *point).length() <= tolerance))
             .count();
         let output_matches: Vec<_> = output_vertices.iter()
             .filter(|(_, other)| (*other - *point).length() <= tolerance)
             .collect();
         if source_matches == 1 && output_matches.len() == 1 {
-            result.vertex_ids.insert(source_vertex_id, output_matches[0].0);
+            result.vertex_ids.insert(*source_vertex_id, output_matches[0].0);
         }
     }
 }
