@@ -378,7 +378,7 @@ fn record_exact_geometry(
     let mut recovered_edge_ids = HashMap::new();
     let mut recovered_vertex_ids = HashMap::new();
     if matches!(kind, ExactGeometryKind::BRep | ExactGeometryKind::Hybrid)
-        && matches!(&payload_state, Ok(None))
+        && !matches!(&payload_state, Ok(Some(_)))
     {
         // Recover a shared definition once. Repeated placed occurrences reuse
         // the canonical solid cache; the IR remains the source of truth.
@@ -432,7 +432,13 @@ fn record_exact_geometry(
             document, geometry_id, occt_solids_cache, occt_restore_attempted, scene,
         );
     }
-    if matches!(&payload_state, Ok(None)) {
+    if let Err(reason) = &payload_state {
+        scene.diagnostics.push(format!(
+            "Geometry {:?} native OCCT payload was rejected; kernel-neutral recovery was attempted where available: {}",
+            geometry_id, reason
+        ));
+    }
+    if matches!(&payload_state, Ok(None) | Err(_)) {
         match kind {
             ExactGeometryKind::BRep | ExactGeometryKind::Hybrid => {
                 if !occt_solids_cache.contains_key(&geometry_id) && recovered_shells.is_empty() {
@@ -1547,7 +1553,11 @@ fn materialize_exact_geometry_mesh(
                     "Geometry {:?} OCCT display payload rejected: {}.",
                     geometry_id, reason
                 ));
-                return None;
+                // A malformed optional native payload must not block a valid
+                // kernel-neutral B-Rep that was already reconstructed above.
+                if !occt_solids_cache.contains_key(&geometry_id) {
+                    return None;
+                }
             }
         };
     }
