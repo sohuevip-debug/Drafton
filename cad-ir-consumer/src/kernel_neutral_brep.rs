@@ -1,751 +1,350 @@
-//! Kernel-neutral CAD-IR B-Rep to OCCT topology recovery.
-//!
-//! This module is format-agnostic. It deliberately rejects topology that cannot
-//! be represented faithfully by the current public cadrum constructors; callers
-//! retain the original IR and diagnostics instead of receiving fabricated solids.
+//! Format-neutral recovery of complete, explicitly oriented B-Rep volumes.
+//! The pinned cadrum public API does not expose direct shared-vertex,
+//! oriented-wire, dual-pcurve or multi-shell construction. Encode the IR
+//! topology as in-memory STEP and transfer it through OCCT instead.
+//! Never substitute a partial solid for an entire source geometry.
+use std::collections::{BTreeMap,BTreeSet,HashMap,HashSet};
+use cad_ir::topology::*;
+use cadrum::{DVec3,Edge,Face,Shape,ShapeKind,Shell,Solid,SurfaceKind};
+use crate::step_brep;
 
-use std::collections::{HashMap, HashSet};
-
-use cadrum::{DVec3, Edge, Face, Shell, Solid, Surface, SurfaceKind};
-use cad_ir::topology::{
-    BRepTopology, CurveGeometry, Orientation, SurfaceGeometry, TopologyId, WireRole,
-};
+type R<T> = Result<T,String>;
 
 #[derive(Default)]
 pub struct RecoveredBrep {
-    /// Closed, validated OCCT solids in definition-local coordinates.
-    pub solids: Vec<Solid>,
-    /// Open sheet shells retained as exact OCCT topology.
-    pub shells: Vec<Shell>,
-    pub diagnostics: Vec<String>,
-    pub source_faces: usize,
-    pub recovered_faces: usize,
-    /// Source CAD-IR topology IDs mapped to stable-in-session OCCT TShape IDs.
-    /// Entries are emitted only when sewing preserved an unambiguous TShape.
-    pub face_ids: HashMap<TopologyId, u64>,
-    pub edge_ids: HashMap<TopologyId, u64>,
-    pub vertex_ids: HashMap<TopologyId, u64>,
+    pub solids:Vec<Solid>,
+    /// Reserved for a future typed open-shell transfer API. The current
+    /// STEP reader returns solids only; sheet-only input stays in the IR.
+    pub shells:Vec<Shell>,
+    pub diagnostics:Vec<String>,
+    pub source_faces:usize,
+    pub recovered_faces:usize,
+    /// Geometry-local, session-only IDs; never persist pointer identities.
+    pub face_ids:HashMap<TopologyId,u64>,
+    pub edge_ids:HashMap<TopologyId,u64>,
+    pub vertex_ids:HashMap<TopologyId,u64>,
+}
+impl RecoveredBrep {
+    pub fn source_face(&self,id:u64)->Option<TopologyId>{reverse(&self.face_ids,id)}
+    pub fn source_edge(&self,id:u64)->Option<TopologyId>{reverse(&self.edge_ids,id)}
+    pub fn source_vertex(&self,id:u64)->Option<TopologyId>{reverse(&self.vertex_ids,id)}
+}
+fn reverse(map:&HashMap<TopologyId,u64>,id:u64)->Option<TopologyId>{
+    let mut matches=map.iter().filter_map(|(source,target)|(*target==id).then_some(*source));
+    let first=matches.next()?;if matches.next().is_some(){None}else{Some(first)}
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone,Copy,Debug,Default)]
 pub struct RecoveryOptions {
-    /// Explicit sewing tolerance in source document units. None uses the
-    /// maximum declared source tolerance, bounded below by OCCT confusion.
-    pub sewing_tolerance: Option<f64>,
+    /// Model-local linear tolerance. Excessive tolerances are rejected
+    /// rather than used to merge unrelated or thin-wall boundaries.
+    pub sewing_tolerance:Option<f64>,
 }
 
-impl Default for RecoveryOptions {
-    fn default() -> Self { Self { sewing_tolerance: None } }
+pub fn recover_brep(b:&BRepTopology,options:RecoveryOptions)->R<RecoveredBrep>{
+    recover_brep_with_frames(b,&BRepParameterFrames::default(),options)
 }
 
-/// Recover the representable subset of a kernel-neutral B-Rep.
-///
-/// The source topology is validated before any OCCT object is constructed.
-/// Unsupported curve/surface families, seam branches, multiple-shell solids,
-/// and incomplete incidence are reported per face/body. They are never
-/// replaced by tessellated or guessed geometry.
-pub fn recover_brep(
-    brep: &BRepTopology,
-    options: RecoveryOptions,
-) -> Result<RecoveredBrep, String> {
-    if let Err(errors) = brep.validate() {
-        return Err(format!("CAD-IR topology validation failed: {errors:?}"));
-    }
-    let tolerance = choose_tolerance(brep, options)?;
-    let mut result = RecoveredBrep {
-        source_faces: brep.faces.len(),
-        ..RecoveredBrep::default()
-    };
-
-    let vertex_points: HashMap<TopologyId, DVec3> = brep.vertices.iter()
-        .map(|vertex| (vertex.id, DVec3::from_array(vertex.point.0)))
-        .collect();
-    let mut edges = HashMap::<TopologyId, Edge>::new();
-    for edge in &brep.edges {
-        match build_edge(edge, &vertex_points, tolerance)
-            .and_then(|value| {
-                validate_edge_vertex_incidence(edge, &value, &vertex_points, tolerance)?;
-                Ok(value)
-            })
-        {
-            Ok(value) => { edges.insert(edge.id, value); }
-            Err(reason) => result.diagnostics.push(format!(
-                "Edge {} not recoverable: {reason}", edge.id.0
-            )),
+pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,options:RecoveryOptions)->R<RecoveredBrep>{
+    b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
+    frames.validate_for(b)?;
+    let tol=tolerance(b,options)?;
+    let groups=step_brep::regions(b)?;
+    if groups.is_empty(){return Err("no explicitly owned closed volume; open shells remain in CAD-IR".into());}
+    // An entire geometry must be recoverable before it can replace the
+    // display tessellation. Do not lose sheet bodies, orphan faces or edges.
+    let shell_ids:BTreeSet<_>=groups.iter().flat_map(|g|std::iter::once(g.outer).chain(g.voids.iter().copied())).collect();
+    if shell_ids.len()!=b.shells.len(){return Err("geometry includes unowned/open shell(s); retain its original representation".into());}
+    let mut result=RecoveredBrep{source_faces:b.faces.len(),..Default::default()};
+    let mut covered_faces=BTreeSet::new();
+    let mut covered_edges=BTreeSet::new();
+    let mut covered_vertices=BTreeSet::new();
+    for group in &groups {
+        let (file,faces,edges,vertices)=step_brep::encode_region(b,frames,group,tol)?;
+        if !covered_faces.is_disjoint(&faces)||!covered_edges.is_disjoint(&edges)||!covered_vertices.is_disjoint(&vertices){
+            return Err("distinct volume regions share topology IDs; cannot create a unique final identity map".into());
         }
+        let solid=step_brep::read_region(&file)?;
+        verify_region(b,frames,group,&faces,&edges,&vertices,&solid,tol,&mut result)?;
+        covered_faces.extend(faces);covered_edges.extend(edges);covered_vertices.extend(vertices);
+        result.solids.push(solid);
     }
-
-    let mut faces = HashMap::<TopologyId, Face>::new();
-    for face in &brep.faces {
-        match build_face(brep, face.id, &edges, &vertex_points) {
-            Ok(value) => {
-                if !matches!(&face.surface, SurfaceGeometry::BSpline(_)) {
-                    result.diagnostics.push(format!(
-                        "Face {}: analytic surface reference frame is not fully represented in CAD-IR; OCCT p-curves were regenerated from the exact 3D edges and support surface.",
-                        face.id.0
-                    ));
-                }
-                faces.insert(face.id, value);
-            }
-            Err(reason) => result.diagnostics.push(format!(
-                "Face {} not recoverable: {reason}", face.id.0
-            )),
-        }
+    if covered_faces.len()!=b.faces.len()||covered_edges.len()!=b.edges.len()||covered_vertices.len()!=b.vertices.len(){
+        return Err(format!("incomplete recovery coverage: faces {}/{}, edges {}/{}, vertices {}/{}",
+            covered_faces.len(),b.faces.len(),covered_edges.len(),b.edges.len(),covered_vertices.len(),b.vertices.len()));
     }
-    result.recovered_faces = faces.len();
-
-    let mut owned_shells = HashSet::<TopologyId>::new();
-
-    // Explicit BRepSolid records take precedence over region/body convenience
-    // groupings. The current cadrum public API constructs one closed shell per
-    // Solid; multi-shell void solids are rejected rather than misrepresented.
-    for solid in &brep.solids {
-        let shell_ids = &solid.shells;
-        if shell_ids.len() != 1 {
-            result.diagnostics.push(format!(
-                "Solid {} has {} shells; current cadrum public constructors cannot preserve a multi-shell solid with voids.",
-                solid.id.0, shell_ids.len()
-            ));
-            continue;
-        }
-        let shell_id = shell_ids[0];
-        owned_shells.insert(shell_id);
-        let Some(shell) = brep.shells.iter().find(|item| item.id == shell_id) else {
-            result.diagnostics.push(format!("Solid {} references missing shell {}.", solid.id.0, shell_id.0));
-            continue;
-        };
-        match build_solid_from_shell(shell_id, brep, &faces, tolerance) {
-            Ok(value) => {
-                if value.is_valid() {
-                    record_solid_topology_map(
-                        &value, shell, brep, &faces, &edges, &vertex_points, tolerance, &mut result,
-                    );
-                    result.solids.push(value);
-                } else {
-                    result.diagnostics.push(format!("Solid {} failed OCCT BRepCheck validation.", solid.id.0));
-                }
-            }
-            Err(reason) => result.diagnostics.push(format!("Solid {} not recovered: {reason}", solid.id.0)),
-        }
-    }
-
-    // Regions can describe a single outer shell. A region with void shells
-    // requires a multi-shell MakeSolid API and is therefore explicitly deferred.
-    for region in &brep.regions {
-        if region.void_shells.len() > 0 {
-            result.diagnostics.push(format!(
-                "Region {} has {} void shell(s); cavity construction is not exposed by the current cadrum API.",
-                region.id.0, region.void_shells.len()
-            ));
-            owned_shells.insert(region.outer_shell);
-            owned_shells.extend(region.void_shells.iter().copied());
-            continue;
-        }
-        if owned_shells.contains(&region.outer_shell) { continue; }
-        let Some(shell) = brep.shells.iter().find(|item| item.id == region.outer_shell) else {
-            result.diagnostics.push(format!("Region {} references missing outer shell {}.", region.id.0, region.outer_shell.0));
-            continue;
-        };
-        owned_shells.insert(shell.id);
-        match build_solid_from_shell(shell.id, brep, &faces, tolerance) {
-            Ok(value) if value.is_valid() => {
-                record_solid_topology_map(
-                    &value, shell, brep, &faces, &edges, &vertex_points, tolerance, &mut result,
-                );
-                result.solids.push(value);
-            },
-            Ok(_) => result.diagnostics.push(format!("Region {} produced an invalid OCCT solid.", region.id.0)),
-            Err(reason) => result.diagnostics.push(format!("Region {} not recovered: {reason}", region.id.0)),
-        }
-    }
-
-    // Sheet bodies and other explicitly open shells remain shells, not solids.
-    for body in &brep.bodies {
-        for shell_id in &body.shells {
-            if owned_shells.contains(shell_id) { continue; }
-            let Some(shell) = brep.shells.iter().find(|item| item.id == *shell_id) else {
-                result.diagnostics.push(format!("Body {} references missing shell {}.", body.id.0, shell_id.0));
-                continue;
-            };
-            owned_shells.insert(*shell_id);
-            match build_open_shell(&shell.faces, &faces, tolerance) {
-                Ok(value) if value.is_valid() => result.shells.push(value),
-                Ok(_) => result.diagnostics.push(format!("Sheet shell {} failed OCCT validation.", shell.id.0)),
-                Err(reason) => result.diagnostics.push(format!("Sheet shell {} not recovered: {reason}", shell.id.0)),
-            }
-        }
-    }
-
-    for shell in &brep.shells {
-        if owned_shells.contains(&shell.id) { continue; }
-        result.diagnostics.push(format!(
-            "Shell {} is not owned by a Solid, Region, or Body; retained only in CAD-IR.",
-            shell.id.0
-        ));
-    }
-
-    if result.solids.is_empty() && result.shells.is_empty() {
-        return Err(format!(
-            "No OCCT topology could be recovered ({} source faces, {} recovered faces). {}",
-            result.source_faces,
-            result.recovered_faces,
-            result.diagnostics.join(" | ")
-        ));
-    }
+    result.recovered_faces=covered_faces.len();
+    result.diagnostics.push(format!("OCCT STEP recovery: {} verified volume(s), {} face, {} edge, {} vertex identity pairs",
+        result.solids.len(),result.face_ids.len(),result.edge_ids.len(),result.vertex_ids.len()));
     Ok(result)
 }
 
-fn choose_tolerance(brep: &BRepTopology, options: RecoveryOptions) -> Result<f64, String> {
-    let declared = brep.edges.iter().map(|item| item.tolerance)
-        .chain(brep.faces.iter().map(|item| item.tolerance))
-        .chain(brep.vertices.iter().map(|item| item.tolerance))
-        .fold(0.0_f64, f64::max);
-    let value = options.sewing_tolerance.unwrap_or_else(|| declared.max(Edge::precision_distance()));
-    if !value.is_finite() || value <= 0.0 {
-        return Err(format!("invalid sewing tolerance {value}"));
+fn tolerance(b:&BRepTopology,options:RecoveryOptions)->R<f64>{
+    let declared=b.vertices.iter().map(|v|v.tolerance).chain(b.edges.iter().map(|e|e.tolerance))
+        .chain(b.faces.iter().map(|f|f.tolerance)).fold(0.0_f64,f64::max);
+    let tol=options.sewing_tolerance.unwrap_or(declared.max(Edge::precision_distance()));
+    if !tol.is_finite()||tol<=0.0 {return Err("invalid linear recovery tolerance".into());}
+    let mut lo=DVec3::splat(f64::INFINITY);let mut hi=DVec3::splat(f64::NEG_INFINITY);
+    for v in &b.vertices{let p=DVec3::from_array(v.point.0);lo=lo.min(p);hi=hi.max(p);}
+    let scale=(hi-lo).length();
+    if !scale.is_finite()||scale<=0.0||tol>scale*1e-4 {
+        return Err(format!("linear tolerance {tol} is excessive or geometry extent is invalid ({scale})"));
     }
-    Ok(value)
+    Ok(tol)
 }
 
-fn build_edge(
-    source: &cad_ir::topology::BRepEdge,
-    vertices: &HashMap<TopologyId, DVec3>,
-    tolerance: f64,
-) -> Result<Edge, String> {
-    let range = source.range;
-    if !range.is_valid() || range.end <= range.start {
-        return Err("invalid or zero-length parameter range".into());
+fn near(a:DVec3,b:DVec3,t:f64)->bool{a.is_finite()&&b.is_finite()&&(a-b).length()<=t}
+fn same(a:f64,b:f64,t:f64)->bool{a.is_finite()&&b.is_finite()&&(a-b).abs()<=t}
+fn points(s:&Shape)->R<BTreeMap<u64,DVec3>>{
+    fn visit(s:&Shape,out:&mut BTreeMap<u64,DVec3>)->R<()> {
+        if s.kind()==ShapeKind::Vertex {
+            let v=s.try_as_vertex().map_err(|e|format!("OCCT vertex access: {e:?}"))?;
+            let p=v.point();
+            if let Some(old)=out.insert(v.id(),p){if !near(old,p,1e-12){return Err("one TShape ID has multiple placements".into());}}
+        }else{for child in s.children(){visit(&child,out)?;}}
+        Ok(())
     }
-    match &source.curve {
-        CurveGeometry::Line { origin, direction } => {
-            let o = DVec3::from_array(origin.0);
-            let d = DVec3::from_array(direction.0);
-            if !o.is_finite() || !d.is_finite() || d.length_squared() <= f64::EPSILON {
-                return Err("line origin/direction is invalid".into());
-            }
-            Edge::line(o + d * range.start, o + d * range.end)
-                .map_err(|error| format!("OCCT line constructor: {error:?}"))
-        }
-        CurveGeometry::BSpline(curve) => {
-            let points: Vec<DVec3> = curve.control_points.iter()
-                .map(|point| DVec3::from_array(point.0)).collect();
-            let multiplicities: Result<Vec<i32>, _> = curve.multiplicities.iter()
-                .map(|value| i32::try_from(*value)).collect();
-            let multiplicities = multiplicities.map_err(|_| "B-spline knot multiplicity exceeds i32".to_string())?;
-            Edge::nurbs(
-                &points, &curve.weights, &curve.knots, &multiplicities,
-                u32::from(curve.degree), curve.periodic, range.start, range.end,
-            ).map_err(|error| format!("OCCT NURBS edge constructor: {error:?}"))
-        }
-        CurveGeometry::Circle { center, axis, radius } => {
-            let center = DVec3::from_array(center.0);
-            let axis = unit(DVec3::from_array(axis.0), "circle axis")?;
-            if !center.is_finite() || !radius.is_finite() || *radius <= 0.0 {
-                return Err("circle center/radius is invalid".into());
-            }
-            match source.vertices.as_slice() {
-                [vertex_id] if source.is_closed
-                    && (range.end - range.start - std::f64::consts::TAU).abs() <= 1.0e-6 =>
-                {
-                    let point = *vertices.get(vertex_id)
-                        .ok_or_else(|| format!("missing seam vertex {}", vertex_id.0))?;
-                    if ((point - center).length() - *radius).abs() > tolerance {
-                        return Err("seam vertex is inconsistent with the circle radius".into());
-                    }
-                    let mut circle = Edge::circle(*radius, axis)
-                        .map_err(|error| format!("OCCT circle constructor: {error:?}"))?
-                        .translate(center);
-                    let current = circle.start_point() - center;
-                    let target = point - center;
-                    let angle = axis.dot(current.cross(target)).atan2(current.dot(target));
-                    circle = circle.rotate(center, axis, angle);
-                    Ok(circle)
-                }
-                [] if source.is_closed
-                    && (range.end - range.start - std::f64::consts::TAU).abs() <= 1.0e-6 =>
-                {
-                    Edge::circle(*radius, axis)
-                        .map(|edge| edge.translate(center))
-                        .map_err(|error| format!("OCCT circle constructor: {error:?}"))
-                }
-                [start_id, end_id] if !source.is_closed => {
-                    let start = *vertices.get(start_id)
-                        .ok_or_else(|| format!("missing start vertex {}", start_id.0))?;
-                    let end = *vertices.get(end_id)
-                        .ok_or_else(|| format!("missing end vertex {}", end_id.0))?;
-                    let radial = start - center;
-                    if (radial.length() - *radius).abs() > tolerance
-                        || ((end - center).length() - *radius).abs() > tolerance
-                    {
-                        return Err("circle endpoint is inconsistent with the declared radius".into());
-                    }
-                    let radial = radial - axis * radial.dot(axis);
-                    let major_axis = unit(radial, "circle start radial")?;
-                    let sweep = range.end - range.start;
-                    if sweep <= f64::EPSILON || sweep >= std::f64::consts::TAU {
-                        return Err("trimmed circular arc sweep must be strictly between zero and one full turn".into());
-                    }
-                    let rotate_radial = |angle: f64| {
-                        major_axis * angle.cos() + axis.cross(major_axis) * angle.sin()
-                    };
-                    let expected_end = center + rotate_radial(sweep) * *radius;
-                    if (expected_end - end).length() > tolerance {
-                        return Err("circle parameter range and endpoint vertices disagree".into());
-                    }
-                    let midpoint = center + rotate_radial(sweep * 0.5) * *radius;
-                    let arc = Edge::arc_3pts(start, midpoint, end)
-                        .map_err(|error| format!("OCCT circular arc constructor: {error:?}"))?;
-                    if (arc.start_point() - start).length() > tolerance
-                        || (arc.end_point() - end).length() > tolerance
-                    {
-                        return Err("OCCT circular arc endpoints disagree with source vertices".into());
-                    }
-                    Ok(arc)
-                }
-                _ => Err("circle edge requires a closed one-vertex full circle or a trimmed two-vertex arc".into()),
-            }
-        },
-        CurveGeometry::Ellipse { .. } =>
-            Err("ellipse major-axis direction and parameter frame are absent; exact trimmed arc cannot be inferred safely".into()),
-        CurveGeometry::Other { type_name } =>
-            Err(format!("unsupported source curve family '{type_name}'")),
-    }
+    let mut result=BTreeMap::new();visit(s,&mut result)?;Ok(result)
 }
 
-fn validate_edge_vertex_incidence(
-    source: &cad_ir::topology::BRepEdge,
-    edge: &Edge,
-    vertices: &HashMap<TopologyId, DVec3>,
-    tolerance: f64,
-) -> Result<(), String> {
-    let points: Result<Vec<DVec3>, _> = source.vertices.iter()
-        .map(|id| vertices.get(id).copied()
-            .ok_or_else(|| format!("edge {} references missing vertex {}", source.id.0, id.0)))
-        .collect();
-    let points = points?;
-    match points.as_slice() {
-        [] => Ok(()),
-        [point] => {
-            if (edge.start_point() - *point).length() <= tolerance
-                && (edge.end_point() - *point).length() <= tolerance
-            {
-                Ok(())
-            } else {
-                Err("closed/degenerate edge endpoints do not coincide with its single source vertex".into())
-            }
-        }
-        [start, end] => {
-            if (edge.start_point() - *start).length() <= tolerance
-                && (edge.end_point() - *end).length() <= tolerance
-            {
-                Ok(())
-            } else {
-                Err("OCCT edge endpoints disagree with the source topological vertices".into())
-            }
-        }
-        _ => Err("edge has more than two endpoint vertices".into()),
-    }
+fn unique<T:Copy>(mut it:impl Iterator<Item=T>,what:&str)->R<T>{
+    let first=it.next().ok_or_else(||format!("{what}: no matching final topology"))?;
+    if it.next().is_some(){return Err(format!("{what}: ambiguous final topology"));}
+    Ok(first)
 }
 
-fn build_face(
-    brep: &BRepTopology,
-    face_id: TopologyId,
-    edges: &HashMap<TopologyId, Edge>,
-    vertices: &HashMap<TopologyId, DVec3>,
-) -> Result<Face, String> {
-    let source = brep.faces.iter().find(|item| item.id == face_id)
-        .ok_or_else(|| "face record is missing".to_string())?;
-    let boundary = face_boundary_uses(brep, face_id)?;
-    if boundary.is_empty() { return Err("face has no explicit recoverable boundary".into()); }
+fn insert_pair(map:&mut HashMap<TopologyId,u64>,a:TopologyId,b:u64)->R<()>{
+    if map.contains_key(&a)||map.values().any(|id|*id==b){return Err(format!("non-bijective topology mapping for {}",a.0));}
+    map.insert(a,b);Ok(())
+}
 
-    let mut edge_handles = Vec::<Edge>::with_capacity(boundary.len());
-    for (edge_id, orientation) in boundary {
-        let edge = edges.get(&edge_id)
-            .ok_or_else(|| format!("boundary references unrecoverable edge {}", edge_id.0))?;
-        // reversed() is a shallow OCCT orientation view; applying it twice
-        // obtains a forward view without deep-copying the underlying TShape.
-        edge_handles.push(match orientation {
-            Orientation::Forward => edge.reversed().reversed(),
-            Orientation::Reversed => edge.reversed(),
-            _ => return Err(format!("edge {} has INTERNAL/EXTERNAL coedge orientation", edge_id.0)),
+fn boundary_uses(b:&BRepTopology,f:&BRepFace)->R<Vec<Vec<TopologyId>>>{
+    let mut out=Vec::new();
+    for l in b.loops.iter().filter(|l|l.face==f.id) {
+        let edges=l.coedges.iter().map(|id|b.coedges.iter().find(|c|c.id==*id).map(|c|c.edge).ok_or("missing coedge".to_string())).collect::<R<Vec<_>>>()?;
+        out.push(edges);
+    }
+    if out.is_empty(){for id in &f.wires{
+        let w=b.wires.iter().find(|w|w.id==*id).ok_or("missing wire")?;
+        out.push(w.edge_uses.iter().map(|u|u.edge).collect());
+    }}
+    Ok(out)
+}
+
+fn verify_region(b:&BRepTopology,frames:&BRepParameterFrames,group:&step_brep::RegionSpec,
+    face_ids:&BTreeSet<TopologyId>,edge_ids:&BTreeSet<TopologyId>,vertex_ids:&BTreeSet<TopologyId>,
+    solid:&Solid,tol:f64,out:&mut RecoveredBrep)->R<()>{
+    let shape=Shape::from_solid(solid);
+    let shells:Vec<_>=shape.children().into_iter().filter(|s|s.kind()==ShapeKind::Shell).collect();
+    if shells.len()!=group.voids.len()+1 {return Err(format!("OCCT changed shell count: expected {}, got {}",group.voids.len()+1,shells.len()));}
+    let final_points=points(&shape)?;
+    let final_edges:Vec<_>=solid.iter_edge().collect();
+    let final_faces:Vec<_>=solid.iter_face().collect();
+    if final_points.len()!=vertex_ids.len()||final_edges.len()!=edge_ids.len()||final_faces.len()!=face_ids.len(){
+        return Err(format!("OCCT changed topology counts: V {}/{}, E {}/{}, F {}/{}",
+            final_points.len(),vertex_ids.len(),final_edges.len(),edge_ids.len(),final_faces.len(),face_ids.len()));
+    }
+    // Sort final points by X for efficient spatial candidate queries. Reject
+    // ambiguous coincident vertices instead of assigning by input order.
+    let mut sorted:Vec<_>=final_points.iter().map(|(id,p)|(*id,*p)).collect();
+    sorted.sort_by(|a,b|a.1.x.total_cmp(&b.1.x));
+    let mut local_vertices=HashSet::new();
+    for id in vertex_ids{
+        let v=b.vertices.iter().find(|v|v.id==*id).ok_or("missing source vertex")?;
+        let p=DVec3::from_array(v.point.0);
+        let begin=sorted.partition_point(|(_,q)|q.x<p.x-tol);
+        let end=sorted.partition_point(|(_,q)|q.x<=p.x+tol);
+        let target=unique(sorted[begin..end].iter().filter(|(_,q)|near(p,*q,tol)).map(|(id,_)|*id),&format!("vertex {}",id.0))?;
+        if !local_vertices.insert(target){return Err("two source vertices map to one OCCT vertex".into());}
+        insert_pair(&mut out.vertex_ids,*id,target)?;
+    }
+    // Match edge candidates by the actual shared endpoint TShapes and curve
+    // samples. Endpoint coincidence alone cannot distinguish arcs or seams.
+    let mut edge_index=BTreeMap::<Vec<u64>,Vec<&Edge>>::new();
+    for e in &final_edges{
+        let key=points(&Shape::from_edge(e))?.keys().copied().collect::<Vec<_>>();
+        edge_index.entry(key).or_default().push(*e);
+    }
+    for id in edge_ids{
+        let e=b.edges.iter().find(|e|e.id==*id).ok_or("missing source edge")?;
+        let key=e.vertices.iter().map(|v|out.vertex_ids[v]).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let samples=curve_samples(b,frames,e,tol)?;
+        let candidates=edge_index.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        let matching=candidates.iter().copied().filter(|candidate|{
+            candidate.is_closed()==e.is_closed && samples.iter().all(|p|{
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(||candidate.project(*p).0))
+                    .ok().is_some_and(|q|near(*p,q,tol))
+            })
         });
+        let target=unique(matching,&format!("edge {}",id.0))?;
+        insert_pair(&mut out.edge_ids,*id,target.id())?;
     }
-
-    let mut face = match &source.surface {
-        SurfaceGeometry::Plane { origin, normal } => {
-            let normal = unit(DVec3::from_array(normal.0), "plane normal")?;
-            Face::face(&Surface {
-                origin: DVec3::from_array(origin.0),
-                axis_z: normal,
-                axis_x: perpendicular(normal),
-                kind: SurfaceKind::Plane,
-            }, edge_handles.iter())
-        }
-        SurfaceGeometry::Cylinder { origin, axis, radius } => {
-            let axis = unit(DVec3::from_array(axis.0), "cylinder axis")?;
-            Face::face(&Surface {
-                origin: DVec3::from_array(origin.0),
-                axis_z: axis,
-                axis_x: perpendicular(axis),
-                kind: SurfaceKind::Cylinder { radius: *radius },
-            }, edge_handles.iter())
-        }
-        SurfaceGeometry::Sphere { center, radius } => {
-            let axis = DVec3::Z;
-            Face::face(&Surface {
-                origin: DVec3::from_array(center.0),
-                axis_z: axis,
-                axis_x: DVec3::X,
-                kind: SurfaceKind::Sphere { radius: *radius },
-            }, edge_handles.iter())
-        }
-        SurfaceGeometry::Torus { center, axis, major_radius, minor_radius } => {
-            let axis = unit(DVec3::from_array(axis.0), "torus axis")?;
-            Face::face(&Surface {
-                origin: DVec3::from_array(center.0),
-                axis_z: axis,
-                axis_x: perpendicular(axis),
-                kind: SurfaceKind::Torus { major_radius: *major_radius, minor_radius: *minor_radius },
-            }, edge_handles.iter())
-        }
-        SurfaceGeometry::Cone { origin, axis, semi_angle } => {
-            let axis = unit(DVec3::from_array(axis.0), "cone axis")?;
-            if !semi_angle.is_finite() || semi_angle.abs() <= f64::EPSILON
-                || semi_angle.abs() >= std::f64::consts::FRAC_PI_2
-            {
-                return Err("cone semi-angle is invalid".into());
+    // Match faces by the full multiset of boundary wire edge identities,
+    // retaining repeated seam uses and inner boundaries, not just edge sets.
+    let mut face_index=BTreeMap::<Vec<Vec<u64>>,Vec<&Face>>::new();
+    for f in &final_faces{
+        let mut key=Shape::from_face(f).children().into_iter()
+            .filter(|s|s.kind()==ShapeKind::Wire)
+            .map(|s|{let mut ids=s.children().into_iter().filter(|x|x.kind()==ShapeKind::Edge).map(|x|x.id()).collect::<Vec<_>>();ids.sort_unstable();ids})
+            .collect::<Vec<_>>();
+        key.sort();
+        face_index.entry(key).or_default().push(*f);
+    }
+    for id in face_ids{
+        let f=b.faces.iter().find(|f|f.id==*id).ok_or("missing source face")?;
+        let mut key=boundary_uses(b,f)?.into_iter().map(|l|{
+            let mut ids=l.into_iter().map(|e|out.edge_ids[&e]).collect::<Vec<_>>();ids.sort_unstable();ids
+        }).collect::<Vec<_>>();key.sort();
+        let candidates=face_index.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        let mut valid=Vec::new();
+        let mut failures=Vec::new();
+        for candidate in candidates{
+            match verify_surface(f,frames,candidate,tol).and_then(|_|verify_pcurves(f,candidate,&out.edge_ids)){
+                Ok(())=>valid.push(*candidate),
+                Err(e)=>failures.push(e),
             }
-            // CAD-IR stores the cone axis and semi-angle but not the reference
-            // radius. Re-anchor the OCCT cone at a known boundary vertex: this
-            // preserves the same infinite conical surface without guessing a
-            // radius or assuming the source origin is the apex.
-            let source_origin = DVec3::from_array(origin.0);
-            let boundary_point = face_boundary_uses(brep, face_id)?.iter()
-                .filter_map(|(edge_id, _)| brep.edges.iter().find(|edge| edge.id == *edge_id))
-                .flat_map(|edge| edge.vertices.iter())
-                .filter_map(|vertex_id| vertices.get(vertex_id).copied())
-                .map(|point| {
-                    let axial = (point - source_origin).dot(axis);
-                    let projected_origin = source_origin + axis * axial;
-                    let radius = (point - projected_origin).length();
-                    (projected_origin, radius)
-                })
-                .filter(|(_, radius)| radius > Edge::precision_distance())
-                .max_by(|a, b| a.1.total_cmp(&b.1));
-            let (reference_origin, reference_radius) = boundary_point
-                .ok_or_else(|| "no non-apex boundary vertex is available to establish cone reference radius".to_string())?;
-            Face::face(&Surface {
-                origin: reference_origin,
-                axis_z: axis,
-                axis_x: perpendicular(axis),
-                kind: SurfaceKind::Cone { radius: reference_radius, semi_angle: *semi_angle },
-            }, edge_handles.iter())
-        },
-        SurfaceGeometry::BSpline(surface) => {
-            let rows = surface.control_points.len();
-            let cols = surface.control_points.first().map_or(0, Vec::len);
-            if rows == 0 || cols == 0 || surface.control_points.iter().any(|row| row.len() != cols) {
-                return Err("NURBS surface control net is empty or ragged".into());
-            }
-            let points: Vec<DVec3> = surface.control_points.iter().flatten()
-                .map(|point| DVec3::from_array(point.0)).collect();
-            let weights: Vec<f64> = surface.weights.iter().flatten().copied().collect();
-            let u_mult: Result<Vec<i32>, _> = surface.u_multiplicities.iter()
-                .map(|value| i32::try_from(*value)).collect();
-            let v_mult: Result<Vec<i32>, _> = surface.v_multiplicities.iter()
-                .map(|value| i32::try_from(*value)).collect();
-            let u_mult = u_mult.map_err(|_| "U knot multiplicity exceeds i32".to_string())?;
-            let v_mult = v_mult.map_err(|_| "V knot multiplicity exceeds i32".to_string())?;
-            Face::nurbs_surface(
-                &points, &weights, rows as u32, cols as u32,
-                &surface.u_knots, &u_mult, &surface.v_knots, &v_mult,
-                u32::from(surface.u_degree), u32::from(surface.v_degree),
-                surface.u_periodic, surface.v_periodic, &edge_handles,
-            )
         }
-        SurfaceGeometry::Other { type_name } =>
-            return Err(format!("unsupported source surface family '{type_name}'")),
-    }.map_err(|error| format!("OCCT face constructor: {error:?}"))?;
-
-    if source.orientation == Orientation::Reversed { face = face.reversed(); }
-
-    // Compare OCCT's generated face-relative p-curve against the source CAD-IR
-    // p-curve at matching parameters. A successful MakeFace alone is not proof
-    // that the original trimming boundary was reconstructed faithfully.
-    verify_face_pcurves(brep, source, &face, edges)?;
-    Ok(face)
+        let target=unique(valid.into_iter(),&format!("face {} ({})",id.0,failures.join("; ")))?;
+        insert_pair(&mut out.face_ids,*id,target.id())?;
+    }
+    // Validate shell membership after the transfer; a cavity must not become
+    // an independent solid or be silently discarded.
+    let mut expected=Vec::new();
+    for id in std::iter::once(group.outer).chain(group.voids.iter().copied()){
+        let shell=b.shells.iter().find(|s|s.id==id).ok_or("missing source shell")?;
+        let mut ids=shell.faces.iter().map(|id|out.face_ids[id]).collect::<Vec<_>>();ids.sort_unstable();expected.push(ids);
+    }
+    let mut actual=shells.iter().map(|s|{let mut ids=s.children().into_iter().filter(|f|f.kind()==ShapeKind::Face).map(|f|f.id()).collect::<Vec<_>>();ids.sort_unstable();ids}).collect::<Vec<_>>();
+    expected.sort();actual.sort();
+    if expected!=actual{return Err("OCCT changed shell/face ownership".into());}
+    Ok(())
 }
 
-fn verify_face_pcurves(
-    brep: &BRepTopology,
-    source_face: &cad_ir::topology::BRepFace,
-    occt_face: &Face,
-    edges: &HashMap<TopologyId, Edge>,
-) -> Result<(), String> {
-    let mut edge_ids = HashSet::new();
-    for (edge_id, _) in face_boundary_uses(brep, source_face.id)? {
-        edge_ids.insert(edge_id);
+fn curve_samples(b:&BRepTopology,frames:&BRepParameterFrames,e:&BRepEdge,tol:f64)->R<Vec<DVec3>>{
+    let mut samples=Vec::new();
+    let count=17;
+    for i in 0..count{
+        let p=e.range.start+(e.range.end-e.range.start)*i as f64/(count-1) as f64;
+        let point=match &e.curve{
+            CurveGeometry::Line{origin,direction}=>DVec3::from_array(origin.0)+DVec3::from_array(direction.0)*p,
+            CurveGeometry::Circle{center,radius,..}=>{
+                let f=frames.curves.get(&e.id).ok_or("missing circle frame")?;
+                let x=DVec3::from_array(f.x.0);let y=DVec3::from_array(f.z.0).cross(x);
+                DVec3::from_array(center.0)+*radius*(x*p.cos()+y*p.sin())
+            },
+            CurveGeometry::Ellipse{center,major_radius,minor_radius,..}=>{
+                let f=frames.curves.get(&e.id).ok_or("missing ellipse frame")?;
+                let x=DVec3::from_array(f.x.0);let y=DVec3::from_array(f.z.0).cross(x);
+                DVec3::from_array(center.0)+*major_radius*x*p.cos()+*minor_radius*y*p.sin()
+            },
+            CurveGeometry::BSpline(c)=>spline_point(c,p)?,
+            CurveGeometry::Other{..}=>return Err("unsupported source curve".into()),
+        };
+        if !point.is_finite(){return Err("nonfinite source curve sample".into());}
+        samples.push(point);
     }
-    let parameterization = source_face.surface.parameterization();
-    for edge_id in edge_ids {
-        let source_curves: Vec<_> = source_face.edge_curves.iter()
-            .filter(|curve| curve.edge == edge_id)
-            .collect();
-        if source_curves.len() != 1 {
-            return Err(format!(
-                "edge {} has {} source p-curves on face {}; seam or ambiguous branches are not supported yet",
-                edge_id.0, source_curves.len(), source_face.id.0
-            ));
+    let start=b.vertices.iter().find(|v|v.id==e.vertices[0]).ok_or("missing start vertex")?;
+    let end=b.vertices.iter().find(|v|v.id==*e.vertices.last().ok_or("missing end vertex")?).ok_or("missing end vertex")?;
+    let (a,z)=match e.orientation{Orientation::Forward=>(samples[0],samples[count-1]),Orientation::Reversed=>(samples[count-1],samples[0]),_=>return Err("unknown edge orientation".into())};
+    if !near(a,DVec3::from_array(start.point.0),tol)||!near(z,DVec3::from_array(end.point.0),tol){
+        return Err(format!("edge {} range does not match its source vertices",e.id.0));
+    }
+    if matches!(&e.curve,CurveGeometry::Circle{..}|CurveGeometry::Ellipse{..}){
+        let span=e.range.end-e.range.start;
+        if span>std::f64::consts::TAU+1e-8 || (e.is_closed && !same(span,std::f64::consts::TAU,1e-8)){
+            return Err(format!("invalid conic trim span on edge {}",e.id.0));
         }
-        let source_curve = source_curves[0];
-        let edge = edges.get(&edge_id)
-            .ok_or_else(|| format!("missing OCCT edge {}", edge_id.0))?;
-        let generated = occt_face.pcurves_for_edge(edge, 9)
-            .map_err(|error| format!("cannot inspect generated p-curve for edge {}: {error:?}", edge_id.0))?;
-        if generated.len() != 1 || generated[0].points.len() != 9 {
-            return Err(format!(
-                "edge {} produced {} OCCT p-curve branch(es); exactly one nine-sample branch was expected",
-                edge_id.0, generated.len()
-            ));
+    }
+    Ok(samples)
+}
+
+/// Exact basis evaluation at a parameter (not a fitted spline).
+fn spline_point(c:&BSplineCurve,t:f64)->R<DVec3>{
+    if c.periodic{return Err("periodic NURBS evaluation requires an explicit wrapping convention".into());}
+    let n=c.control_points.len();let p=c.degree as usize;
+    let k:Vec<_>=c.knots.iter().zip(&c.multiplicities).flat_map(|(k,m)|std::iter::repeat_n(*k,*m as usize)).collect();
+    if n<=p||k.len()!=n+p+1||t<k[p]||t>k[n]{return Err("invalid spline evaluation range".into());}
+    let span=if t==k[n]{n-1}else{(p..n).find(|i|k[*i]<=t&&t<k[*i+1]).ok_or("missing knot span")?};
+    let mut work:Vec<_>=(0..=p).map(|j|{
+        let i=span-p+j;let w=c.weights.get(i).copied().unwrap_or(1.);
+        (DVec3::from_array(c.control_points[i].0)*w,w)
+    }).collect();
+    for level in 1..=p{for j in (level..=p).rev(){
+        let i=span-p+j;let den=k[i+p-level+1]-k[i];
+        let a=if den==0.{0.}else{(t-k[i])/den};
+        work[j]=(work[j-1].0*(1.-a)+work[j].0*a,work[j-1].1*(1.-a)+work[j].1*a);
+    }}
+    if work[p].1<=0.0||!work[p].1.is_finite(){return Err("invalid rational denominator".into());}
+    Ok(work[p].0/work[p].1)
+}
+
+fn verify_surface(f:&BRepFace,frames:&BRepParameterFrames,face:&Face,tol:f64)->R<()>{
+    if let SurfaceGeometry::BSpline(s)=&f.surface{
+        let actual=face.nurbs_surface_data().ok_or("NURBS support lost during transfer")?;
+        let poles:Vec<_>=s.control_points.iter().flatten().map(|p|DVec3::from_array(p.0)).collect();
+        let weights:Vec<_>=s.weights.iter().flatten().copied().collect();
+        let knot_eq=|a:&[f64],b:&[f64]|a.len()==b.len()&&a.iter().zip(b).all(|(x,y)|same(*x,*y,1e-8));
+        let mult_eq=|a:&[u32],b:&[i32]|a.len()==b.len()&&a.iter().zip(b).all(|(x,y)|i32::try_from(*x).ok()==Some(*y));
+        if actual.nu as usize!=s.control_points.len()||actual.nv as usize!=s.control_points.first().map_or(0,Vec::len)
+            ||actual.u_degree!=u32::from(s.u_degree)||actual.v_degree!=u32::from(s.v_degree)
+            ||actual.u_periodic!=s.u_periodic||actual.v_periodic!=s.v_periodic
+            ||poles.len()!=actual.control_points.len()||!poles.iter().zip(&actual.control_points).all(|(a,b)|near(*a,*b,tol))
+            ||!knot_eq(&s.u_knots,&actual.u_knots)||!knot_eq(&s.v_knots,&actual.v_knots)
+            ||!mult_eq(&s.u_multiplicities,&actual.u_multiplicities)||!mult_eq(&s.v_multiplicities,&actual.v_multiplicities)
+            ||(s.rational&&!knot_eq(&weights,&actual.weights)){
+            return Err("NURBS support basis changed during transfer".into());
         }
-        let generated = &generated[0];
-        // The current CAD-IR analytic surface descriptors do not carry a
-        // complete U/V reference frame (for example cylinder X direction).
-        // Their p-curves can be regenerated exactly from the 3D edge and
-        // support surface, but raw UV coordinates cannot be compared across
-        // kernels. Tensor-product NURBS surfaces do carry their full basis,
-        // so those p-curves are compared parameter-for-parameter.
-        if matches!(&source_face.surface, SurfaceGeometry::BSpline(_)) {
-            let parameter_tolerance = 1.0e-8;
-            if (generated.first - source_curve.range.start).abs() > parameter_tolerance
-                || (generated.last - source_curve.range.end).abs() > parameter_tolerance
-            {
-                return Err(format!(
-                    "edge {} p-curve parameter range differs: source [{}, {}], OCCT [{}, {}]",
-                    edge_id.0, source_curve.range.start, source_curve.range.end,
-                    generated.first, generated.last
-                ));
-            }
-            for index in 0..9 {
-                let fraction = index as f64 / 8.0;
-                let parameter = source_curve.range.start
-                    + (source_curve.range.end - source_curve.range.start) * fraction;
-                let expected = source_curve.curve.point_at_parameter(parameter)
-                    .ok_or_else(|| format!("source NURBS p-curve for edge {} cannot be evaluated", edge_id.0))?;
-                let actual = generated.points[index];
-                let du = periodic_delta(expected.0[0], actual.x, parameterization.u_period);
-                let dv = periodic_delta(expected.0[1], actual.y, parameterization.v_period);
-                if du.hypot(dv) > 1.0e-6 {
-                    return Err(format!(
-                        "edge {} NURBS p-curve mismatch at sample {}: source ({}, {}), OCCT ({}, {})",
-                        edge_id.0, index, expected.0[0], expected.0[1], actual.x, actual.y
-                    ));
-                }
-            }
+        return Ok(());
+    }
+    let s=face.surface().ok_or("analytic support lost during transfer")?;
+    let check=match (&f.surface,s.kind){
+        (SurfaceGeometry::Plane{origin,normal},SurfaceKind::Plane)=>{
+            let n=DVec3::from_array(normal.0).normalize();
+            s.axis_z.dot(n).abs()>=1.-1e-8&&(s.origin-DVec3::from_array(origin.0)).dot(n).abs()<=tol
+        },
+        (SurfaceGeometry::Cylinder{origin,axis,radius},SurfaceKind::Cylinder{radius:r})=>
+            near(s.origin,DVec3::from_array(origin.0),tol)&&near(s.axis_z,DVec3::from_array(axis.0),1e-8)&&same(r,*radius,tol),
+        (SurfaceGeometry::Cone{origin,axis,semi_angle},SurfaceKind::Cone{radius:r,semi_angle:a})=>
+            near(s.origin,DVec3::from_array(origin.0),tol)&&near(s.axis_z,DVec3::from_array(axis.0),1e-8)&&same(a,*semi_angle,1e-8)
+                &&frames.cone_reference_radii.get(&f.id).is_some_and(|radius|same(*radius,r,tol)),
+        (SurfaceGeometry::Sphere{center,radius},SurfaceKind::Sphere{radius:r})=>near(s.origin,DVec3::from_array(center.0),tol)&&same(r,*radius,tol),
+        (SurfaceGeometry::Torus{center,axis,major_radius,minor_radius},SurfaceKind::Torus{major_radius:a,minor_radius:r})=>
+            near(s.origin,DVec3::from_array(center.0),tol)&&near(s.axis_z,DVec3::from_array(axis.0),1e-8)&&same(a,*major_radius,tol)&&same(r,*minor_radius,tol),
+        _=>false,
+    };
+    if !check{return Err("analytic surface type/parameters changed".into());}
+    if let Some(frame)=frames.surfaces.get(&f.id){
+        if !near(s.axis_x,DVec3::from_array(frame.x.0),1e-8)||!near(s.axis_z,DVec3::from_array(frame.z.0),1e-8){
+            return Err("source surface parameter frame changed".into());
         }
     }
     Ok(())
 }
 
-fn periodic_delta(a: f64, b: f64, period: Option<f64>) -> f64 {
-    let direct = (a - b).abs();
-    period.map_or(direct, |value| {
-        let wrapped = direct.rem_euclid(value);
-        wrapped.min(value - wrapped)
-    })
-}
-
-fn face_boundary_uses(
-    brep: &BRepTopology,
-    face_id: TopologyId,
-) -> Result<Vec<(TopologyId, Orientation)>, String> {
-    let mut result = Vec::new();
-    let mut loops: Vec<_> = brep.loops.iter().filter(|item| item.face == face_id).collect();
-    if !loops.is_empty() {
-        let outer_count = loops.iter().filter(|item| item.role == WireRole::Outer).count();
-        if outer_count != 1 || loops.iter().any(|item| item.role == WireRole::Unknown) {
-            return Err(format!(
-                "face requires exactly one explicitly classified outer loop; found {outer_count} outer loop(s) and {} total loop(s)",
-                loops.len()
-            ));
+fn verify_pcurves(source:&BRepFace,face:&Face,map:&HashMap<TopologyId,u64>)->R<()>{
+    // Planar legacy boundaries have no source UV data to compare. All
+    // explicitly supplied UV branches must survive, including both seam uses.
+    let mut by_edge=BTreeMap::<TopologyId,Vec<&EdgeOnFace>>::new();
+    for p in &source.edge_curves{by_edge.entry(p.edge).or_default().push(p);}
+    for (id,curves) in by_edge{
+        let eid=map.get(&id).ok_or("p-curve edge has no final identity")?;
+        let edge=face.iter_edge().find(|e|e.id()==*eid).ok_or("p-curve edge missing from final face")?;
+        let actual=face.pcurves_for_edge(edge,17).map_err(|e|format!("cannot inspect final p-curves: {e:?}"))?;
+        if actual.len()!=curves.len()||(curves.len()==2&&!edge.is_seam_on(face)){
+            return Err(format!("edge {} lost p-curve branches or seam topology",id.0));
         }
-        loops.sort_by_key(|item| if item.role == WireRole::Outer { 0 } else { 1 });
-        for boundary_loop in loops {
-            if !boundary_loop.is_closed {
-                return Err(format!("loop {} is open", boundary_loop.id.0));
-            }
-            for coedge_id in &boundary_loop.coedges {
-                let coedge = brep.coedges.iter().find(|item| item.id == *coedge_id)
-                    .ok_or_else(|| format!("loop references missing coedge {}", coedge_id.0))?;
-                if coedge.pcurve_indices.len() != 1 {
-                    return Err(format!(
-                        "coedge {} has {} p-curve branches; seam/missing p-curve reconstruction is not yet supported",
-                        coedge.id.0, coedge.pcurve_indices.len()
-                    ));
-                }
-                result.push((coedge.edge, coedge.orientation));
-            }
-        }
-        return Ok(result);
-    }
-
-    let face = brep.faces.iter().find(|item| item.id == face_id)
-        .ok_or_else(|| "face record is missing".to_string())?;
-    if face.wire_roles.len() != face.wires.len()
-        || face.wire_roles.iter().filter(|role| **role == WireRole::Outer).count() != 1
-        || face.wire_roles.iter().any(|role| *role == WireRole::Unknown)
-    {
-        return Err("face wires require exactly one explicit outer role and no unknown wire roles".into());
-    }
-    let mut wire_order: Vec<usize> = (0..face.wires.len()).collect();
-    wire_order.sort_by_key(|index| if face.wire_roles[*index] == WireRole::Outer { 0 } else { 1 });
-    for index in wire_order {
-        let wire_id = face.wires[index];
-        let wire = brep.wires.iter().find(|item| item.id == wire_id)
-            .ok_or_else(|| format!("face references missing wire {}", wire_id.0))?;
-        if !wire.is_closed { return Err(format!("wire {} is open", wire.id.0)); }
-        if !wire.edge_uses.is_empty() {
-            result.extend(wire.edge_uses.iter().map(|use_| (use_.edge, use_.orientation)));
-        } else {
-            return Err(format!("wire {} has no oriented edge uses", wire.id.0));
+        let mut used=HashSet::new();
+        for c in curves{
+            let expected=(0..17).map(|i|{
+                let p=c.range.start+(c.range.end-c.range.start)*i as f64/16.;
+                c.curve.point_at_parameter(p).ok_or("source p-curve cannot be evaluated".to_string())
+            }).collect::<R<Vec<_>>>()?;
+            let match_idx=unique(actual.iter().enumerate().filter(|(idx,a)|{
+                !used.contains(idx)&&a.points.len()==17&&expected.iter().zip(&a.points)
+                    .all(|(e,a)|same(e.0[0],a.x,1e-6)&&same(e.0[1],a.y,1e-6))
+            }).map(|(i,_)|i),&format!("edge {} UV branch",id.0))?;
+            used.insert(match_idx);
         }
     }
-    Ok(result)
-}
-
-fn build_solid_from_shell(
-    shell_id: TopologyId,
-    brep: &BRepTopology,
-    faces: &HashMap<TopologyId, Face>,
-    tolerance: f64,
-) -> Result<Solid, String> {
-    let shell = brep.shells.iter().find(|item| item.id == shell_id)
-        .ok_or_else(|| format!("shell {} is missing", shell_id.0))?;
-    if !shell.is_closed { return Err("source shell is declared open".into()); }
-    let report = brep.shell_closure_report(shell.id)
-        .ok_or_else(|| "cannot calculate source shell closure".to_string())?;
-    if !report.closed_by_uses {
-        return Err(format!(
-            "source shell is not closed by edge uses (open={}, non-manifold={})",
-            report.open_edges.len(), report.non_manifold_edges.len()
-        ));
-    }
-    if brep.shell_orientation_report(shell.id)
-        .is_some_and(|orientation| !orientation.conflicting_edges.is_empty())
-    {
-        return Err("source shell has conflicting edge traversal orientations".into());
-    }
-    let face_refs: Result<Vec<&Face>, _> = shell.faces.iter()
-        .map(|id| faces.get(id).ok_or_else(|| format!("face {} was not recovered", id.0)))
-        .collect();
-    Solid::sew(face_refs?, tolerance)
-        .map_err(|error| format!("OCCT sewing/solid construction: {error:?}"))
-}
-
-fn record_solid_topology_map(
-    solid: &Solid,
-    shell: &cad_ir::topology::BRepShell,
-    brep: &BRepTopology,
-    source_faces: &HashMap<TopologyId, Face>,
-    source_edges: &HashMap<TopologyId, Edge>,
-    source_vertices: &HashMap<TopologyId, DVec3>,
-    tolerance: f64,
-    result: &mut RecoveredBrep,
-) {
-    let output_faces: HashSet<u64> = solid.iter_face().map(|face| face.id()).collect();
-    let output_edges: HashSet<u64> = solid.iter_edge().map(|edge| edge.id()).collect();
-    let output_vertices: Vec<_> = solid.iter_vertex()
-        .map(|vertex| (vertex.id(), vertex.point()))
-        .collect();
-
-    for source_id in &shell.faces {
-        if let Some(face) = source_faces.get(source_id) {
-            let occt_id = face.id();
-            if output_faces.contains(&occt_id) {
-                result.face_ids.insert(*source_id, occt_id);
-            }
-        }
-    }
-    for source_edge in &brep.edges {
-        if let Some(edge) = source_edges.get(&source_edge.id) {
-            let occt_id = edge.id();
-            if output_edges.contains(&occt_id) {
-                result.edge_ids.insert(source_edge.id, occt_id);
-            }
-        }
-    }
-
-    // Vertex TShape IDs are mapped by unique point coincidence only. If two
-    // source or OCCT vertices occupy the same point (common at seams), the
-    // mapping is intentionally omitted rather than guessed.
-    let shell_edge_ids: HashSet<TopologyId> = brep.shell_edge_incidence(shell.id)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|incidence| incidence.edge)
-        .collect();
-    let shell_vertex_ids: HashSet<TopologyId> = brep.edges.iter()
-        .filter(|edge| shell_edge_ids.contains(&edge.id))
-        .flat_map(|edge| edge.vertices.iter().copied())
-        .collect();
-    for source_vertex_id in &shell_vertex_ids {
-        let Some(point) = source_vertices.get(source_vertex_id) else { continue; };
-        let source_matches = shell_vertex_ids.iter()
-            .filter(|candidate_id| source_vertices.get(*candidate_id)
-                .is_some_and(|other| (*other - *point).length() <= tolerance))
-            .count();
-        let output_matches: Vec<_> = output_vertices.iter()
-            .filter(|(_, other)| (*other - *point).length() <= tolerance)
-            .collect();
-        if source_matches == 1 && output_matches.len() == 1 {
-            result.vertex_ids.insert(*source_vertex_id, output_matches[0].0);
-        }
-    }
-}
-
-fn build_open_shell(
-    shell_faces: &[TopologyId],
-    faces: &HashMap<TopologyId, Face>,
-    tolerance: f64,
-) -> Result<Shell, String> {
-    let face_refs: Result<Vec<&Face>, _> = shell_faces.iter()
-        .map(|id| faces.get(id).ok_or_else(|| format!("face {} was not recovered", id.0)))
-        .collect();
-    Shell::sew(face_refs?, tolerance)
-        .map_err(|error| format!("OCCT shell sewing: {error:?}"))
-}
-
-fn unit(vector: DVec3, label: &str) -> Result<DVec3, String> {
-    if !vector.is_finite() || vector.length_squared() <= f64::EPSILON {
-        return Err(format!("{label} is zero or non-finite"));
-    }
-    Ok(vector.normalize())
-}
-
-fn perpendicular(axis: DVec3) -> DVec3 {
-    let reference = if axis.x.abs() < 0.8 { DVec3::X } else { DVec3::Y };
-    axis.cross(reference).normalize()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn perpendicular_is_orthogonal_and_unit_length() {
-        for axis in [DVec3::X, DVec3::Y, DVec3::Z, DVec3::new(1.0, 2.0, 3.0).normalize()] {
-            let value = perpendicular(axis);
-            assert!((axis.dot(value)).abs() < 1.0e-12);
-            assert!((value.length() - 1.0).abs() < 1.0e-12);
-        }
-    }
-
-    #[test]
-    fn rejects_invalid_sewing_tolerance() {
-        let empty = BRepTopology {
-            vertices: vec![], edges: vec![], wires: vec![], loops: vec![], coedges: vec![],
-            faces: vec![], shells: vec![], solids: vec![], regions: vec![], bodies: vec![],
-            compounds: vec![],
-        };
-        assert!(recover_brep(&empty, RecoveryOptions { sewing_tolerance: Some(f64::NAN) }).is_err());
-    }
+    Ok(())
 }
