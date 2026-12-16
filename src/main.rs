@@ -623,12 +623,20 @@ fn vs_edge(
     return out;
 }
 
+fn encode_output(linear: vec3<f32>) -> vec3<f32> {
+    let c = clamp(linear, vec3<f32>(0.0), vec3<f32>(1.0));
+    if camera_output_is_srgb() { return c; }
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055,
+                  12.92 * c, c <= vec3<f32>(0.0031308));
+}
+fn camera_output_is_srgb() -> bool { return TARGET_IS_SRGB; }
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Lines and grid vertices carry a zero normal and keep their authored color.
     let normal_length = length(in.normal);
     if normal_length < 0.001 {
-        return in.color;
+        return vec4<f32>(encode_output(in.color.rgb), in.color.a);
     }
 
     // Camera-relative studio lighting, stable while orbiting the model.
@@ -655,9 +663,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let base = mix(vec3<f32>(0.035), clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.965));
     let lit = clamp(base * illumination + vec3<f32>(specular),
                     vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(lit, in.color.a);
+    return vec4<f32>(encode_output(lit), in.color.a);
 }
-"#.into(),
+"#.replace("TARGET_IS_SRGB", if target_format.is_srgb() { "true" } else { "false" }).into(),
             ),
         });
 
