@@ -95,9 +95,7 @@ The first native build may take a while because the OCCT-backed dependency needs
 
 ### GitHub Actions
 
-The **Navifuse Windows x64 Build** workflow supports pushes to `main` and manual dispatch. It builds the release executable for `x86_64-pc-windows-msvc` and uploads `navifuse.exe` plus `BUILD_INFO.txt` as the `Navifuse-Windows-x86_64` artifact (14-day retention).
-
-The workflow needs a repository Actions secret named `PRIVATE_DEPS_TOKEN` with read access to the private `cad-IR` repository. It also caches the OCCT 8.0.2 native build directory to reduce subsequent build times.
+The **Navifuse Windows x64 Build** workflow supports pushes to `main` and manual dispatch. It builds the release executable for `x86_64-pc-windows-msvc` and uploads `navifuse.exe` plus `BUILD_INFO.txt` as the `Navifuse-Windows-x86_64` artifact (14-day retention)
 
 ## License
 
