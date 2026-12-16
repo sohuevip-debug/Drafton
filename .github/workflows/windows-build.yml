@@ -1,6 +1,10 @@
 name: Navifuse Windows x64 Build
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-build.yml'
   workflow_dispatch:
     inputs:
       build_reason:
@@ -112,6 +116,9 @@ jobs:
 
       - name: Run CAD-IR geometry and adapter regression tests
         run: cargo test --manifest-path ../cad-IR/Cargo.toml --lib --release --target x86_64-pc-windows-msvc
+
+      - name: Run Drafton viewport regression tests
+        run: cargo test --release --target x86_64-pc-windows-msvc --bin drafton
 
       - name: Build release executable
         run: cargo build --workspace --release --target x86_64-pc-windows-msvc --bin drafton
