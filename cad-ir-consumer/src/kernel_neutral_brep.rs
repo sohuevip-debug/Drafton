@@ -483,7 +483,7 @@ fn verify_face_pcurves(
         // support surface, but raw UV coordinates cannot be compared across
         // kernels. Tensor-product NURBS surfaces do carry their full basis,
         // so those p-curves are compared parameter-for-parameter.
-        if matches!(source_face.surface, SurfaceGeometry::BSpline(_)) {
+        if matches!(&source_face.surface, SurfaceGeometry::BSpline(_)) {
             let parameter_tolerance = 1.0e-8;
             if (generated.first - source_curve.range.start).abs() > parameter_tolerance
                 || (generated.last - source_curve.range.end).abs() > parameter_tolerance
