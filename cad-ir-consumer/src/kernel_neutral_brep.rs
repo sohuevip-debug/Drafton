@@ -74,7 +74,6 @@ pub fn recover_brep(
     result.recovered_faces = faces.len();
 
     let mut owned_shells = HashSet::<TopologyId>::new();
-    let mut completed_solids = HashSet::<TopologyId>::new();
 
     // Explicit BRepSolid records take precedence over region/body convenience
     // groupings. The current cadrum public API constructs one closed shell per
@@ -98,7 +97,6 @@ pub fn recover_brep(
             Ok(value) => {
                 if value.is_valid() {
                     result.solids.push(value);
-                    completed_solids.insert(solid.id);
                 } else {
                     result.diagnostics.push(format!("Solid {} failed OCCT BRepCheck validation.", solid.id.0));
                 }
@@ -304,6 +302,17 @@ fn build_face(
     }.map_err(|error| format!("OCCT face constructor: {error:?}"))?;
 
     if source.orientation == Orientation::Reversed { face = face.reversed(); }
+
+    // Confirm that OCCT actually attached a usable face-relative p-curve to
+    // each boundary edge. This does not blindly trust a successful MakeFace:
+    // a 3D edge that cannot be represented on the support surface is rejected.
+    for edge in &edge_handles {
+        let curves = face.pcurves_for_edge(edge, 8)
+            .map_err(|error| format!("cannot inspect generated p-curve: {error:?}"))?;
+        if curves.is_empty() || curves.iter().any(|curve| curve.points.len() < 2) {
+            return Err("OCCT did not generate a usable p-curve for one or more boundary edges".into());
+        }
+    }
     Ok(face)
 }
 
