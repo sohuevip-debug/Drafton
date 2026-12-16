@@ -313,10 +313,8 @@ fn verify_topology(b:&BRepTopology,frames:&BRepParameterFrames,
     Ok(())
 }
 
-/// The pinned public API exposes Shell::sew but not a STEP sheet reader.
-/// Construct planar, line-bounded sheets explicitly, then verify the final
-/// topology with the same identity checks as volumes. Other surface families
-/// remain in the source IR rather than being promoted by an unverified sew.
+/// Transfer supported sheet faces with their native carriers, trimmed
+/// boundaries and p-curves. No sewing or volume coercion is used.
 fn recover_sheet(b:&BRepTopology,frames:&BRepParameterFrames,source:&BRepShell,tol:f64,out:&mut RecoveredBrep)
     ->R<(Shell,BTreeSet<TopologyId>,BTreeSet<TopologyId>,BTreeSet<TopologyId>)>{
     if source.is_closed{return Err("closed shell declared as open sheet".into());}
@@ -328,57 +326,27 @@ fn recover_sheet(b:&BRepTopology,frames:&BRepParameterFrames,source:&BRepShell,t
     if !orientation.conflicting_edges.is_empty()||!orientation.unknown_edges.is_empty(){
         return Err("sheet contains inconsistent or unknown orientation".into());
     }
-    let mut faces=BTreeSet::new();let mut edges=BTreeSet::new();let mut vertices=BTreeSet::new();
-    let mut built=Vec::new();
-    for fid in &source.faces{
-        faces.insert(*fid);
-        let face=b.faces.iter().find(|f|f.id==*fid).ok_or("missing sheet face")?;
-        let SurfaceGeometry::Plane{origin,normal}=&face.surface else{
-            return Err("open sheet construction currently supports planar support only".into());
-        };
-        if face.orientation!=Orientation::Forward||!face.edge_curves.is_empty()
-            ||b.loops.iter().any(|l|l.face==*fid){
-            return Err("open sheet requires explicit forward planar wire-only topology".into());
-        }
-        if face.wire_roles.len()!=face.wires.len()||face.wire_roles.iter().filter(|r|**r==WireRole::Outer).count()!=1
-            ||face.wire_roles.contains(&WireRole::Unknown){return Err("sheet has ambiguous loop roles".into());}
-        let z=DVec3::from_array(normal.0);
-        if !z.is_finite()||z.length_squared()<1e-24{return Err("invalid sheet normal".into());}
-        let z=z.normalize();
-        let x=frames.surfaces.get(fid).map(|f|DVec3::from_array(f.x.0))
-            .unwrap_or_else(||z.cross(if z.x.abs()<0.8{DVec3::X}else{DVec3::Y}).normalize());
-        let mut order:Vec<_>=(0..face.wires.len()).collect();
-        order.sort_by_key(|i|if face.wire_roles[*i]==WireRole::Outer{0}else{1});
-        let mut profile=Vec::new();
-        for i in order{
-            let w=b.wires.iter().find(|w|w.id==face.wires[i]).ok_or("missing sheet wire")?;
-            if !w.is_closed||w.edge_uses.len()<3{return Err("sheet wire must be a closed polygon".into());}
-            for (j,u) in w.edge_uses.iter().enumerate(){
-                let e=b.edges.iter().find(|e|e.id==u.edge).ok_or("missing sheet edge")?;
-                let next=b.edges.iter().find(|e|e.id==w.edge_uses[(j+1)%w.edge_uses.len()].edge).ok_or("missing sheet edge")?;
-                if e.oriented_end_vertex(u.orientation)!=next.oriented_start_vertex(w.edge_uses[(j+1)%w.edge_uses.len()].orientation){
-                    return Err("discontinuous sheet wire".into());
-                }
-                if !matches!(&e.curve,CurveGeometry::Line{..})||e.vertices.len()!=2{
-                    return Err("open sheet supports nondegenerate straight edges only".into());
-                }
-                let samples=curve_samples(b,frames,e,tol)?;
-                let a=samples[0];let c=*samples.last().ok_or("empty edge samples")?;
-                let (a,c)=if e.orientation==u.orientation{(a,c)}else{(c,a)};
-                profile.push(Edge::line(a,c).map_err(|err|format!("sheet edge: {err:?}"))?);
-                edges.insert(e.id);vertices.extend(e.vertices.iter().copied());
-            }
-        }
-        built.push(Face::face(&cadrum::Surface{origin:DVec3::from_array(origin.0),axis_z:z,axis_x:x,kind:SurfaceKind::Plane},
-            profile.iter()).map_err(|err|format!("sheet face: {err:?}"))?);
-    }
-    let shell=Shell::sew(built.iter(),tol).map_err(|err|format!("open shell sewing: {err:?}"))?;
-    if !shell.is_valid(){return Err("open shell BRepCheck failed".into());}
+    let (step,faces,edges,vertices)=step_brep::encode_sheet(b,frames,source.id,tol)?;
+    let shell=step_brep::read_sheet(&step)?;
     let shape=Shape::from_shell(&shell);
     let final_faces:Vec<_>=shell.iter_face().collect();
     let mut unique_edges=BTreeMap::new();
-    for face in &final_faces{for e in face.iter_edge(){unique_edges.entry(e.id()).or_insert(e);}}
+    let mut incidence=BTreeMap::<u64,usize>::new();
+    for face in &final_faces{
+        for e in face.iter_edge(){unique_edges.entry(e.id()).or_insert(e);}
+        for wire in Shape::from_face(face).children().into_iter().filter(|s|s.kind()==ShapeKind::Wire){
+            for edge in wire.children().into_iter().filter(|s|s.kind()==ShapeKind::Edge){
+                *incidence.entry(edge.id()).or_default()+=1;
+            }
+        }
+    }
+    if incidence.values().all(|n|*n!=1)||incidence.values().any(|n|*n>2){
+        return Err("transferred sheet does not have a manifold open boundary".into());
+    }
     verify_topology(b,frames,&faces,&edges,&vertices,&shape,final_faces,unique_edges.into_values().collect(),tol,out)?;
+    let expected_open:BTreeSet<_>=closure.open_edges.iter().map(|id|out.edge_ids[id]).collect();
+    let actual_open:BTreeSet<_>=incidence.iter().filter_map(|(id,n)|(*n==1).then_some(*id)).collect();
+    if expected_open!=actual_open{return Err("STEP transfer changed open sheet boundary".into());}
     Ok((shell,faces,edges,vertices))
 }
 

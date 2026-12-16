@@ -3,7 +3,7 @@
 //! express shared topology, oriented edge uses and multi-shell regions.
 use std::collections::{BTreeMap, BTreeSet};
 use cad_ir::topology::*;
-use cadrum::{DVec3, Solid, Step};
+use cadrum::{DVec3, Shape, ShapeKind, Shell, Solid, Step};
 
 type R<T> = Result<T, String>;
 
@@ -224,6 +224,14 @@ pub(crate) fn expanded_surface(face:&BRepFace,frames:&BRepParameterFrames,s:&BSp
 /// read back in mm, preserving numeric coordinates. Document-level unit scaling
 /// is still performed once by the existing consumer, not by the bridge.
 pub(crate) fn encode_region(b:&BRepTopology,frames:&BRepParameterFrames,g:&RegionSpec,tol:f64)->R<(String,BTreeSet<TopologyId>,BTreeSet<TopologyId>,BTreeSet<TopologyId>)> {
+    encode_topology(b,frames,g,tol,false)
+}
+
+pub(crate) fn encode_sheet(b:&BRepTopology,frames:&BRepParameterFrames,shell:TopologyId,tol:f64)->R<(String,BTreeSet<TopologyId>,BTreeSet<TopologyId>,BTreeSet<TopologyId>)>{
+    encode_topology(b,frames,&RegionSpec{outer:shell,voids:vec![]},tol,true)
+}
+
+fn encode_topology(b:&BRepTopology,frames:&BRepParameterFrames,g:&RegionSpec,tol:f64,sheet:bool)->R<(String,BTreeSet<TopologyId>,BTreeSet<TopologyId>,BTreeSet<TopologyId>)>{
     let mut w=Writer::default();
     let ctx2=w.add("(GEOMETRIC_REPRESENTATION_CONTEXT(2) REPRESENTATION_CONTEXT('',''))".into());
     let shell_ids:Vec<_>=std::iter::once(g.outer).chain(g.voids.iter().copied()).collect();
@@ -320,10 +328,12 @@ pub(crate) fn encode_region(b:&BRepTopology,frames:&BRepParameterFrames,g:&Regio
             let surface=surfaces[fid];
             faces.push(w.add(format!("ADVANCED_FACE('',{},#{surface},{})",refs(bounds),flag(same))));
         }
-        step_shells.push(w.add(format!("CLOSED_SHELL('',{})",refs(faces))));
+        let kind=if sheet{"OPEN_SHELL"}else{"CLOSED_SHELL"};
+        step_shells.push(w.add(format!("{kind}('',{})",refs(faces))));
     }
     let outer=step_shells[0];
-    let solid=if step_shells.len()==1 {w.add(format!("MANIFOLD_SOLID_BREP('',#{outer})"))}
+    let solid=if sheet{w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{outer}))"))}
+    else if step_shells.len()==1 {w.add(format!("MANIFOLD_SOLID_BREP('',#{outer})"))}
     else {
         let voids:Vec<_>=step_shells[1..].iter().map(|s|w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{s},.F.)"))).collect();
         w.add(format!("BREP_WITH_VOIDS('',#{outer},{})",refs(voids)))
@@ -341,7 +351,8 @@ pub(crate) fn encode_region(b:&BRepTopology,frames:&BRepParameterFrames,g:&Regio
     let def_ctx=w.add(format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"));
     let pd=w.add(format!("PRODUCT_DEFINITION('design','',#{formation},#{def_ctx})"));
     let pds=w.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
-    let rep=w.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{ctx})"));
+    let rep_kind=if sheet{"MANIFOLD_SURFACE_SHAPE_REPRESENTATION"}else{"ADVANCED_BREP_SHAPE_REPRESENTATION"};
+    let rep=w.add(format!("{rep_kind}('',(#{solid}),#{ctx})"));
     w.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
     let mut file=String::from("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Drafton kernel-neutral B-Rep'),'2;1');\nFILE_NAME('recovery.step','',(''),(''),'Drafton','Drafton','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n");
     for (i,e) in w.entities.iter().enumerate(){file.push_str(&format!("#{}={};\n",i+1,e));}
@@ -358,4 +369,27 @@ pub(crate) fn read_region(file:&str)->R<Solid> {
         return Err("OCCT region failed BRepCheck or positive-volume validation".into());
     }
     Ok(solid)
+}
+
+
+/// Transfer a sheet with its original topology. STEP may return a single
+/// face directly, which is wrapped into a shell without sewing or copying.
+pub(crate) fn read_sheet(file:&str)->R<Shell>{
+    let mut root=Shape::read_step(&mut std::io::Cursor::new(file.as_bytes()),Step::default())
+        .map_err(|e|format!("OCCT STEP sheet transfer failed: {e:?}"))?;
+    while root.kind()==ShapeKind::Compound{
+        let mut children=root.children();
+        if children.len()!=1{return Err("STEP sheet produced multiple root shapes".into());}
+        root=children.pop().ok_or("empty STEP sheet compound")?;
+    }
+    let shell=match root.kind(){
+        ShapeKind::Shell=>root.try_as_shell().map_err(|e|format!("STEP shell cast: {e:?}"))?,
+        ShapeKind::Face=>{
+            let face=root.try_as_face().map_err(|e|format!("STEP face cast: {e:?}"))?;
+            Shape::wrap_face_as_shell(&face).map_err(|e|format!("STEP face wrapping: {e:?}"))?
+        },
+        _=>return Err("STEP sheet did not produce a shell or face".into()),
+    };
+    if !shell.is_valid(){return Err("STEP sheet failed BRepCheck".into());}
+    Ok(shell)
 }
