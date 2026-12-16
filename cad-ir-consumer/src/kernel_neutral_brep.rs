@@ -390,17 +390,83 @@ fn build_face(
 
     if source.orientation == Orientation::Reversed { face = face.reversed(); }
 
-    // Confirm that OCCT actually attached a usable face-relative p-curve to
-    // each boundary edge. This does not blindly trust a successful MakeFace:
-    // a 3D edge that cannot be represented on the support surface is rejected.
-    for edge in &edge_handles {
-        let curves = face.pcurves_for_edge(edge, 8)
-            .map_err(|error| format!("cannot inspect generated p-curve: {error:?}"))?;
-        if curves.is_empty() || curves.iter().any(|curve| curve.points.len() < 2) {
-            return Err("OCCT did not generate a usable p-curve for one or more boundary edges".into());
+    // Compare OCCT's generated face-relative p-curve against the source CAD-IR
+    // p-curve at matching parameters. A successful MakeFace alone is not proof
+    // that the original trimming boundary was reconstructed faithfully.
+    verify_face_pcurves(brep, source, &face, edges)?;
+    Ok(face)
+}
+
+fn verify_face_pcurves(
+    brep: &BRepTopology,
+    source_face: &cad_ir::topology::BRepFace,
+    occt_face: &Face,
+    edges: &HashMap<TopologyId, Edge>,
+) -> Result<(), String> {
+    let mut edge_ids = HashSet::new();
+    for (edge_id, _) in face_boundary_uses(brep, source_face.id)? {
+        edge_ids.insert(edge_id);
+    }
+    let parameterization = source_face.surface.parameterization();
+    for edge_id in edge_ids {
+        let source_curves: Vec<_> = source_face.edge_curves.iter()
+            .filter(|curve| curve.edge == edge_id)
+            .collect();
+        if source_curves.len() != 1 {
+            return Err(format!(
+                "edge {} has {} source p-curves on face {}; seam or ambiguous branches are not supported yet",
+                edge_id.0, source_curves.len(), source_face.id.0
+            ));
+        }
+        let source_curve = source_curves[0];
+        let edge = edges.get(&edge_id)
+            .ok_or_else(|| format!("missing OCCT edge {}", edge_id.0))?;
+        let generated = occt_face.pcurves_for_edge(edge, 9)
+            .map_err(|error| format!("cannot inspect generated p-curve for edge {}: {error:?}", edge_id.0))?;
+        if generated.len() != 1 || generated[0].points.len() != 9 {
+            return Err(format!(
+                "edge {} produced {} OCCT p-curve branch(es); exactly one nine-sample branch was expected",
+                edge_id.0, generated.len()
+            ));
+        }
+        let generated = &generated[0];
+        let parameter_tolerance = 1.0e-8;
+        if (generated.first - source_curve.range.start).abs() > parameter_tolerance
+            || (generated.last - source_curve.range.end).abs() > parameter_tolerance
+        {
+            return Err(format!(
+                "edge {} p-curve parameter range differs: source [{}, {}], OCCT [{}, {}]",
+                edge_id.0, source_curve.range.start, source_curve.range.end,
+                generated.first, generated.last
+            ));
+        }
+        for index in 0..9 {
+            let fraction = index as f64 / 8.0;
+            let parameter = source_curve.range.start
+                + (source_curve.range.end - source_curve.range.start) * fraction;
+            let expected = source_curve.curve.point_at_parameter(parameter)
+                .ok_or_else(|| format!("source p-curve for edge {} cannot be evaluated exactly", edge_id.0))?;
+            let actual = generated.points[index];
+            let du = periodic_delta(
+                expected.0[0], actual.x, parameterization.u_period,
+            );
+            let dv = periodic_delta(
+                expected.0[1], actual.y, parameterization.v_period,
+            );
+            if du.hypot(dv) > 1.0e-6 {
+                return Err(format!(
+                    "edge {} p-curve mismatch at sample {}: source ({}, {}), OCCT ({}, {})",
+                    edge_id.0, index, expected.0[0], expected.0[1], actual.x, actual.y
+                ));
+            }
         }
     }
-    Ok(face)
+    Ok(())
+}
+
+fn periodic_delta(a: f64, b: f64, period: Option<f64>) -> f64 {
+    let direct = (a - b).abs();
+    period.map_or(direct, |value| direct.min((direct - value).abs()))
 }
 
 fn face_boundary_uses(
