@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/windows-build.yml'
+      # Rebuild viewport section and explosion regression
   workflow_dispatch:
     inputs:
       build_reason:
