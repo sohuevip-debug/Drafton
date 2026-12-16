@@ -164,15 +164,6 @@ struct ModelItem {
     area: f64,
 }
 
-#[derive(Clone)]
-struct ModelSnapshot {
-    name: String,
-    hierarchy_keys: Vec<String>,
-    bounds: [DVec3; 2],
-    mesh: Mesh,
-}
-
-
 #[derive(Default)]
 struct ModelTreeNode {
     name: String,
@@ -1033,76 +1024,6 @@ impl MyCadApp {
 
 
 
-
-    fn add_demo_model(&mut self) {
-        startup_log("Creating demo OCCT solid.");
-        let solid = Solid::cube(
-            DVec3::new(-40.0, -27.5, -17.5),
-            DVec3::new(40.0, 27.5, 17.5),
-        )
-        .color("#8aa9c9");
-        let metrics = ModelMetrics {
-            hierarchy: vec!["示例文档".into()],
-            hierarchy_keys: vec!["demo-document".into()],
-            name: "示例零件（长方体）".into(),
-            bounds: solid.bounding_box(),
-            volume: solid.volume(),
-            area: solid.area(),
-        };
-        self.face_details_by_model = vec![solid.iter_face().map(|face| (face.id(), FaceInfo {
-            area: face.area(),
-            center: face.center(),
-            ambiguous: false,
-        })).collect()];
-        self.models.push(ModelItem {
-            hierarchy: vec!["示例文档".into()],
-            hierarchy_keys: vec!["demo-document".into()],
-            name: "示例零件（长方体）".into(),
-            solid: Some(solid),
-            visible: true,
-            suppressed: false,
-            bounds: metrics.bounds,
-            volume: metrics.volume,
-            area: metrics.area,
-        });
-        self.model_tree_cache = None;
-        self.selected_model = Some(0);
-        startup_log("Demo OCCT solid created; tessellating initial viewport mesh.");
-        self.rebuild_mesh();
-        self.fit_all();
-        self.log("已创建示例实体。打开 STEP 文件可载入实际模型。");
-    }
-
-    fn rebuild_mesh(&mut self) {
-        let mut meshes = Vec::with_capacity(self.models.len());
-        for (index, item) in self.models.iter().enumerate() {
-            let Some(solid) = item.solid.as_ref() else {
-                self.status = format!("实体 {} 尚未恢复内核几何", index + 1);
-                return;
-            };
-            match Solid::mesh(std::iter::once(solid), cadrum::Tessellation { deflection_linear: 0.0008, deflection_angular: 0.15, relative_linear: true }) {
-                Ok(mesh) => meshes.push(mesh),
-                Err(error) => {
-                    self.meshes.clear();
-                    self.status = format!("实体 {} 三角网格生成失败：{error:?}", index + 1);
-                    self.log(self.status.clone());
-                    self.render_dirty = true;
-                    return;
-                }
-            }
-        }
-        self.meshes = meshes;
-        self.total_triangles = self.meshes.iter().map(|mesh| mesh.indices.len() / 3).sum();
-        self.visible_triangles = self.total_triangles;
-        self.visible_model_count = self.models.iter().filter(|model| model.visible).count();
-        self.model_vertex_cache = vec![(Vec::new(), Vec::new()); self.meshes.len()];
-        self.dirty_models = vec![true; self.meshes.len()];
-        self.gpu_dirty_models = vec![true; self.meshes.len()];
-        self.grid_dirty = true;
-        self.geometry_dirty = true;
-        self.status = format!("网格更新完成：{} 个独立实体网格", self.meshes.len());
-        self.render_dirty = true;
-    }
 
     /// 打开：仅 OCCT STEP 路线。只接受 STEP/STP，直接走内核 STEP 加载器。
     fn open_step(&mut self) {
@@ -2817,19 +2738,6 @@ fn ribbon_group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui))
         }
         RibbonSection::More => {}
     });
-}
-
-/// A ribbon group whose extra commands overflow into a dropdown that opens
-/// when the caption is clicked (SolidCraft behaviour: at most four buttons in
-/// the row, everything else behind the group name). One closure receives both
-/// sections so `self` is only borrowed once: `|ui, section| match section`.
-fn ribbon_group_more(
-    ui: &mut egui::Ui,
-    title: &str,
-    add: impl FnMut(&mut egui::Ui, RibbonSection),
-) {
-    let mut add = add;
-    ribbon_group_impl(ui, title, true, &mut add);
 }
 
 fn ribbon_group_impl(
