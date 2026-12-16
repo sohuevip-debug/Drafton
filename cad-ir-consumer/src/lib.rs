@@ -1,9 +1,10 @@
 //! The single format-neutral consumer of cad-IR documents for Drafton.
-
-pub mod kernel_neutral_brep;
 //!
 //! Parser crates must translate source semantics into cad_ir::Document.
 //! This crate deliberately has no dependency on any parser or source format.
+
+pub mod kernel_neutral_brep;
+mod step_brep;
 
 use std::{collections::{BTreeMap, HashMap, HashSet}, io::Cursor};
 
@@ -95,6 +96,10 @@ pub struct ConsumedExactGeometry {
     /// Index into ConsumedScene::models when this exact reference produced a
     /// viewport mesh. None when exact data is retained but not displayable.
     pub viewport_model_index: Option<usize>,
+    /// Whether the viewport triangle face IDs are final OCCT TShape IDs.
+    /// A Hybrid source mesh has a different identity namespace.
+    pub viewport_uses_occt_face_ids: bool,
+    pub viewport_uses_source_mesh: bool,
     pub kind: ExactGeometryKind,
     pub world_transform: Transform,
     /// None means the document unit is unknown; callers must not assume mm.
@@ -116,6 +121,25 @@ pub struct ConsumedExactGeometry {
     pub occt_face_ids: HashMap<cad_ir::topology::TopologyId, u64>,
     pub occt_edge_ids: HashMap<cad_ir::topology::TopologyId, u64>,
     pub occt_vertex_ids: HashMap<cad_ir::topology::TopologyId, u64>,
+}
+
+impl ConsumedExactGeometry {
+    fn unique_source_id(map: &HashMap<cad_ir::topology::TopologyId,u64>, id:u64)
+        -> Option<cad_ir::topology::TopologyId>
+    {
+        let mut candidates = map.iter().filter_map(|(source,target)| (*target == id).then_some(*source));
+        let first = candidates.next()?;
+        if candidates.next().is_some() { None } else { Some(first) }
+    }
+    pub fn source_face_from_occt(&self,id:u64)->Option<cad_ir::topology::TopologyId> {
+        Self::unique_source_id(&self.occt_face_ids,id)
+    }
+    pub fn source_edge_from_occt(&self,id:u64)->Option<cad_ir::topology::TopologyId> {
+        Self::unique_source_id(&self.occt_edge_ids,id)
+    }
+    pub fn source_vertex_from_occt(&self,id:u64)->Option<cad_ir::topology::TopologyId> {
+        Self::unique_source_id(&self.occt_vertex_ids,id)
+    }
 }
 
 pub struct ConsumedScene {
@@ -377,94 +401,53 @@ fn record_exact_geometry(
     let mut recovered_face_ids = HashMap::new();
     let mut recovered_edge_ids = HashMap::new();
     let mut recovered_vertex_ids = HashMap::new();
-    if matches!(kind, ExactGeometryKind::BRep | ExactGeometryKind::Hybrid)
-        && !matches!(&payload_state, Ok(Some(_)))
-    {
-        // Recover a shared definition once. Repeated placed occurrences reuse
-        // the canonical solid cache; the IR remains the source of truth.
-        let already_seen = scene.exact_geometries.iter()
-            .any(|item| item.geometry_id == geometry_id);
-        if already_seen {
-            if let Some(previous) = scene.exact_geometries.iter()
-                .find(|item| item.geometry_id == geometry_id)
-            {
-                recovered_shells = previous.occt_shells.clone();
-                recovered_face_ids = previous.occt_face_ids.clone();
-                recovered_edge_ids = previous.occt_edge_ids.clone();
-                recovered_vertex_ids = previous.occt_vertex_ids.clone();
-            }
+    if matches!(kind, ExactGeometryKind::BRep | ExactGeometryKind::Hybrid) {
+        if let Some(previous) = scene.exact_geometries.iter().find(|item| item.geometry_id == geometry_id) {
+            recovered_shells = previous.occt_shells.clone();
+            recovered_face_ids = previous.occt_face_ids.clone();
+            recovered_edge_ids = previous.occt_edge_ids.clone();
+            recovered_vertex_ids = previous.occt_vertex_ids.clone();
         } else if occt_restore_attempted.insert(geometry_id) {
-            let source_brep = match &geometry.data {
-                GeometryData::BRep(brep) | GeometryData::Hybrid { brep, .. } => Some(brep),
-                _ => None,
-            };
-            if let Some(source_brep) = source_brep {
-                match kernel_neutral_brep::recover_brep(
-                    source_brep,
-                    kernel_neutral_brep::RecoveryOptions::default(),
-                ) {
+            // A valid native payload takes precedence. Invalid bytes must
+            // not prevent recovery from complete canonical B-Rep descriptors.
+            let native = restore_occt_brep_payload(document, geometry_id, scene);
+            if !native.is_empty() {
+                occt_solids_cache.insert(geometry_id,native);
+            } else {
+                let source_brep = match &geometry.data {
+                    GeometryData::BRep(brep) | GeometryData::Hybrid { brep, .. } => brep,
+                    _ => unreachable!(),
+                };
+                let result = cad_ir::topology::BRepParameterFrames::from_document(document,geometry_id)
+                    .and_then(|frames| kernel_neutral_brep::recover_brep_with_frames(
+                        source_brep,&frames,kernel_neutral_brep::RecoveryOptions::default()));
+                match result {
                     Ok(recovered) => {
-                        if !recovered.solids.is_empty() {
-                            occt_solids_cache.insert(geometry_id, recovered.solids);
-                        }
+                        occt_solids_cache.insert(geometry_id,recovered.solids);
                         recovered_shells = recovered.shells;
                         recovered_face_ids = recovered.face_ids;
                         recovered_edge_ids = recovered.edge_ids;
                         recovered_vertex_ids = recovered.vertex_ids;
                         scene.diagnostics.extend(recovered.diagnostics.into_iter().map(|message| {
-                            format!("Geometry {:?} B-Rep recovery: {}", geometry_id, message)
+                            format!("Geometry {:?} B-Rep recovery: {}",geometry_id,message)
                         }));
-                        scene.diagnostics.push(format!(
-                            "Geometry {:?} kernel-neutral B-Rep recovery: {}/{} faces, {} OCCT solid(s), {} OCCT open shell(s).",
-                            geometry_id,
-                            recovered.recovered_faces,
-                            recovered.source_faces,
-                            occt_solids_cache.get(&geometry_id).map_or(0, Vec::len),
-                            recovered_shells.len(),
-                        ));
                     }
                     Err(reason) => scene.diagnostics.push(format!(
-                        "Geometry {:?} kernel-neutral B-Rep could not be converted to OCCT topology: {}",
-                        geometry_id, reason
-                    )),
+                        "Geometry {:?}: complete kernel-neutral B-Rep recovery rejected; original representation retained: {}",geometry_id,reason)),
                 }
             }
         }
     } else if kind == ExactGeometryKind::Parametric && matches!(&payload_state, Ok(None)) {
-        ensure_parametric_geometry_restored(
-            document, geometry_id, occt_solids_cache, occt_restore_attempted, scene,
-        );
+        ensure_parametric_geometry_restored(document,geometry_id,occt_solids_cache,occt_restore_attempted,scene);
     } else {
-        // An explicit native OCCT payload takes precedence over reconstruction
-        // from the kernel-neutral descriptor.
-        ensure_occt_brep_restored(
-            document, geometry_id, occt_solids_cache, occt_restore_attempted, scene,
-        );
-    }
-    if let Err(reason) = &payload_state {
-        scene.diagnostics.push(format!(
-            "Geometry {:?} native OCCT payload was rejected; kernel-neutral recovery was attempted where available: {}",
-            geometry_id, reason
-        ));
-    }
-    if matches!(&payload_state, Ok(None) | Err(_)) {
-        match kind {
-            ExactGeometryKind::BRep | ExactGeometryKind::Hybrid => {
-                if !occt_solids_cache.contains_key(&geometry_id) && recovered_shells.is_empty() {
-                    scene.diagnostics.push(format!(
-                        "Geometry {:?} retains kernel-neutral {:?} topology ({} faces, {} edges), but no complete OCCT solid/shell was recovered.",
-                        geometry_id, kind, topology.faces, topology.edges,
-                    ));
-                }
-            }
-            ExactGeometryKind::Parametric => {}
-            ExactGeometryKind::OcctPayload => {}
-        }
+        ensure_occt_brep_restored(document,geometry_id,occt_solids_cache,occt_restore_attempted,scene);
     }
     scene.exact_geometries.push(ConsumedExactGeometry {
         identity,
         geometry_id,
         viewport_model_index: None,
+        viewport_uses_occt_face_ids: false,
+        viewport_uses_source_mesh: false,
         kind,
         world_transform: *world_transform,
         unit_scale_to_mm: document.units.convert_length(1.0, UnitSystem::Millimeter),
@@ -1353,7 +1336,9 @@ fn materialize_mesh(
     let Some(geometry) = document.geometries.get(&geometry_id) else {
         return None;
     };
-    let Some(source_mesh) = geometry.data.mesh() else {
+    let Some(source_mesh) = geometry.data.mesh().filter(|mesh|
+        !mesh.positions.is_empty() && (!mesh.indices.is_empty() || !mesh.edges.is_empty()))
+    else {
         // A parametric record that has an explicit display tessellation is the
         // exact definition of an already-visible mesh. Do not reconstruct and
         // render it a second time (double geometry / oversized OCCT artefacts).
@@ -1500,105 +1485,51 @@ fn materialize_exact_geometry_mesh(
     geometry_id: GeometryId,
     world_transform: &Transform,
     occt_solids_cache: &mut HashMap<GeometryId, Vec<Solid>>,
-    occt_restore_attempted: &mut HashSet<GeometryId>,
+    _occt_restore_attempted: &mut HashSet<GeometryId>,
     occt_mesh_cache: &mut HashMap<GeometryId, cadrum::Mesh>,
     scene: &mut ConsumedScene,
     material_for_triangle: &impl Fn(usize) -> Option<MaterialId>,
 ) -> Option<(Mesh, [DVec3; 2])> {
-    let geometry_data_kind = document.geometries.get(&geometry_id)
-        .map(|geometry| &geometry.data);
-    let is_parametric = matches!(geometry_data_kind, Some(GeometryData::Parametric(_)));
-    if !is_parametric {
-        match occt_brep_payload(document, geometry_id) {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                // Prefer the exact OCCT tessellator when the kernel-neutral
-                // recovery pass already produced valid solids. Only fall back
-                // to the CAD-IR tessellator when no exact solid was recovered;
-                // this keeps face_ids tied to OCCT TShape identity whenever
-                // that identity is available for picking and downstream tools.
-                if !occt_solids_cache.contains_key(&geometry_id) {
-                    let from_brep = match geometry_data_kind {
-                        Some(GeometryData::BRep(brep)) => {
-                            cad_ir::brep_tessellate::tessellate_brep(
-                                brep, &cad_ir::brep_tessellate::TessellationOptions::default(),
-                            )
-                        }
-                        Some(GeometryData::Hybrid { mesh, .. }) if mesh.positions.is_empty() => None,
-                        _ => None,
-                    };
-                    if let Some(tessellated) = from_brep {
-                        let tri_count = tessellated.indices.len() / 3;
-                        let vertices = tessellated.positions.iter()
-                            .map(|p| DVec3::new(p[0], p[1], p[2]))
-                            .collect::<Vec<_>>();
-                        let normals = tessellated.normals.iter()
-                            .map(|n| DVec3::new(n[0], n[1], n[2]))
-                            .collect::<Vec<_>>();
-                        if !vertices.is_empty() && normals.len() == vertices.len() && tri_count > 0 {
-                            let face_ids = (0..tri_count as u64).collect::<Vec<_>>();
-                            occt_mesh_cache.insert(geometry_id, cadrum::Mesh {
-                                vertices,
-                                normals,
-                                indices: tessellated.indices.iter().map(|i| *i as usize).collect(),
-                                face_ids,
-                                colormap: HashMap::new(),
-                                edges: Vec::new(),
-                            });
-                            scene.diagnostics.push(format!(
-                                "Geometry {:?} kernel-neutral B-Rep fallback tessellation produced {} display triangle(s).",
-                                geometry_id, tri_count,
-                            ));
-                        } else {
-                            return None;
-                        }
-                    } else {
-                        return None;
-                    }
-                }
-            }
-            Err(reason) => {
-                scene.diagnostics.push(format!(
-                    "Geometry {:?} OCCT display payload rejected: {}.",
-                    geometry_id, reason
-                ));
-                // A malformed optional native payload must not block a valid
-                // kernel-neutral B-Rep that was already reconstructed above.
-                if !occt_solids_cache.contains_key(&geometry_id) {
+    if !occt_mesh_cache.contains_key(&geometry_id) {
+        if let Some(solids) = occt_solids_cache.get(&geometry_id) {
+            let source = match Solid::mesh(solids.iter(),cadrum::Tessellation::default()) {
+                Ok(mesh) => mesh,
+                Err(error) => {
+                    scene.diagnostics.push(format!("Geometry {:?} OCCT tessellation failed: {:?}",geometry_id,error));
                     return None;
                 }
-            }
-        };
-    }
-    if !occt_mesh_cache.contains_key(&geometry_id) {
-        ensure_occt_brep_restored(
-            document, geometry_id, occt_solids_cache, occt_restore_attempted, scene,
-        );
-        let Some(solids) = occt_solids_cache.get(&geometry_id) else {
-            return None;
-        };
-        let source = match Solid::mesh(solids.iter(), cadrum::Tessellation::default()) {
-            Ok(mesh) => mesh,
-            Err(error) => {
-                scene.diagnostics.push(format!(
-                    "Geometry {:?} OCCT B-Rep tessellation failed: {:?}",
-                    geometry_id, error
-                ));
+            };
+            if source.indices.is_empty() || source.vertices.is_empty()
+                || source.indices.len()%3 != 0
+                || source.face_ids.len() != source.indices.len()/3
+                || source.normals.len() != source.vertices.len()
+            {
+                scene.diagnostics.push(format!("Geometry {:?} OCCT tessellation returned inconsistent buffers.",geometry_id));
                 return None;
             }
-        };
-        if source.indices.is_empty() || source.vertices.is_empty()
-            || source.indices.len() % 3 != 0
-            || source.face_ids.len() != source.indices.len() / 3
-            || source.normals.len() != source.vertices.len()
-        {
-            scene.diagnostics.push(format!(
-                "Geometry {:?} OCCT tessellator returned inconsistent vertex/normal/triangle/face data.",
-                geometry_id
-            ));
-            return None;
+            occt_mesh_cache.insert(geometry_id,source);
+        } else {
+            // No complete exact volume: use only the explicit IR display
+            // tessellator. The generated IDs are not OCCT topology IDs.
+            let data = &document.geometries.get(&geometry_id)?.data;
+            let brep = match data {
+                GeometryData::BRep(brep) | GeometryData::Hybrid{brep,..} => brep,
+                _ => return None,
+            };
+            let tessellated = cad_ir::brep_tessellate::tessellate_brep(
+                brep,&cad_ir::brep_tessellate::TessellationOptions::default())?;
+            let tri_count=tessellated.indices.len()/3;
+            let vertices=tessellated.positions.iter().map(|p|DVec3::from_array(*p)).collect::<Vec<_>>();
+            let normals=tessellated.normals.iter().map(|n|DVec3::from_array(*n)).collect::<Vec<_>>();
+            if vertices.is_empty() || normals.len()!=vertices.len() || tri_count==0 {return None;}
+            occt_mesh_cache.insert(geometry_id,cadrum::Mesh {
+                vertices,normals,
+                indices:tessellated.indices.iter().map(|i|*i as usize).collect(),
+                face_ids:(0..tri_count as u64).collect(),
+                colormap:HashMap::new(),edges:Vec::new(),
+            });
+            scene.diagnostics.push(format!("Geometry {:?}: approximate IR display tessellation, not recovered OCCT topology.",geometry_id));
         }
-        occt_mesh_cache.insert(geometry_id, source);
     }
     let Some(source) = occt_mesh_cache.get(&geometry_id) else {
         return None;
@@ -1968,7 +1899,12 @@ fn visit_node(
             mesh,
         });
         if let Some(exact_index) = exact_geometry_index {
-            scene.exact_geometries[exact_index].viewport_model_index = Some(viewport_model_index);
+            let exact = &mut scene.exact_geometries[exact_index];
+            exact.viewport_model_index = Some(viewport_model_index);
+            exact.viewport_uses_source_mesh = geometry.data.mesh().is_some_and(|mesh|
+                !mesh.positions.is_empty() && (!mesh.indices.is_empty() || !mesh.edges.is_empty()));
+            exact.viewport_uses_occt_face_ids = !exact.viewport_uses_source_mesh
+                && occt_solids_cache.contains_key(&exact.geometry_id);
         }
     }
 
@@ -2141,7 +2077,12 @@ fn visit_occurrence(
             mesh,
         });
         if let Some(exact_index) = exact_geometry_index {
-            scene.exact_geometries[exact_index].viewport_model_index = Some(viewport_model_index);
+            let exact = &mut scene.exact_geometries[exact_index];
+            exact.viewport_model_index = Some(viewport_model_index);
+            exact.viewport_uses_source_mesh = geometry.data.mesh().is_some_and(|mesh|
+                !mesh.positions.is_empty() && (!mesh.indices.is_empty() || !mesh.edges.is_empty()));
+            exact.viewport_uses_occt_face_ids = !exact.viewport_uses_source_mesh
+                && occt_solids_cache.contains_key(&exact.geometry_id);
         }
     }
 
