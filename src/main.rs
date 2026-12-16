@@ -520,6 +520,7 @@ impl ModelRenderBuffer {
 struct RenderBuffers {
     triangle_pipeline: wgpu::RenderPipeline,
     depth_prepass_pipeline: wgpu::RenderPipeline,
+    ao_depth: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
     line_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     camera_bind_group: wgpu::BindGroup,
@@ -845,6 +846,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         Self {
             triangle_pipeline,
             depth_prepass_pipeline,
+            ao_depth: None,
             line_pipeline,
             grid_pipeline,
             camera_bind_group,
@@ -855,6 +857,26 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             grid_capacity: 4,
             grid_count: 0,
         }
+    }
+
+    fn ensure_ao_depth(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        let limit = device.limits().max_texture_dimension_2d;
+        let size = [size[0].clamp(1, limit), size[1].clamp(1, limit)];
+        if self.ao_depth.as_ref().is_some_and(|(_, _, old)| *old == size) {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Drafton sampleable viewport depth"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.ao_depth = Some((texture, view, size));
     }
 
     fn upload(
@@ -966,9 +988,26 @@ enum DisplayMode {
 struct ViewportCallback {
     buffers: Arc<Mutex<RenderBuffers>>,
     display_mode: DisplayMode,
+    depth_size: [u32; 2],
 }
 
 impl CallbackTrait for ViewportCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        _resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if self.display_mode != DisplayMode::Wireframe {
+            if let Ok(mut buffers) = self.buffers.lock() {
+                buffers.ensure_ao_depth(device, self.depth_size);
+            }
+        }
+        Vec::new()
+    }
+
     fn paint(
         &self,
         _info: PaintCallbackInfo,
@@ -2455,6 +2494,7 @@ impl MyCadApp {
             ViewportCallback {
                 buffers: self.gpu_buffers.clone(),
                 display_mode: self.display_mode,
+                depth_size: [(rect.width() * ui.ctx().pixels_per_point()).ceil() as u32, (rect.height() * ui.ctx().pixels_per_point()).ceil() as u32],
             },
         )));
 
