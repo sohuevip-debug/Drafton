@@ -167,3 +167,22 @@ fn incomplete_and_ambiguous_geometry_does_not_become_solid(){
     f.b.vertices[0].point=Point3([100.,0.,0.]);
     assert!(recover_brep(&f.b,RecoveryOptions::default()).is_err());
 }
+
+
+#[test]
+fn independent_open_sheet_retains_edges_and_is_not_a_solid(){
+    let mut f=Fixture::new();
+    let points=[[0.,0.,0.],[2.,0.,0.],[2.,2.,0.],[0.,2.,0.],[0.,0.,2.],[2.,0.,2.]];
+    let shell=f.polygon_shell(&points,&[vec![vec![0,1,2,3]],vec![vec![1,0,4,5]]]);
+    f.b.shells[0].is_closed=false;
+    let id=f.id();
+    f.b.bodies.push(BRepBody{id,kind:BRepBodyKind::Sheet,regions:vec![],shells:vec![shell]});
+    f.b.validate().unwrap();
+    let result=recover_brep(&f.b,RecoveryOptions::default()).unwrap();
+    assert!(result.solids.is_empty());
+    assert_eq!(result.shells.len(),1);
+    assert!(result.shells[0].is_valid());
+    assert_eq!(result.face_ids.len(),2);
+    assert_eq!(result.edge_ids.len(),7);
+    assert_eq!(result.vertex_ids.len(),6);
+}
