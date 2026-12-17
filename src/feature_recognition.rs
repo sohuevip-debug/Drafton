@@ -2372,6 +2372,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quiddity_support_records_are_not_published_as_machining_features() {
+        assert_eq!(
+            quiddity_record_role("step_levels", &serde_json::json!({})),
+            QuiddityRecordRole::SupportingEvidence,
+        );
+        assert_eq!(
+            quiddity_record_role("risers", &serde_json::json!({})),
+            QuiddityRecordRole::SupportingEvidence,
+        );
+        assert_eq!(
+            quiddity_record_role("repeating_radial_profiles", &serde_json::json!({})),
+            QuiddityRecordRole::SupportingEvidence,
+        );
+        assert_eq!(
+            quiddity_record_role("holes", &serde_json::json!({})),
+            QuiddityRecordRole::Feature,
+        );
+        assert_eq!(
+            quiddity_record_role("section_recesses", &serde_json::json!({"reason": "ambiguous"})),
+            QuiddityRecordRole::Refusal,
+        );
+        assert_eq!(
+            quiddity_record_role("future_family", &serde_json::json!({})),
+            QuiddityRecordRole::Unknown,
+        );
+    }
+
+    #[test]
+    fn composition_members_keep_their_actual_semantic_kind() {
+        assert_eq!(member_relation_kind("hole_patterns"), Some(FeatureRelationKind::PatternMember));
+        assert_eq!(member_relation_kind("fillet_chains"), Some(FeatureRelationKind::FilletChainMember));
+        assert_eq!(member_relation_kind("fillet_groups"), Some(FeatureRelationKind::FilletGroupMember));
+        assert_eq!(member_relation_kind("holes"), None);
+    }
+
+    #[test]
     fn family_groups_match_the_ribbon_categories() {
         assert_eq!(FeatureCategory::from_family("holes"), FeatureCategory::Holes);
         assert_eq!(FeatureCategory::from_family("turned_bodies"), FeatureCategory::Shafts);
