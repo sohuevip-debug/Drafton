@@ -2486,7 +2486,7 @@ impl MyCadApp {
                                 detail:format!("AAG 凹区候选：双侧凹边、平行壁、同一实体及等长边界已复核；间距 {:.6} mm，连续长度 {:.6} mm；尚未判断开口、深度及槽/型腔归属",width,length),
                             })
                         }).collect::<Vec<_>>();
-                    let native_evidence = native_hlr.map(|native| {
+                    let mut native_evidence = native_hlr.map(|native| {
                         match native_machining::cylindrical_evidence_with_aag(brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
                             Ok(records) => records,
                             Err(error) => {
@@ -2495,6 +2495,8 @@ impl MyCadApp {
                             }
                         }
                     }).unwrap_or_default();
+                    let planar_records=planar_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
+                    native_evidence.extend(planar_records);
                     let native_instances=Arc::new(feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000));
                     let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
                     if !hole_patterns.complete{
@@ -3650,6 +3652,9 @@ impl MyCadApp {
                                                         Some("stepped_shaft") => "阶梯轴外轮廓证据",
                                                         Some("mixed_external_profile") => "混合外回转轮廓证据",
                                                         Some("mixed_internal_profile") => "混合内回转轮廓证据",
+                                                        Some("open_straight_slot") => "两端开放直槽",
+                                                        Some("blind_end_slot") => "单端开放直槽",
+                                                        Some("rectangular_pocket") => "封闭矩形型腔",
                                                         Some("annular_recess") => "矩形环形凹槽证据",
                                                         Some("external_taper") => "外圆锥过渡证据（用途未定）",
                                                         Some("v_annular_recess") => "V 形环槽几何证据",
@@ -3669,6 +3674,11 @@ impl MyCadApp {
                                                     if let (Some(depth),Some(angle))=(evidence.record.get("bottom_depth_mm").and_then(|v|v.as_f64()),
                                                         evidence.record.get("bottom_angle_deg").and_then(|v|v.as_f64())) {
                                                         ui.label(format!("锥底深度 {depth:.4} mm，锥底夹角 {angle:.3}°"));
+                                                    }
+                                                    if let (Some(w),Some(l),Some(d))=(evidence.record.get("width_mm").and_then(|v|v.as_f64()),
+                                                        evidence.record.get("axial_span_mm").and_then(|v|v.as_f64()),evidence.record.get("depth_mm").and_then(|v|v.as_f64())){
+                                                        ui.label(format!("宽 {w:.4} × 长 {l:.4} × 深 {d:.4} mm"));
+                                                        if let Some(n)=evidence.record.get("open_end_count").and_then(|v|v.as_u64()){ui.label(format!("开放端：{n}"));}
                                                     }
                                                     if let (Some(depth),Some(flank))=(evidence.record.get("radial_depth_mm").and_then(|v|v.as_f64()),
                                                         evidence.record.get("flank_diameter_mm").and_then(|v|v.as_f64())) {
