@@ -2282,7 +2282,7 @@ impl MyCadApp {
                         clear_highlights = true;
                     }
                 });
-                if !self.feature_results.is_empty() {
+                if !self.feature_results.is_empty() || !self.geometry_topology_results.is_empty() {
                     let global_count = self.feature_results.len();
                     let global_models = self.feature_results.iter()
                         .map(|item| item.model_index).collect::<std::collections::HashSet<_>>().len();
@@ -2310,6 +2310,9 @@ impl MyCadApp {
                         } else {
                             ui.label(egui::RichText::new("当前构件没有可用的精确 B-Rep 拓扑；Mesh-only 几何已跳过。").weak());
                         }
+                    }
+                    if self.feature_results.is_empty() {
+                        ui.label(egui::RichText::new("几何/拓扑分析已完成；没有发现通过证据验证的加工特征。").weak());
                     }
                     ui.separator();
 
@@ -4148,10 +4151,10 @@ impl eframe::App for MyCadApp {
                                     ribbon_group(ui, "识别", |ui| {
                                         ui.horizontal(|ui| {
                                             let label = if self.feature_running { "识别中…" } else { "识别 B-Rep" };
-                                            if ribbon_button(ui, &format!("🔎\\n{label}"), "识别当前文档中可用的精确 B-Rep；Mesh-only 几何会跳过") {
+                                            if ribbon_button(ui, &format!("🔎\n{label}"), "识别当前文档中可用的精确 B-Rep；Mesh-only 几何会跳过") {
                                                 self.start_feature_recognition();
                                             }
-                                            if ribbon_button(ui, "✕\\n清除高亮", "清除特征识别产生的构件高亮") {
+                                            if ribbon_button(ui, "✕\n清除高亮", "清除特征识别产生的构件高亮") {
                                                 self.clear_feature_highlights();
                                             }
                                         });
@@ -4167,7 +4170,7 @@ impl eframe::App for MyCadApp {
                                         let active = self.active_feature_category == Some(category);
                                         ribbon_group(ui, category.label(), |ui| {
                                             let marker = if active { "✓" } else { "◉" };
-                                            let label = format!("{marker}\\n{} ({count})", category.label());
+                                            let label = format!("{marker}\n{} ({count})", category.label());
                                             if ribbon_button(ui, &label, &format!("高亮识别出的{}构件", category.label())) {
                                                 self.set_feature_category_highlight(category);
                                             }
