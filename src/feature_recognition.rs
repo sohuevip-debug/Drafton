@@ -4,7 +4,8 @@
 //! representations are deliberately excluded. Geometry is converted into Haecceity's
 //! immutable B-Rep model while preserving CAD-IR face order and stable topology IDs.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 use cad_ir::topology::{
     BRepCoedge, BRepFace, BRepLoop, BRepShell, BRepTopology, BRepWire, Curve2D,
@@ -12,12 +13,13 @@ use cad_ir::topology::{
 };
 use serde_json::Value;
 
-use quiddity::kernel::brep::{Edge, Face, Loop, Part, Pcurve, Solid};
+use quiddity::kernel::brep::{Arc as BrepArc, Edge, Face, Loop, Part, Pcurve, Solid};
 use quiddity::kernel::geom::{self, Curve, Frame, Surface};
 use quiddity::kernel::nurbs::{NurbsCurve, NurbsSurface};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FeatureCategory {
+    GeometryTopology,
     Holes,
     Shafts,
     Slots,
@@ -29,7 +31,8 @@ pub enum FeatureCategory {
 }
 
 impl FeatureCategory {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::GeometryTopology,
         Self::Holes,
         Self::Shafts,
         Self::Slots,
@@ -42,6 +45,7 @@ impl FeatureCategory {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::GeometryTopology => "几何/拓扑",
             Self::Holes => "孔类",
             Self::Shafts => "轴类",
             Self::Slots => "槽类",
@@ -120,6 +124,8 @@ pub fn family_label(family: &str) -> &'static str {
         "sheet_metal_bodies" => "钣金体",
         "freeform_surfaces" => "自由曲面",
         "helical_springs" => "螺旋弹簧",
+        "polygonal_stock" => "多边形毛坯",
+        "polygonal_oblique_through_steps" => "斜向多边形台阶",
         _ => family,
     }
 }
@@ -129,13 +135,40 @@ pub struct RecognizedFeature {
     pub family: String,
     pub category: FeatureCategory,
     pub parameters: Value,
+    pub defining_face_indices: Vec<usize>,
+    pub constituent_face_indices: Vec<usize>,
     pub defining_faces: Vec<TopologyId>,
     pub constituent_faces: Vec<TopologyId>,
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct GeometryTopologySummary {
+    pub face_count: usize,
+    pub edge_count: usize,
+    pub vertex_count: usize,
+    pub wire_count: usize,
+    pub loop_count: usize,
+    pub coedge_count: usize,
+    pub shell_count: usize,
+    pub solid_count: usize,
+    pub region_count: usize,
+    pub surface_counts: BTreeMap<String, usize>,
+    pub curve_counts: BTreeMap<String, usize>,
+    pub adjacency_pairs: usize,
+    pub convex_adjacencies: usize,
+    pub concave_adjacencies: usize,
+    pub smooth_adjacencies: usize,
+    pub unknown_adjacencies: usize,
+    pub boundary_edges: usize,
+    pub non_manifold_edges: usize,
+    pub unreferenced_edges: usize,
+    pub connected_face_regions: usize,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct BRepRecognition {
     pub features: Vec<RecognizedFeature>,
+    pub topology: GeometryTopologySummary,
     pub diagnostics: Vec<String>,
     pub face_count: usize,
 }
@@ -149,19 +182,40 @@ pub fn recognize_brep(
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
         return Err("源长度单位未知或无效，拒绝按猜测单位执行 B-Rep 特征识别".into());
     }
-
     let built = build_haecceity_part(brep, unit_scale_to_mm)?;
+    let topology = summarize_cad_ir_topology(brep, &built.part);
+    let mut result = recognize_part(&built.part, Some(brep), built.diagnostics)?;
+    result.topology = topology;
+    Ok(result)
+}
+
+/// Direct STEP fallback for the application's native STEP-open route. Haecceity
+/// reads exact STEP B-Rep and normalises its declared length unit to millimetres.
+pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
+    let part = quiddity::kernel::read_step_file(path)
+        .map_err(|error| format!("STEP B-Rep 读取失败：{error}"))?;
+    let topology = summarize_part_topology(&part);
+    let mut result = recognize_part(&part, None, Vec::new())?;
+    result.topology = topology;
+    Ok(result)
+}
+
+fn recognize_part(
+    part: &Part,
+    source_brep: Option<&BRepTopology>,
+    mut diagnostics: Vec<String>,
+) -> Result<BRepRecognition, String> {
     let evidence = quiddity::evidence_with(
-        &built.part,
+        part,
         false,
         &quiddity::RecognitionOptions::default(),
     )
     .map_err(|error| format!("Quiddity B-Rep 识别失败：{error}"))?;
-
-    let face_ids: Vec<_> = brep.faces.iter().map(|face| face.id).collect();
+    let face_ids = source_brep.map(|brep| brep.faces.iter().map(|face| face.id).collect::<Vec<_>>());
     let mut result = BRepRecognition {
         features: Vec::new(),
-        diagnostics: built.diagnostics,
+        topology: GeometryTopologySummary::default(),
+        diagnostics: std::mem::take(&mut diagnostics),
         face_count: evidence.face_count,
     };
 
@@ -170,12 +224,18 @@ pub fn recognize_brep(
         if record.family.contains("refusal") || record.record.get("reason").is_some() {
             continue;
         }
-        let defining_faces = map_face_indices(&record.defining_faces, &face_ids);
-        let constituent_faces = map_face_indices(&record.constituent_faces, &face_ids);
+        let defining_face_indices = record.defining_faces;
+        let constituent_face_indices = record.constituent_faces;
+        let defining_faces = face_ids.as_deref()
+            .map(|ids| map_face_indices(&defining_face_indices, ids)).unwrap_or_default();
+        let constituent_faces = face_ids.as_deref()
+            .map(|ids| map_face_indices(&constituent_face_indices, ids)).unwrap_or_default();
         result.features.push(RecognizedFeature {
             family: record.family.to_string(),
             category: FeatureCategory::from_family(record.family),
             parameters: record.record,
+            defining_face_indices,
+            constituent_face_indices,
             defining_faces,
             constituent_faces,
         });
@@ -199,6 +259,135 @@ pub fn recognize_brep(
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
     }
     Ok(result)
+}
+
+fn summarize_cad_ir_topology(brep: &BRepTopology, part: &Part) -> GeometryTopologySummary {
+    let mut summary = GeometryTopologySummary {
+        face_count: brep.faces.len(),
+        edge_count: brep.edges.len(),
+        vertex_count: brep.vertices.len(),
+        wire_count: brep.wires.len(),
+        loop_count: brep.loops.len(),
+        coedge_count: brep.coedges.len(),
+        shell_count: brep.shells.len(),
+        solid_count: brep.solids.len(),
+        region_count: brep.regions.len(),
+        ..GeometryTopologySummary::default()
+    };
+    for face in &brep.faces {
+        *summary.surface_counts.entry(surface_label(&face.surface).into()).or_default() += 1;
+    }
+    for edge in &brep.edges {
+        *summary.curve_counts.entry(curve_label(&edge.curve).into()).or_default() += 1;
+    }
+    summarize_adjacency(part, &mut summary);
+    summary
+}
+
+fn summarize_part_topology(part: &Part) -> GeometryTopologySummary {
+    let mut vertices = BTreeSet::new();
+    for edge in &part.edges {
+        vertices.insert(edge.vertices.0);
+        vertices.insert(edge.vertices.1);
+    }
+    let mut summary = GeometryTopologySummary {
+        face_count: part.faces.len(),
+        edge_count: part.edges.len(),
+        vertex_count: vertices.len(),
+        loop_count: part.faces.iter().map(|face| face.loops.len()).sum(),
+        solid_count: part.solids.len(),
+        ..GeometryTopologySummary::default()
+    };
+    for face in &part.faces {
+        let label = match &face.surface {
+            Surface::Plane { .. } => "平面",
+            Surface::Cylinder { .. } => "圆柱面",
+            Surface::Cone { .. } => "圆锥面",
+            Surface::Sphere { .. } => "球面",
+            Surface::Torus { .. } => "环面",
+            Surface::Freeform { .. } => "自由曲面",
+            Surface::Other { .. } => "其他曲面",
+        };
+        *summary.surface_counts.entry(label.into()).or_default() += 1;
+    }
+    for edge in &part.edges {
+        let label = match &edge.curve {
+            Curve::Line { .. } => "直线",
+            Curve::Circle { .. } => "圆弧/圆",
+            Curve::Ellipse { .. } => "椭圆",
+            Curve::Nurbs(_) => "NURBS 曲线",
+        };
+        *summary.curve_counts.entry(label.into()).or_default() += 1;
+    }
+    summarize_adjacency(part, &mut summary);
+    summary
+}
+
+fn summarize_adjacency(part: &Part, summary: &mut GeometryTopologySummary) {
+    let edge_faces = part.edge_faces();
+    let mut pairs = BTreeSet::new();
+    for adjacent in edge_faces {
+        let unique = adjacent.iter().copied().collect::<BTreeSet<_>>();
+        match unique.len() {
+            0 => summary.unreferenced_edges += 1,
+            1 => summary.boundary_edges += 1,
+            2 => {
+                let mut pair = unique.into_iter();
+                if let (Some(a), Some(b)) = (pair.next(), pair.next()) {
+                    pairs.insert((a.min(b), a.max(b)));
+                }
+            }
+            _ => summary.non_manifold_edges += 1,
+        }
+    }
+    summary.adjacency_pairs = pairs.len();
+    for (a, b) in pairs {
+        match part.arc(a, b) {
+            Some(BrepArc::Convex) => summary.convex_adjacencies += 1,
+            Some(BrepArc::Concave) => summary.concave_adjacencies += 1,
+            Some(BrepArc::Smooth) => summary.smooth_adjacencies += 1,
+            Some(BrepArc::Unknown) | None => summary.unknown_adjacencies += 1,
+            _ => summary.unknown_adjacencies += 1,
+        }
+    }
+
+    let mut visited = vec![false; part.faces.len()];
+    for start in 0..part.faces.len() {
+        if visited[start] { continue; }
+        summary.connected_face_regions += 1;
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(face) = stack.pop() {
+            for neighbour in part.neighbours(face) {
+                if neighbour < visited.len() && !visited[neighbour] {
+                    visited[neighbour] = true;
+                    stack.push(neighbour);
+                }
+            }
+        }
+    }
+}
+
+fn surface_label(surface: &SurfaceGeometry) -> &'static str {
+    match surface {
+        SurfaceGeometry::Plane { .. } => "平面",
+        SurfaceGeometry::Cylinder { .. } => "圆柱面",
+        SurfaceGeometry::Cone { .. } => "圆锥面",
+        SurfaceGeometry::Sphere { .. } => "球面",
+        SurfaceGeometry::Torus { .. } => "环面",
+        SurfaceGeometry::BSpline(_) => "NURBS/自由曲面",
+        SurfaceGeometry::Other { .. } => "其他曲面",
+    }
+}
+
+fn curve_label(curve: &CurveGeometry) -> &'static str {
+    match curve {
+        CurveGeometry::Line { .. } => "直线",
+        CurveGeometry::Circle { .. } => "圆弧/圆",
+        CurveGeometry::Ellipse { .. } => "椭圆",
+        CurveGeometry::BSpline(_) => "NURBS 曲线",
+        CurveGeometry::Other { .. } => "其他曲线",
+    }
 }
 
 struct BuiltPart {
@@ -308,7 +497,11 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
             .map_err(|error| format!("Face {}：{error}", source.id.0))?;
         let loops = convert_face_loops(source, brep, &edge_indices, &coedges, &wires)?;
         let mut face = Face::new(surface, loops);
-        face.reversed = matches!(source.orientation, Orientation::Reversed);
+        face.reversed = match source.orientation {
+            Orientation::Forward => false,
+            Orientation::Reversed => true,
+            _ => return Err(format!("Face {} 使用 Internal/External 方向，拒绝猜测法向。", source.id.0)),
+        };
 
         // Preserve analytic straight p-curves where available. Other p-curve kinds
         // remain represented by their exact 3D edge and owning surface; we do not
@@ -318,8 +511,8 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
                 (edge_indices.get(&edge_curve.edge), &edge_curve.curve)
             {
                 face.pcurves.push((*edge_index, Pcurve::Line {
-                    point: origin.0,
-                    dir: direction.0,
+                    point: (origin.0[0], origin.0[1]),
+                    dir: (direction.0[0], direction.0[1]),
                 }));
             }
         }
