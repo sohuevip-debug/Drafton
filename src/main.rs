@@ -103,11 +103,11 @@ fn project_geometry_views(
     geometry_id: cad_ir::GeometryId,
     diagnostics: &mut Vec<String>,
 ) -> Vec<ModelProjectionView> {
-    let views = if brep.faces.len() > 2048 {
-        ProjectionView::ORTHOGRAPHIC.to_vec()
-    } else {
-        ProjectionView::ALL.to_vec()
-    };
+    // The drawing contract always produces front/top/right plus isometric.
+    // Large models may take longer, but silently omitting the isometric view
+    // would make the generated sheet incomplete. A later scheduler can parallelise
+    // these independent view jobs without changing the output contract.
+    let views = ProjectionView::ALL.to_vec();
     match feature_recognition::project_brep_views_with_source(brep, unit_scale_to_mm, &views) {
         Ok(projected) => projected.into_iter()
             .map(|(view, curves)| {
