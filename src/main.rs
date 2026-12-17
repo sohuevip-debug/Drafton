@@ -3646,7 +3646,21 @@ impl MyCadApp {
                                                     if let Some(stages)=evidence.record.get("stages").and_then(|v|v.as_array()) {
                                                         for (index,stage) in stages.iter().enumerate() {
                                                             if let (Some(d),Some(l))=(stage.get("diameter_mm").and_then(|v|v.as_f64()),stage.get("length_mm").and_then(|v|v.as_f64())) {
-                                                                ui.label(format!("第 {} 段：⌀{d:.4} × {l:.4} mm",index+1));
+                                                                let kind=stage.get("kind").and_then(|v|v.as_str());
+                                                                match kind{
+                                                                    Some("cone")=>{
+                                                                        let end=stage.get("exit_diameter_mm").and_then(|v|v.as_f64()).unwrap_or(d);
+                                                                        ui.label(format!("第 {} 段：圆锥 ⌀{d:.4} → ⌀{end:.4} × {l:.4} mm",index+1));
+                                                                    }
+                                                                    Some("round_recess")=>{
+                                                                        let root=stage.get("root_diameter_mm").and_then(|v|v.as_f64());
+                                                                        let radius=stage.get("groove_radius_mm").and_then(|v|v.as_f64());
+                                                                        if let (Some(root),Some(radius))=(root,radius){
+                                                                            ui.label(format!("第 {} 段：圆底槽 ⌀{d:.4} / 槽底 ⌀{root:.4} / R{radius:.4} × {l:.4} mm",index+1));
+                                                                        }
+                                                                    }
+                                                                    _=>{ui.label(format!("第 {} 段：⌀{d:.4} × {l:.4} mm",index+1));}
+                                                                }
                                                             }
                                                         }
                                                     }

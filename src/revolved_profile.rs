@@ -38,11 +38,11 @@ fn valid(s:&Stage)->bool{
     match s.shape{
         Shape::Cylinder=>(s.radii[0]-s.radii[1]).abs()<=t,
         Shape::Cone=>s.side==Side::External&&(s.radii[0]-s.radii[1]).abs()>t,
-        Shape::Round{root,minor}=>positive(root)&&positive(minor)&&
-            (s.radii[0]-s.radii[1]).abs()<=t&&match s.side{
-                Side::External=>s.radii[0]-root>t,
-                Side::Internal=>root-s.radii[0]>t,
-            },
+        Shape::Round{root,minor}=>{
+            let depth=match s.side{Side::External=>s.radii[0]-root,Side::Internal=>root-s.radii[0]};
+            positive(root)&&positive(minor)&&(s.radii[0]-s.radii[1]).abs()<=t&&depth>t&&
+                depth<=minor+t&&((minor-depth).hypot(length*0.5)-minor).abs()<=t
+        },
     }
 }
 fn clean(g:&BrepAag,id:TopologyId)->bool{
@@ -215,12 +215,46 @@ mod tests{
     #[test]
     fn reverse_axis_and_round_root_are_preserved(){
         let (mut s,mut l)=fixture();
-        s[1].shape=Shape::Round{root:1.0,minor:2.0};s[1].radii=[4.0;2];s[2].radii=[4.0;2];
+        s[1].shape=Shape::Round{root:3.0,minor:1.0};s[1].radii=[4.0;2];s[2].radii=[4.0;2];
         s[1].ends.reverse();s[1].radii.reverse();l[0].1.1=1;l[1].0.1=0;
         let p=assemble_links(&s,&l);
-        assert_eq!(p.len(),1);assert_eq!(p[0].diameter_range,[2.0,8.0]);assert_eq!(p[0].order[1],(1,1));
+        assert_eq!(p.len(),1);assert_eq!(p[0].diameter_range,[6.0,8.0]);assert_eq!(p[0].order[1],(1,1));
         let mut duplicate=l.clone();duplicate.push(l[0]);
         assert!(assemble_links(&s,&duplicate).is_empty());
+    }
+    #[test]
+    fn assembly_uses_real_full_rim_ids_not_coincident_geometry(){
+        use cad_ir::topology::{BRepFace,BRepEdge,BRepWire,BRepShell,BRepSolid,SurfaceGeometry,
+            Direction3,Point3,ParameterRange,Orientation,WireRole};
+        let (stages,_)=fixture();
+        // Topology-only fixture, independent of OCCT material evidence. All
+        // carrier and circular-edge geometry is expressed in definition units.
+        let edge=|id:u64,z:f64,r:f64|BRepEdge{id:TopologyId(id),vertices:Vec::new(),
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,z]),axis:Direction3([0.0,0.0,1.0]),radius:r},
+            range:ParameterRange{start:0.0,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:true};
+        let ids=[1u64,2,3,20,21];
+        let boundaries=[vec![30,10],vec![10,11],vec![11,31],vec![30],vec![31]];
+        let wires=ids.iter().zip(&boundaries).map(|(&id,edges)|BRepWire{
+            id:TopologyId(id+100),edges:edges.iter().copied().map(TopologyId).collect(),edge_uses:Vec::new(),is_closed:true}).collect();
+        let faces=ids.iter().map(|&id|BRepFace{id:TopologyId(id),wires:vec![TopologyId(id+100)],
+            wire_roles:vec![WireRole::Outer],edge_curves:Vec::new(),uv_bounds:None,u_periodic:id<4,v_periodic:false,
+            surface:match id{
+                1|3=>SurfaceGeometry::Cylinder{origin:Point3([0.0;3]),axis:Direction3([0.0,0.0,1.0]),radius:if id==1{4.0}else{2.0}},
+                2=>SurfaceGeometry::Cone{origin:Point3([0.0,0.0,9.0]),axis:Direction3([0.0,0.0,-1.0]),semi_angle:std::f64::consts::FRAC_PI_4},
+                _=>SurfaceGeometry::Plane{origin:Point3([0.0,0.0,if id==20{0.0}else{10.0}]),normal:Direction3([0.0,0.0,1.0])},
+            },orientation:Orientation::Forward,tolerance:1.0e-7,material_index:None}).collect();
+        let mut brep=BRepTopology{vertices:Vec::new(),edges:vec![edge(30,0.0,4.0),edge(10,5.0,4.0),edge(11,7.0,2.0),edge(31,10.0,2.0)],
+            faces,wires,loops:Vec::new(),coedges:Vec::new(),
+            shells:vec![BRepShell{id:TopologyId(70),faces:ids.into_iter().map(TopologyId).collect(),is_closed:true}],
+            solids:vec![BRepSolid{id:TopologyId(71),shells:vec![TopologyId(70)]}],regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()};
+        let check=|b:&BRepTopology|assemble(b,&BrepAag::index(b).unwrap(),&stages,&[]);
+        assert_eq!(check(&brep).len(),1);
+        brep.edges[1].curve=CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:3.0};
+        assert!(check(&brep).is_empty());
+        brep.edges[1]=edge(10,5.0,4.0);
+        brep.edges.push(edge(99,5.0,4.0));
+        brep.wires[1].edges[0]=TopologyId(99);
+        assert!(check(&brep).is_empty());
     }
     #[test]
     fn inner_and_outer_stages_never_merge(){
