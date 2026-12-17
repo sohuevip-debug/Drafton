@@ -2355,6 +2355,9 @@ impl MyCadApp {
         source_edge_ids: impl IntoIterator<Item = cad_ir::topology::TopologyId>,
     ) -> std::collections::HashSet<u64> {
         let Some(geometry_id) = geometry_id else { return std::collections::HashSet::new() };
+        if !self.ir_solids_by_geometry.get(&geometry_id).is_some_and(|solids| !solids.is_empty()) {
+            return std::collections::HashSet::new();
+        }
         let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
             exact.geometry_id == geometry_id
                 && exact.viewport_model_index == Some(model_index)
@@ -2547,9 +2550,7 @@ impl MyCadApp {
                                                     feature.entity_id.0, related,
                                                 );
                                                 if ui.selectable_label(
-                                                    self.feature_highlight_face_ids.get(&selected_model).is_some_and(|ids| {
-                                                        feature.entity_kind == "Face" && ids.contains(&feature.entity_id.0)
-                                                    }),
+                                                    false,
                                                     label,
                                                 ).clicked() {
                                                     selected_topology_feature = Some((topology_index, feature_index));
