@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use cad_ir::{Document, PropertyValue, UnitSystem};
 mod feature_recognition;
+mod topology_features;
 use feature_recognition::{FeatureCategory, RecognizedFeature};
 use cad_ir_consumer::{
     consume as consume_ir_document, ConsumedExactGeometry, ConsumedModelRef, ConsumedScene,
@@ -371,6 +372,7 @@ struct ModelRecognizedFeature {
 struct ModelGeometryTopology {
     model_index: usize,
     summary: feature_recognition::GeometryTopologySummary,
+    topo_features: Vec<topology_features::TopoGeomFeature>,
     candidate_count: usize,
     rejected_candidate_count: usize,
     recognizer_failure_count: usize,
@@ -2046,10 +2048,12 @@ impl MyCadApp {
                     };
                     let Some(unit_scale) = unit_scale else {
                         let summary = feature_recognition::analyze_topology_only(brep);
+                        let topo_features = topology_features::recognize_topology_features(brep);
                         for model_index in model_indices {
                             topology_results.push(ModelGeometryTopology {
                                 model_index,
                                 summary: summary.clone(),
+                                topo_features: topo_features.clone(),
                                 candidate_count: 0,
                                 rejected_candidate_count: 0,
                                 recognizer_failure_count: 0,
@@ -2061,6 +2065,7 @@ impl MyCadApp {
                         ));
                         continue;
                     };
+                    let topo_features = topology_features::recognize_topology_features(brep);
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
@@ -2070,6 +2075,7 @@ impl MyCadApp {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,
                                     summary: recognition.topology.clone(),
+                                    topo_features: topo_features.clone(),
                                     candidate_count: recognition.candidate_count,
                                     rejected_candidate_count: recognition.rejected_candidate_count,
                                     recognizer_failure_count: recognition.recognizer_failure_count,
@@ -2160,6 +2166,7 @@ impl MyCadApp {
                         topology_results.push(ModelGeometryTopology {
                             model_index: 0,
                             summary: recognition.topology.clone(),
+                            topo_features: Vec::new(),
                             candidate_count: recognition.candidate_count,
                             rejected_candidate_count: recognition.rejected_candidate_count,
                             recognizer_failure_count: recognition.recognizer_failure_count,
