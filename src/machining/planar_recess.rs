@@ -542,15 +542,15 @@ fn folded_open_end(b:&BRepTopology,g:&BrepAag,floor:TopologyId,roles:&[Vec<Topol
 }
 
 // A closed terminal is a real inner wall, not the absence of an open
-// terminal. Initially support direct sharp top rims and bottom blends
-// that terminate against a planar end wall.
+// terminal. Side mouth and bottom blends may terminate against a planar
+// end wall; a blend across the end wall itself needs separate evidence.
 #[derive(Clone,Copy,Debug)]
 struct ClosedEnd{face:TopologyId,rim:TopologyId}
 fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
     floor:TopologyId,roles:&[Vec<TopologyId>],a:&MouthSide,c:&MouthSide,
     origin:[f64;3],axis:[f64;3],end:usize,station:f64,t:f64)->Option<ClosedEnd>{
     use EdgeAdjacencyKind::{Concave,Convex};
-    if a.host!=c.host||!a.transitions.is_empty()||!c.transitions.is_empty(){return None;}
+    if a.host!=c.host{return None;}
     let on_end=|p:&ContactEnds|p.iter().all(|v|near(dot(sub(v.1,origin),axis),station,t));
     let mut candidates=BTreeSet::new();
     for &edge in g.face_edges(floor){
@@ -603,14 +603,34 @@ fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     Some(ClosedEnd{face:host,rim})
 }
 
-// Closed pocket entrance: four actual sharp rim edges in the same physical
-// inner wire. No synthetic edge or merely coincident position closes it.
+// Recover every physical mouth-side rim edge from its actual carrier.
+// A split transition group must contribute one edge per member, with
+// no ambiguous alternatives or repeated edges.
+fn mouth_rim_edges(g:&BrepAag,wall:TopologyId,side:&MouthSide)->Option<Vec<TopologyId>>{
+    let mut edges=Vec::new();
+    if side.transitions.is_empty(){
+        let es=g.shared_edges(wall,side.host);
+        if es.len()!=1{return None;}
+        edges.push(es[0]);
+    }else{
+        for &face in &side.transitions{
+            let es=g.shared_edges(face,side.host);
+            if es.len()!=1{return None;}
+            edges.push(es[0]);
+        }
+    }
+    Some(edges)
+}
+
+// Closed pocket entrance: actual mouth-side chains and the two end rims
+// must exactly exhaust one physical inner wire. Never close with synthetic
+// edges, positions alone or a union of separate inner wires.
 fn folded_closed_mouth(b:&BRepTopology,g:&BrepAag,wall_a:TopologyId,wall_c:TopologyId,
     a:&MouthSide,c:&MouthSide,ends:[ClosedEnd;2])->bool{
-    if a.host!=c.host||ends[0].face==ends[1].face||!a.transitions.is_empty()||!c.transitions.is_empty(){return false;}
-    let ea=g.shared_edges(wall_a,a.host);let ec=g.shared_edges(wall_c,c.host);
-    if ea.len()!=1||ec.len()!=1{return false;}
-    let edges=[ea[0],ec[0],ends[0].rim,ends[1].rim];
+    if a.host!=c.host||ends[0].face==ends[1].face{return false;}
+    let Some(mut edges)=mouth_rim_edges(g,wall_a,a)else{return false;};
+    let Some(other)=mouth_rim_edges(g,wall_c,c)else{return false;};
+    edges.extend(other);edges.extend([ends[0].rim,ends[1].rim]);
     exact_inner(b,g,a.host,&edges)&&source_wire_cycle(b,g,&edges)
 }
 
