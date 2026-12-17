@@ -250,15 +250,16 @@ fn source_ids(source: ProjectionSource) -> Vec<TopologyId> {
 /// ambiguous CAD-IR -> OCCT TShape mappings fail closed rather than guessing.
 pub fn project_occt_views_with_source(
     solids: &[cadrum::Solid],
+    shells: &[cadrum::Shell],
     occt_edge_ids: &HashMap<TopologyId, u64>,
     occt_face_ids: &HashMap<TopologyId, u64>,
     unit_scale_to_mm: f64,
     views: &[ProjectionView],
 ) -> Result<Vec<(ProjectionView, Vec<BRepProjectedCurve>)>, String> {
-    use std::collections::HashMap as Map;
+    use std::collections::{HashMap as Map, HashSet};
 
-    if solids.is_empty() {
-        return Err("CAD-IR geometry has no restored OCCT solids; native HLR cannot run.".into());
+    if solids.is_empty() && shells.is_empty() {
+        return Err("CAD-IR geometry has no restored OCCT solids or shells; native HLR cannot run.".into());
     }
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
         return Err("Native OCCT HLR requires a known positive CAD-IR unit scale.".into());
@@ -304,19 +305,51 @@ pub fn project_occt_views_with_source(
             face_sources.push(source);
         }
     }
+    // Shell has no Solid::iter_edge(); reproduce Cadrum's TopExp::MapShapes
+    // order by visiting faces in TopExp_Explorer order and taking each face's
+    // IndexedMap edges once. Repeated TShapes with different Locations remain
+    // fail-closed through the source-count check below.
+    for shell in shells {
+        let mut seen_shell_edges = HashSet::<u64>::new();
+        for face in shell.iter_face() {
+            for edge in face.iter_edge() {
+                let tshape_id = edge.id();
+                if !seen_shell_edges.insert(tshape_id) { continue; }
+                let source = edge_reverse.get(&tshape_id).copied().ok_or_else(|| {
+                    format!("OCCT shell Edge TShape {tshape_id} has no unambiguous CAD-IR TopologyId mapping.")
+                })?;
+                edge_sources.push(source);
+            }
+        }
+        for face in shell.iter_face() {
+            let tshape_id = face.id();
+            let source = face_reverse.get(&tshape_id).copied().ok_or_else(|| {
+                format!("OCCT shell Face TShape {tshape_id} has no unambiguous CAD-IR TopologyId mapping.")
+            })?;
+            face_sources.push(source);
+        }
+    }
     if face_sources.is_empty() {
-        return Err("Native OCCT HLR requires mapped source Edges and Faces.".into());
+        return Err("Native OCCT HLR requires mapped source Faces.".into());
     }
 
-    let mut brep_payload = Vec::new();
-    cadrum::Solid::write_brep(solids.iter(), &mut brep_payload)
-        .map_err(|error| format!("Could not serialize exact OCCT B-Rep for HLR: {error:?}"))?;
+    let mut solids_payload = Vec::new();
+    if !solids.is_empty() {
+        cadrum::Solid::write_brep(solids.iter(), &mut solids_payload)
+            .map_err(|error| format!("Could not serialize exact OCCT solid B-Rep for HLR: {error:?}"))?;
+    }
+    let mut shells_payload = Vec::new();
+    if !shells.is_empty() {
+        cadrum::Shell::write_brep(shells.iter(), &mut shells_payload)
+            .map_err(|error| format!("Could not serialize exact OCCT shell B-Rep for HLR: {error:?}"))?;
+    }
 
     let mut output = Vec::with_capacity(views.len());
     for &view in views {
         let (direction, up) = view.camera();
         let native = occt_hlr::project(
-            &brep_payload,
+            &solids_payload,
+            &shells_payload,
             direction,
             up,
             0.02 / unit_scale_to_mm,
@@ -666,7 +699,7 @@ mod tests {
             }
         }
         let projected = project_occt_views_with_source(
-            &solids, &edge_ids, &face_ids, 1.0, &ProjectionView::ALL,
+            &solids, &[], &edge_ids, &face_ids, 1.0, &ProjectionView::ALL,
         ).expect("native OCCT HLR should preserve source identity across multiple solids");
         assert_eq!(projected.len(), 4);
         for (view, curves) in projected {
