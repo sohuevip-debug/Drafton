@@ -1684,6 +1684,78 @@ mod tests {
         }
     }
 
+    fn square_projection_brep() -> BRepTopology {
+        use cad_ir::topology::{BRepEdge, BRepFace, BRepVertex, Direction3, ParameterRange, WireRole};
+        let vertices = [
+            (TopologyId(101), Point3([0.0, 0.0, 0.0])),
+            (TopologyId(102), Point3([1.0, 0.0, 0.0])),
+            (TopologyId(103), Point3([1.0, 1.0, 0.0])),
+            (TopologyId(104), Point3([0.0, 1.0, 0.0])),
+        ];
+        let edges = [
+            (TopologyId(201), TopologyId(101), TopologyId(102), [1.0, 0.0, 0.0]),
+            (TopologyId(202), TopologyId(102), TopologyId(103), [0.0, 1.0, 0.0]),
+            (TopologyId(203), TopologyId(103), TopologyId(104), [-1.0, 0.0, 0.0]),
+            (TopologyId(204), TopologyId(104), TopologyId(101), [0.0, -1.0, 0.0]),
+        ];
+        BRepTopology {
+            vertices: vertices.iter().map(|(id, point)| BRepVertex {
+                id: *id, point: *point, tolerance: 1.0e-7,
+            }).collect(),
+            edges: edges.iter().map(|(id, start, end, direction)| {
+                let origin = vertices.iter().find(|(vertex_id, _)| vertex_id == start).unwrap().1;
+                BRepEdge {
+                    id: *id,
+                    vertices: vec![*start, *end],
+                    curve: CurveGeometry::Line { origin, direction: Direction3(*direction) },
+                    range: ParameterRange { start: 0.0, end: 1.0 },
+                    orientation: Orientation::Forward,
+                    tolerance: 1.0e-7,
+                    is_closed: false,
+                }
+            }).collect(),
+            wires: vec![cad_ir::topology::BRepWire {
+                id: TopologyId(301),
+                edges: edges.iter().map(|(id, _, _, _)| *id).collect(),
+                edge_uses: Vec::new(),
+                is_closed: true,
+            }],
+            loops: Vec::new(),
+            coedges: Vec::new(),
+            faces: vec![BRepFace {
+                id: TopologyId(401),
+                wires: vec![TopologyId(301)],
+                wire_roles: vec![WireRole::Outer],
+                edge_curves: Vec::new(),
+                uv_bounds: None,
+                u_periodic: false,
+                v_periodic: false,
+                surface: SurfaceGeometry::Plane {
+                    origin: Point3([0.0, 0.0, 0.0]),
+                    normal: Direction3([0.0, 0.0, 1.0]),
+                },
+                orientation: Orientation::Forward,
+                tolerance: 1.0e-7,
+                material_index: None,
+            }],
+            shells: Vec::new(), solids: Vec::new(), regions: Vec::new(),
+            bodies: Vec::new(), compounds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn hlr_projection_curves_keep_original_cad_ir_edge_ids() {
+        let brep = square_projection_brep();
+        let curves = project_brep_view_with_source(&brep, 1.0, ProjectionView::Top).unwrap();
+        assert!(!curves.is_empty());
+        let source_edges = curves.iter().filter_map(|curve| match curve.source {
+            ProjectionSource::Edge(id) => Some(id),
+            ProjectionSource::Face(_) => None,
+        }).collect::<BTreeSet<_>>();
+        assert!(!source_edges.is_empty());
+        assert!(source_edges.iter().all(|id| (201..=204).contains(&id.0)));
+    }
+
     #[test]
     fn transition_boundary_chain_tracks_open_tangent_edges() {
         let brep = two_edge_transition_brep([1.0, 0.0, 0.0]);
