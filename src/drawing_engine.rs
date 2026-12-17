@@ -641,21 +641,28 @@ mod tests {
 
     #[test]
     fn native_occt_hlr_maps_projected_curves_back_to_cad_ir_topology_ids() {
-        let solids = vec![cadrum::Solid::cube(
-            cadrum::DVec3::ZERO,
-            cadrum::DVec3::splat(10.0),
-        )];
+        let solids = vec![
+            cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0)),
+            cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(5.0))
+                .translate(cadrum::DVec3::new(20.0, 0.0, 0.0)),
+        ];
         let mut edge_ids = HashMap::new();
         let mut face_ids = HashMap::new();
-        for (index, edge) in solids[0].iter_edge().enumerate() {
-            edge_ids.insert(TopologyId(index as u64 + 1), edge.id());
-        }
-        for (index, face) in solids[0].iter_face().enumerate() {
-            face_ids.insert(TopologyId(index as u64 + 101), face.id());
+        let mut next_edge_id = 1u64;
+        let mut next_face_id = 101u64;
+        for solid in &solids {
+            for edge in solid.iter_edge() {
+                edge_ids.insert(TopologyId(next_edge_id), edge.id());
+                next_edge_id += 1;
+            }
+            for face in solid.iter_face() {
+                face_ids.insert(TopologyId(next_face_id), face.id());
+                next_face_id += 1;
+            }
         }
         let projected = project_occt_views_with_source(
             &solids, &edge_ids, &face_ids, 1.0, &ProjectionView::ALL,
-        ).expect("native OCCT HLR should succeed on a valid box");
+        ).expect("native OCCT HLR should preserve source identity across multiple solids");
         assert_eq!(projected.len(), 4);
         for (view, curves) in projected {
             assert!(!curves.is_empty(), "{} must contain projected curves", view.label());
