@@ -62,11 +62,14 @@ pub fn project(
     if raw.len() < 3 || raw[0] != -1.0 {
         return Err("OCCT HLR returned no source-topology count header".into());
     }
-    let source_edge_count = raw[1] as usize;
-    let source_face_count = raw[2] as usize;
-    if raw[1] < 0.0 || raw[2] < 0.0 || raw[1].fract() != 0.0 || raw[2].fract() != 0.0 {
+    if !raw[1].is_finite() || !raw[2].is_finite()
+        || raw[1] < 0.0 || raw[2] < 0.0
+        || raw[1].fract() != 0.0 || raw[2].fract() != 0.0
+        || raw[1] > usize::MAX as f64 || raw[2] > usize::MAX as f64 {
         return Err("OCCT HLR returned invalid source-topology counts".into());
     }
+    let source_edge_count = raw[1] as usize;
+    let source_face_count = raw[2] as usize;
     let mut curves = Vec::new();
     let mut cursor = 3usize;
     while cursor < raw.len() {
@@ -120,9 +123,11 @@ mod tests {
             0.02,
             0.08,
         ).unwrap();
-        assert!(!curves.is_empty(), "native OCCT HLR must return projected curves");
-        assert!(curves.iter().all(|curve| curve.points.len() >= 2));
-        assert!(curves.iter().any(|curve| matches!(
+        assert!(curves.source_edge_count > 0);
+        assert!(curves.source_face_count > 0);
+        assert!(!curves.curves.is_empty(), "native OCCT HLR must return projected curves");
+        assert!(curves.curves.iter().all(|curve| curve.points.len() >= 2));
+        assert!(curves.curves.iter().any(|curve| matches!(
             curve.class,
             CurveClass::VisibleSharp | CurveClass::VisibleOutline
         )));
