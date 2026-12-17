@@ -26,6 +26,7 @@
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec.hxx>
 #include <Standard_Failure.hxx>
+#include <Precision.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -48,7 +49,7 @@ static void append_extracted(
 {
     if (extracted.IsNull()) return;
     TopoDS_Shape shape = extracted;
-    try { BRepLib::BuildCurves3d(shape, chord_tolerance); }
+    try { BRepLib::BuildCurves3d(shape, Precision::Confusion()); }
     catch (const Standard_Failure&) { /* Existing 3D curves may already be present. */ }
 
     for (TopExp_Explorer ex(shape, TopAbs_EDGE); ex.More(); ex.Next()) {
