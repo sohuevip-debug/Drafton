@@ -674,9 +674,11 @@ fn recognize_part(
         } else {
             Vec::new()
         };
+        let feature_face_indices = defining_face_indices.iter()
+            .chain(constituent_face_indices.iter()).copied().collect::<Vec<_>>();
         let geometry_tolerance_mm = feature_geometry_tolerance_mm(
             source_brep,
-            &defining_face_indices,
+            &feature_face_indices,
             &defining_edge_indices,
             unit_scale_to_mm,
         );
