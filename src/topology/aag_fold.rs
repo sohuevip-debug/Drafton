@@ -317,6 +317,28 @@ fn valid_patch_trim(b:&BRepTopology,g:&BrepAag,id:TopologyId,edges:&BTreeSet<Top
     }
 }
 
+// Validate the actual shared trim on the external host as well as on
+// the transition patch. Unsupported carriers are not treated as evidence.
+fn host_accepts_trim(g:&BrepAag,host:TopologyId,e:TrimEdge)->bool{
+    let Some(node)=g.nodes().get(&host)else{return false;};
+    let t=e.tol.max(4.*node.tolerance);
+    match node.analytic{
+        Some(AnalyticSurface::Plane{origin,normal})=>{
+            e.p.iter().all(|p|dot(sub(*p,origin),normal).abs()<=t)&&
+                e.arc.is_none_or(|(c,a,_)|dot(sub(c,origin),normal).abs()<=t&&norm(cross(a,normal))<=1e-6)
+        }
+        Some(AnalyticSurface::Cylinder{origin,axis,radius})=>{
+            let radial=|p:[f64;3]|norm(cross(sub(p,origin),axis));
+            radius>100.*t&&e.p.iter().all(|p|(radial(*p)-radius).abs()<=t)&&
+                match e.arc{
+                    Some((c,a,r))=>radial(c)<=t&&norm(cross(a,axis))<=1e-6&&(r-radius).abs()<=t,
+                    None=>norm(cross(sub(e.p[1],e.p[0]),axis))<=t,
+                }
+        }
+        _=>false,
+    }
+}
+
 /// Report bounded three-host transition junctions without hiding any face.
 /// Native candidate labels are necessary but not sufficient: verify each
 /// source wire, ownership, internal seams, disk boundary and host chains.
@@ -370,7 +392,7 @@ pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature
                     }{return None;}
                     sharp=Some(kind);
                     for &edge in edges{
-                        if !boundary.insert(edge){return None;}
+                        if !host_accepts_trim(g,host,trim_edge(b,g,edge)?)||!boundary.insert(edge){return None;}
                         contacts.entry(host).or_default().insert(edge);
                     }
                 }
@@ -540,6 +562,10 @@ mod tests{
         let edges=g.face_edges(TopologyId(5)).iter().copied().collect();
         assert!(source_chain(&b,&g,&edges,true));
         assert!(valid_patch_trim(&b,&g,TopologyId(5),&edges));
+        let arc=trim_edge(&b,&g,arcs[0]).unwrap();
+        assert!(host_accepts_trim(&g,TopologyId(1),arc));
+        assert!(!host_accepts_trim(&g,TopologyId(2),arc));
+        assert!(host_accepts_trim(&g,TopologyId(5),arc));
         let mut bad=b.clone();
         bad.edges.iter_mut().find(|e|e.id==arcs[0]).unwrap().range.end=3.*std::f64::consts::FRAC_PI_2;
         let bad_g=BrepAag::index(&bad).unwrap();
