@@ -95,6 +95,7 @@ pub struct Inventory{
     pub bore_groups_complete:bool,
     pub bore_recess_contacts:Vec<super::bore_links::BoreRecessContact>,
     pub bore_recess_contacts_complete:bool,
+    pub resolution:Option<Resolution>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub enum EvidenceGrade{Conflict,SearchIncomplete,Partial,GeometricCandidate}
@@ -115,11 +116,150 @@ pub fn evidence_grades(inv:&Inventory)->Vec<EvidenceGrade>{
             EvidenceGrade::Partial
         }else{EvidenceGrade::GeometricCandidate}
     }).collect();
+    if let Some(res)=&inv.resolution{
+        for (i,d) in res.dispositions.iter().enumerate(){
+            if let Some(g)=grades.get_mut(i){
+                if *d==Disposition::UnresolvedConflict{*g=EvidenceGrade::Conflict;}
+                else if !res.complete&&*g!=EvidenceGrade::Conflict{*g=EvidenceGrade::SearchIncomplete;}
+            }
+        }
+    }
     for r in inv.relations.iter().filter(|r|r.kind==RelationKind::UnresolvedOverlap){
         for i in [r.a,r.b]{if let Some(g)=grades.get_mut(i){*g=EvidenceGrade::Conflict;}}
     }
     grades
 }
+// This view never deletes hypotheses. Only an explicit, conflict-free
+// containment edge may demote a component from the primary inventory.
+// Conflicts propagate to containing parents, not to unrelated siblings.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Disposition{PrimaryCandidate,ContainedComponent,UnresolvedConflict,SearchIncomplete}
+impl Disposition{
+    pub fn label(self)->&'static str{match self{
+        Self::PrimaryCandidate=>"独立候选",Self::ContainedComponent=>"组成证据",
+        Self::UnresolvedConflict=>"冲突保留",Self::SearchIncomplete=>"搜索未完整",
+    }}
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct ConflictGroup{
+    pub members:Vec<usize>,pub shared_faces:Vec<TopologyId>,pub duplicate_parameters:bool,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Resolution{
+    pub dispositions:Vec<Disposition>,pub parents:Vec<Vec<usize>>,
+    pub conflicts:Vec<ConflictGroup>,pub complete:bool,
+}
+pub fn resolve(inv:&Inventory,limit:usize)->Resolution{
+    use Disposition::*;
+    let n=inv.instances.len();
+    let incomplete=||Resolution{dispositions:vec![SearchIncomplete;n],parents:vec![Vec::new();n],
+        conflicts:Vec::new(),complete:false};
+    if !inv.relations_complete{return incomplete();}
+    let mut work=0usize;
+    let mut parents=vec![Vec::new();n];
+    let mut conflicts=vec![BTreeSet::new();n];
+    let mut shared=BTreeMap::<(usize,usize),BTreeSet<TopologyId>>::new();
+    let owned:Vec<_>=inv.instances.iter().map(Instance::owned).collect();
+    let mut blocked:BTreeSet<_>=inv.instances.iter().enumerate()
+        .filter_map(|(i,v)|v.inconsistent_duplicate.then_some(i)).collect();
+    let mut seen=BTreeSet::new();
+    for r in &inv.relations{
+        if work>=limit{return incomplete();}work+=1;
+        if r.a>=n||r.b>=n||r.a==r.b||!seen.insert((r.a.min(r.b),r.a.max(r.b)))||
+            inv.instances[r.a].key.solid!=inv.instances[r.b].key.solid{return incomplete();}
+        match r.kind{
+            RelationKind::Contains=>{
+                if !contains(&inv.instances[r.a],&inv.instances[r.b],&owned[r.a],&owned[r.b]){
+                    return incomplete();
+                }
+                parents[r.b].push(r.a);
+            }
+            RelationKind::UnresolvedOverlap=>{
+                let actual:BTreeSet<_>=owned[r.a].intersection(&owned[r.b]).copied().collect();
+                if actual.is_empty()||actual!=r.shared.iter().copied().collect(){return incomplete();}
+                conflicts[r.a].insert(r.b);conflicts[r.b].insert(r.a);
+                blocked.insert(r.a);blocked.insert(r.b);
+                shared.insert((r.a.min(r.b),r.a.max(r.b)),actual);
+            }
+            RelationKind::SharedSupport=>{}
+        }
+    }
+    // Strict containment (including the special equal-sized seed
+    // refinement) is acyclic. Validate the complete graph nonetheless.
+    let mut remaining:Vec<_>=parents.iter().map(Vec::len).collect();
+    let mut children=vec![Vec::new();n];
+    for (c,ps) in parents.iter_mut().enumerate(){
+        ps.sort_unstable();
+        for &p in ps.iter(){children[p].push(c);}
+    }
+    let mut ready:BTreeSet<_>=(0..n).filter(|&i|remaining[i]==0).collect();
+    let mut count=0;
+    while let Some(i)=ready.pop_first(){
+        count+=1;
+        for &c in &children[i]{
+            if work>=limit{return incomplete();}work+=1;
+            remaining[c]-=1;if remaining[c]==0{ready.insert(c);}
+        }
+    }
+    if count!=n{return incomplete();}
+    // Two incomparable parents of a component are not silently ranked.
+    // If one parent transitively contains the other, retain the hierarchy.
+    for ps in &parents{
+        for (pos,&a) in ps.iter().enumerate(){
+            for &b in &ps[pos+1..]{
+                let (mut reachable,mut stack)=(BTreeSet::new(),vec![a]);
+                let mut found=false;
+                while let Some(i)=stack.pop(){
+                    if work>=limit{return incomplete();}work+=1;
+                    if i==b{found=true;break;}
+                    if reachable.insert(i){stack.extend(parents[i].iter().copied());}
+                }
+                if !found{
+                    reachable.clear();stack.push(b);
+                    while let Some(i)=stack.pop(){
+                        if work>=limit{return incomplete();}work+=1;
+                        if i==a{found=true;break;}
+                        if reachable.insert(i){stack.extend(parents[i].iter().copied());}
+                    }
+                }
+                if !found{blocked.insert(a);blocked.insert(b);conflicts[a].insert(b);conflicts[b].insert(a);}
+            }
+        }
+    }
+    // Every containing ancestor of a blocked component is also unsafe as
+    // a primary candidate. Retain an explicit dependency in the group.
+    let mut stack:Vec<_>=blocked.iter().copied().collect();
+    while let Some(i)=stack.pop(){
+        for &p in &parents[i]{
+            if work>=limit{return incomplete();}work+=1;
+            conflicts[i].insert(p);conflicts[p].insert(i);
+            if blocked.insert(p){stack.push(p);}
+        }
+    }
+    let mut groups=Vec::new();let mut visited=BTreeSet::new();
+    for &start in &blocked{
+        if visited.contains(&start){continue;}
+        let mut stack=vec![start];let mut members=BTreeSet::new();let mut faces=BTreeSet::new();
+        while let Some(i)=stack.pop(){
+            if !visited.insert(i){continue;}
+            members.insert(i);
+            for &j in &conflicts[i]{
+                if work>=limit{return incomplete();}work+=1;
+                if let Some(es)=shared.get(&(i.min(j),i.max(j))){faces.extend(es.iter().copied());}
+                stack.push(j);
+            }
+        }
+        groups.push(ConflictGroup{duplicate_parameters:members.iter().any(|&i|inv.instances[i].inconsistent_duplicate),
+            members:members.into_iter().collect(),shared_faces:faces.into_iter().collect()});
+    }
+    let dispositions=(0..n).map(|i|{
+        if blocked.contains(&i){UnresolvedConflict}
+        else if parents[i].iter().any(|p|!blocked.contains(p)){ContainedComponent}
+        else{PrimaryCandidate}
+    }).collect();
+    Resolution{dispositions,parents,conflicts:groups,complete:true}
+}
+
 fn sorted_unique(ids:&[TopologyId])->Vec<TopologyId>{
     let mut v=ids.to_vec();v.sort_unstable();v.dedup();v
 }

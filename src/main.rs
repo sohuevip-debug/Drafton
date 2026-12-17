@@ -2519,6 +2519,7 @@ impl MyCadApp {
                     if let Some(contacts)=machining::bore_links::recess_contacts(brep,&graph,&inventory,unit_scale,500_000){
                         inventory.bore_recess_contacts=contacts;inventory.bore_recess_contacts_complete=true;
                     }
+                    inventory.resolution=Some(feature_instances::resolve(&inventory,500_000));
                     let native_instances=Arc::new(inventory);
                     let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
                     if !hole_patterns.complete{
@@ -3477,6 +3478,14 @@ impl MyCadApp {
                                             ui.collapsing(format!("#{} {} · Solid {}{}",index+1,v.key.family.label(),v.key.solid.0,
                                                 if v.inconsistent_duplicate{" · 参数冲突"}else{""}),|ui|{
                                                 ui.label(format!("证据分级：{}（不代表加工意图或自动标注许可）",grades[index].label()));
+                                                if let Some(res)=&inventory.resolution{
+                                                    if let Some(d)=res.dispositions.get(index){
+                                                        ui.label(format!("归属状态：{}",d.label()));
+                                                    }
+                                                    if let Some(ps)=res.parents.get(index){
+                                                        if !ps.is_empty(){ui.label(format!("包含父实例：{:?}",ps.iter().map(|i|i+1).collect::<Vec<_>>()));}
+                                                    }
+                                                }
                                                 for (label,faces) in [("定义面",&v.key.defining),("组成面",&v.key.constituent),
                                                     ("支撑面",&v.key.hosts),("底面证据",&v.key.bottom)]{
                                                     ui.horizontal_wrapped(|ui|{
@@ -3495,6 +3504,22 @@ impl MyCadApp {
                                             });
                                         }
                                         if inventory.instances.len()>128{ui.label("仅显示前 128 项；完整实例保留在内存。");}
+                                        if let Some(res)=&inventory.resolution{
+                                            ui.collapsing(format!("冲突分组：{} 组",res.conflicts.len()),|ui|{
+                                                if !res.complete{ui.label("归属搜索未完整，禁止采用部分消解结果。");}
+                                                for group in res.conflicts.iter().take(128){
+                                                    ui.label(format!("成员 {:?}{}",group.members.iter().map(|i|i+1).collect::<Vec<_>>(),
+                                                        if group.duplicate_parameters{" · 参数冲突"}else{""}));
+                                                    ui.horizontal_wrapped(|ui|{
+                                                        for &id in group.shared_faces.iter().take(32){
+                                                            if ui.small_button(format!("Face {}",id.0)).clicked(){
+                                                                selected_projection_source=Some((topology_index,ProjectionSource::Face(id)));
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        }
                                         ui.collapsing(format!("实例关系：{} 项",inventory.relations.len()),|ui|{
                                             for relation in inventory.relations.iter().take(128){
                                                 let label=match relation.kind{
