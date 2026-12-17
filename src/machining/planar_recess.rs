@@ -356,11 +356,60 @@ fn joined_contacts(rows:&mut [(TopologyId,ContactEnds,ContactEnds)],origin:[f64;
     Some(([first.1[0],last.1[1]],[first.2[0],last.2[1]]))
 }
 
+// Recover paired physical contact chains for either a concave floor or a
+// convex mouth. Smooth fillets remain hypotheses, not signed sharp edges.
+fn folded_contact_pair(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
+    first:TopologyId,second:TopologyId,origin:[f64;3],axis:[f64;3],t:f64,sharp:EdgeAdjacencyKind)
+    ->Option<(ContactEnds,ContactEnds,Vec<TopologyId>)>{
+    use crate::topology::aag_fold::{Connection,TransitionKind};
+    let mut ids=Vec::new();
+    let (p,q)=match fold.connection(first,second)?{
+        Connection::Real(edges)=>{
+            if edges.len()!=1||neighbour(g,first,edges[0],sharp)!=Some(second){return None;}
+            let p=edge_points(b,g,edges[0],t)?;(p,p)
+        }
+        Connection::Inferred(bridges)=>{
+            // Separate bridges for the same hosts may be unrelated.
+            // Only a single independently verified native group is joined.
+            if bridges.len()!=1{return None;}
+            let br=&bridges[0];
+            if br.suppressed.is_empty()||br.host_contacts.len()!=2*br.suppressed.len(){return None;}
+            if br.kind==TransitionKind::Chamfer&&br.host_contacts.iter().flat_map(|c|&c.edges)
+                .any(|e|g.dihedrals().get(e)!=Some(&sharp)){return None;}
+            let mut rows=Vec::new();
+            for &id in &br.suppressed{
+                let contact=|host|->Option<ContactEnds>{
+                    let mut cs=br.host_contacts.iter().filter(|c|c.transition==id&&c.neighbor==host);
+                    let c=cs.next()?;
+                    if cs.next().is_some()||c.edges.len()!=1{return None;}
+                    edge_points(b,g,c.edges[0],t)
+                };
+                rows.push((id,contact(first)?,contact(second)?));
+            }
+            let ends=joined_contacts(&mut rows,origin,axis,t)?;
+            // Both host chains must cross the very same physical
+            // seam between each consecutive pair of transition faces.
+            for pair in rows.windows(2){
+                let (a,c)=(&pair[0],&pair[1]);
+                let mut seams=br.internal_seams.iter().filter(|s|
+                    (s.transition==a.0&&s.neighbor==c.0)||(s.transition==c.0&&s.neighbor==a.0));
+                let seam=seams.next()?;
+                if seams.next().is_some()||seam.edges.len()!=1{return None;}
+                let e=g.edge(b,seam.edges[0])?;
+                if a.1[1].0==a.2[1].0||e.vertices.len()!=2||
+                    !e.vertices.contains(&a.1[1].0)||!e.vertices.contains(&a.2[1].0){return None;}
+            }
+            ids.extend(br.suppressed.iter().copied());
+            ends
+        }
+    };
+    Some((ordered_contact(p,origin,axis,t)?,ordered_contact(q,origin,axis,t)?,ids))
+}
+
 // The folded graph supplies adjacency only. Physical contact edges on both
 // hosts must still support the same straight longitudinal interval.
 pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,scale:f64)
     ->Vec<crate::topology::topology_features::TopoGeomFeature>{
-    use crate::topology::aag_fold::{Connection,TransitionKind};
     use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
     use EdgeAdjacencyKind::Concave;
     if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.{return Vec::new();}
@@ -384,47 +433,7 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 // A supported wall connection returns its longitudinal interval,
                 // source transition IDs and the sign of wall elevation.
                 let support=|wall:TopologyId,wall_x:f64|->Option<([f64;2],Vec<TopologyId>,f64,f64)>{
-                    let mut ids=Vec::new();
-                    let (p,q)=match fold.connection(floor,wall)?{
-                        Connection::Real(edges)=>{
-                            if edges.len()!=1||neighbour(g,floor,edges[0],Concave)!=Some(wall){return None;}
-                            let p=edge_points(b,g,edges[0],t)?;(p,p)
-                        }
-                        Connection::Inferred(bridges)=>{
-                            // Separate bridges for the same hosts may be unrelated.
-                            // Only a single independently verified native group is joined.
-                            if bridges.len()!=1{return None;}
-                            let br=&bridges[0];
-                            if br.suppressed.is_empty()||br.host_contacts.len()!=2*br.suppressed.len(){return None;}
-                            if br.kind==TransitionKind::Chamfer&&br.host_contacts.iter().flat_map(|c|&c.edges)
-                                .any(|e|g.dihedrals().get(e)!=Some(&Concave)){return None;}
-                            let mut rows=Vec::new();
-                            for &id in &br.suppressed{
-                                let contact=|host|->Option<ContactEnds>{
-                                    let mut cs=br.host_contacts.iter().filter(|c|c.transition==id&&c.neighbor==host);
-                                    let c=cs.next()?;
-                                    if cs.next().is_some()||c.edges.len()!=1{return None;}
-                                    edge_points(b,g,c.edges[0],t)
-                                };
-                                rows.push((id,contact(floor)?,contact(wall)?));
-                            }
-                            let ends=joined_contacts(&mut rows,f.origin,y,t)?;
-                            // Both host chains must cross the very same physical
-                            // seam between each consecutive pair of transition faces.
-                            for pair in rows.windows(2){
-                                let (a,c)=(&pair[0],&pair[1]);
-                                let mut seams=br.internal_seams.iter().filter(|s|
-                                    (s.transition==a.0&&s.neighbor==c.0)||(s.transition==c.0&&s.neighbor==a.0));
-                                let seam=seams.next()?;
-                                if seams.next().is_some()||seam.edges.len()!=1{return None;}
-                                let e=g.edge(b,seam.edges[0])?;
-                                if a.1[1].0==a.2[1].0||e.vertices.len()!=2||
-                                    !e.vertices.contains(&a.1[1].0)||!e.vertices.contains(&a.2[1].0){return None;}
-                            }
-                            ids.extend(br.suppressed.iter().copied());
-                            ends
-                        }
-                    };
+                    let (p,q,ids)=folded_contact_pair(b,g,fold,floor,wall,f.origin,y,t,Concave)?;
                     let mut span=p.map(|(_,p)|dot(sub(p,f.origin),y));span.sort_by(f64::total_cmp);
                     let mut ws=q.map(|(_,p)|dot(sub(p,f.origin),y));ws.sort_by(f64::total_cmp);
                     if span[1]-span[0]<=200.*t||!near(span[0],ws[0],t)||!near(span[1],ws[1],t){return None;}
