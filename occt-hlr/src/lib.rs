@@ -1,0 +1,100 @@
+#[cxx::bridge(namespace = "drafton_hlr")]
+mod ffi {
+    unsafe extern "C++" {
+        include!("occt_hlr/include/hlr.h");
+        fn project_brep(
+            brep: &[u8],
+            dx: f64, dy: f64, dz: f64,
+            ux: f64, uy: f64, uz: f64,
+            chord_tolerance: f64,
+            angular_tolerance: f64,
+        ) -> Result<Vec<f64>>;
+    }
+}
+
+/// One exact OCCT HLR curve. Source indices refer to the unique source-edge
+/// and source-face traversal orders returned by Cadrum for the same B-Rep.
+#[derive(Clone, Debug)]
+pub struct Curve {
+    pub source_kind: SourceKind,
+    pub source_index: usize,
+    pub class: CurveClass,
+    pub points: Vec<[f64; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind { Edge, Face }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveClass {
+    VisibleSharp,
+    HiddenSharp,
+    VisibleSmooth,
+    VisibleOutline,
+    HiddenOutline,
+}
+
+pub fn project(
+    brep: &[u8],
+    direction: [f64; 3],
+    up: [f64; 3],
+    chord_tolerance: f64,
+    angular_tolerance: f64,
+) -> Result<Vec<Curve>, String> {
+    if brep.is_empty() { return Err("OCCT HLR received an empty B-Rep payload".into()); }
+    if !direction.iter().chain(up.iter()).all(|v| v.is_finite()) {
+        return Err("OCCT HLR camera vectors must be finite".into());
+    }
+    if !chord_tolerance.is_finite() || chord_tolerance <= 0.0
+        || !angular_tolerance.is_finite() || angular_tolerance <= 0.0 {
+        return Err("OCCT HLR approximation tolerances must be positive and finite".into());
+    }
+    let raw = ffi::project_brep(
+        brep, direction[0], direction[1], direction[2],
+        up[0], up[1], up[2], chord_tolerance, angular_tolerance,
+    ).map_err(|e| e.to_string())?;
+    let mut curves = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        if raw.len() - cursor < 4 { return Err("OCCT HLR returned a truncated curve header".into()); }
+        let kind = raw[cursor] as u8; cursor += 1;
+        let source_index = raw[cursor] as usize; cursor += 1;
+        let class = match raw[cursor] as u8 {
+            0 => CurveClass::VisibleSharp,
+            1 => CurveClass::HiddenSharp,
+            2 => CurveClass::VisibleSmooth,
+            3 => CurveClass::VisibleOutline,
+            4 => CurveClass::HiddenOutline,
+            value => return Err(format!("OCCT HLR returned unknown curve class {value}")),
+        }; cursor += 1;
+        let count = raw[cursor] as usize; cursor += 1;
+        if kind > 1 || count < 2 || raw.len() - cursor < count * 2 {
+            return Err("OCCT HLR returned invalid source identity or point count".into());
+        }
+        let mut points = Vec::with_capacity(count);
+        for pair in raw[cursor..cursor + count * 2].chunks_exact(2) {
+            if !pair[0].is_finite() || !pair[1].is_finite() {
+                return Err("OCCT HLR returned non-finite projected coordinates".into());
+            }
+            points.push([pair[0], pair[1]]);
+        }
+        cursor += count * 2;
+        curves.push(Curve {
+            source_kind: if kind == 0 { SourceKind::Edge } else { SourceKind::Face },
+            source_index, class, points,
+        });
+    }
+    Ok(curves)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_camera_and_tolerances_before_ffi() {
+        assert!(project(&[1], [0.0; 3], [0.0; 3], 0.01, 0.1).is_err());
+        assert!(project(&[1], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.0, 0.1).is_err());
+        assert!(project(&[], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.01, 0.1).is_err());
+    }
+}
