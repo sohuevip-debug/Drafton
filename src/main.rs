@@ -2190,7 +2190,7 @@ impl MyCadApp {
                                     geometry_id: Some(geometry_id),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
-                                    projection_views: Arc::new(projection_views.clone()),
+                                    projection_views: projection_views.clone(),
                                     candidate_count: 0,
                                     rejected_candidate_count: 0,
                                     recognizer_failure_count: 1,
