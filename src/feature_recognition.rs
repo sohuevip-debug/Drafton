@@ -1302,8 +1302,16 @@ pub enum ProjectionSource {
     Face(TopologyId),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProjectionCurveId {
+    pub view: ProjectionView,
+    pub source: ProjectionSource,
+    pub segment_index: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct BRepProjectedCurve {
+    pub id: ProjectionCurveId,
     pub source: ProjectionSource,
     /// Deterministic segment ordinal within one source entity and camera.
     pub segment_index: usize,
@@ -1343,6 +1351,7 @@ fn project_part_view_with_source(
         };
         let segment_index = segment_counts.entry(source).or_default();
         curves.push(BRepProjectedCurve {
+            id: ProjectionCurveId { view, source, segment_index: *segment_index },
             source,
             segment_index: *segment_index,
             visible: piece.visible,
