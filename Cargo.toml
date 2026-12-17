@@ -13,6 +13,7 @@ path = "src/main.rs"
 members = [
     ".",
     "cad-ir-consumer",
+    "occt-hlr",
 ]
 exclude = ["cad-IR"]
 resolver = "3"
@@ -31,8 +32,10 @@ wgpu = "30"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 rfd = "0.18.0"
 cadrum = { workspace = true }
+occt-hlr = { workspace = true }
 cad-ir = { workspace = true }
 cad-ir-consumer = { path = "cad-ir-consumer" }
+occt-hlr = { path = "occt-hlr" }
 # Draftwright's B-Rep manufacturing-feature recogniser; CLI/presentation features are not needed.
 quiddity = { version = "=0.7.3", default-features = false }
 # Use the same exact B-rep projection kernel as Draftwright; source origins are retained
