@@ -13,7 +13,7 @@ fn main() {
     };
     let crt_static = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default().contains("crt-static");
     let target_name = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        format!("{target}-{}", if crt_static { "MT" } else { "MD" })
+        format!("{target}-{}", if crt_static { "MT" } else { "MD" }).replace('-', "_")
     } else { target.replace('-', "_") };
     let root = env::var_os("OCCT_ROOT").map(PathBuf::from)
         .unwrap_or_else(|| target_dir.join(format!("occt-8_0_2_rev0-{target_name}")));
