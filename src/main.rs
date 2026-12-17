@@ -107,7 +107,7 @@ fn project_geometry_views(
 ) -> Vec<ModelProjectionView> {
     let Some(native) = native else {
         diagnostics.push(format!(
-            "Geometry {}：没有恢复出带 CAD-IR 拓扑映射的 OCCT 精确实体；为避免退回网格或近似投影，本轮不生成工程视图。",
+            "Geometry {}：没有恢复出带 CAD-IR 拓扑映射的 OCCT 精确实体/壳体；为避免退回网格或近似投影，本轮不生成工程视图。",
             geometry_id.0
         ));
         return Vec::new();
