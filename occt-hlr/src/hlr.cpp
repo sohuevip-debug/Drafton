@@ -19,6 +19,7 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Solid.hxx>
 #include <BRep_Builder.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
