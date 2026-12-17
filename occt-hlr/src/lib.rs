@@ -92,6 +92,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn runs_exact_occt_hlr_on_a_native_box_brep() {
+        let solid = cadrum::Solid::cube(
+            cadrum::DVec3::ZERO,
+            cadrum::DVec3::splat(10.0),
+        );
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&solid], &mut payload).unwrap();
+        let curves = project(
+            &payload,
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            0.02,
+            0.08,
+        ).unwrap();
+        assert!(!curves.is_empty(), "native OCCT HLR must return projected curves");
+        assert!(curves.iter().all(|curve| curve.points.len() >= 2));
+        assert!(curves.iter().any(|curve| matches!(
+            curve.class,
+            CurveClass::VisibleSharp | CurveClass::VisibleOutline
+        )));
+    }
+
+    #[test]
     fn rejects_invalid_camera_and_tolerances_before_ffi() {
         assert!(project(&[1], [0.0; 3], [0.0; 3], 0.01, 0.1).is_err());
         assert!(project(&[1], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.0, 0.1).is_err());
