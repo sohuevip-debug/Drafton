@@ -284,6 +284,44 @@ pub fn consume(document: &Document) -> Result<ConsumedScene, Vec<ValidationError
         }
     }
 
+    if scene.models.is_empty() {
+        let geometry_count = document.geometries.len();
+        let definition_count = document.product_definitions.len();
+        let occurrence_count = document.occurrences.len();
+        let node_count = document.nodes.len();
+        scene.diagnostics.push(format!(
+            "IR consumer produced zero viewport models: {} product definitions, {} occurrences, {} legacy nodes, {} geometry records. The document parsed, but no geometry reached a usable display mesh.",
+            definition_count, occurrence_count, node_count, geometry_count,
+        ));
+        for definition in &document.product_definitions {
+            if definition.geometries.is_empty() {
+                scene.diagnostics.push(format!(
+                    "Product definition {:?} ('{}', {:?}) has no directly attached geometry.",
+                    definition.id,
+                    definition.name.as_deref().unwrap_or("unnamed"),
+                    definition.kind,
+                ));
+            }
+        }
+        for (geometry_id, geometry) in &document.geometries {
+            scene.diagnostics.push(format!(
+                "Unconsumed geometry {:?} ('{}'): {:?}.",
+                geometry_id,
+                geometry.name.as_deref().unwrap_or("unnamed"),
+                match &geometry.data {
+                    GeometryData::TriangleMesh(_) => "TriangleMesh",
+                    GeometryData::FacetedMesh { .. } => "FacetedMesh",
+                    GeometryData::MorphTargetMesh { .. } => "MorphTargetMesh",
+                    GeometryData::Primitive(_) => "Primitive",
+                    GeometryData::FacetedSurface(_) => "FacetedSurface",
+                    GeometryData::Parametric(_) => "Parametric",
+                    GeometryData::BRep(_) => "BRep",
+                    GeometryData::Hybrid { .. } => "Hybrid",
+                },
+            ));
+        }
+    }
+
     if document.units == UnitSystem::Unknown {
         scene.diagnostics.push(concat!(
             "Document length units are unknown; coordinates were passed through unchanged. ",
@@ -1520,12 +1558,26 @@ fn materialize_exact_geometry_mesh(
                 GeometryData::BRep(brep) | GeometryData::Hybrid{brep,..} => brep,
                 _ => return None,
             };
-            let tessellated = cad_ir::brep_tessellate::tessellate_brep(
-                brep,&cad_ir::brep_tessellate::TessellationOptions::default())?;
+            let Some(tessellated) = cad_ir::brep_tessellate::tessellate_brep(
+                brep,&cad_ir::brep_tessellate::TessellationOptions::default()) else {
+                scene.diagnostics.push(format!(
+                    "Geometry {:?}: kernel-neutral B-Rep display tessellation failed; no viewport mesh was produced.",
+                    geometry_id,
+                ));
+                return None;
+            };
             let tri_count=tessellated.indices.len()/3;
             let vertices=tessellated.positions.iter().map(|p|DVec3::from_array(*p)).collect::<Vec<_>>();
             let normals=tessellated.normals.iter().map(|n|DVec3::from_array(*n)).collect::<Vec<_>>();
-            if vertices.is_empty() || normals.len()!=vertices.len() || tri_count==0 {return None;}
+            let indices_are_valid = tessellated.indices.len()%3==0
+                && tessellated.indices.iter().all(|index|(*index as usize)<vertices.len());
+            if vertices.is_empty() || normals.len()!=vertices.len() || tri_count==0 || !indices_are_valid {
+                scene.diagnostics.push(format!(
+                    "Geometry {:?}: kernel-neutral B-Rep tessellation returned unusable buffers ({} vertices, {} normals, {} indices); geometry was not submitted to the viewport.",
+                    geometry_id, vertices.len(), normals.len(), tessellated.indices.len(),
+                ));
+                return None;
+            }
             occt_mesh_cache.insert(geometry_id,cadrum::Mesh {
                 vertices,normals,
                 indices:tessellated.indices.iter().map(|i|*i as usize).collect(),
@@ -2102,4 +2154,128 @@ fn visit_occurrence(
 
     hierarchy.pop();
     hierarchy_keys.pop();
+}
+
+
+#[cfg(test)]
+mod occurrence_viewport_transform_tests {
+    use super::*;
+    use cad_ir::{
+        GeometryData, MeshQuality, ProductDefinitionKind, SourceDocument, TriangleMesh,
+    };
+    use cad_ir::import::DocumentBuilder;
+
+    fn translation(x: f64, y: f64, z: f64) -> Transform {
+        Transform::from_column_major([
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            x, y, z, 1.0,
+        ])
+    }
+
+    #[test]
+    fn nested_rotated_occurrence_places_local_mesh_once_in_document_space() {
+        let source = cad_ir::SourceDocument {
+            format: cad_ir::SourceFormat::InventorIam,
+            file_name: "nested-placement.iam".into(),
+            source_path: None,
+            source_version: None,
+        };
+        let mut builder = DocumentBuilder::new(source);
+        builder.set_units(UnitSystem::Millimeter);
+
+        let root_definition = builder.add_definition(
+            ProductDefinitionKind::Assembly, Some("root".into()), None,
+        ).unwrap();
+        let subassembly_definition = builder.add_definition(
+            ProductDefinitionKind::Assembly, Some("subassembly".into()), None,
+        ).unwrap();
+        let part_definition = builder.add_definition(
+            ProductDefinitionKind::Part, Some("part".into()), None,
+        ).unwrap();
+
+        let geometry = builder.add_geometry(
+            Some("triangle".into()),
+            None,
+            GeometryData::TriangleMesh(TriangleMesh {
+                positions: vec![[2.0, 3.0, 4.0], [3.0, 3.0, 4.0], [2.0, 4.0, 4.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                indices: vec![0, 1, 2],
+                source_face_ids: vec![7],
+                triangle_materials: vec![None],
+                edges: Vec::new(),
+                quality: MeshQuality::default(),
+                lods: Vec::new(),
+            }),
+        ).unwrap();
+        builder.attach_geometry(part_definition, geometry).unwrap();
+
+        let root = builder.add_root_occurrence(
+            root_definition, Some("root".into()), Transform::IDENTITY, None,
+        ).unwrap();
+        let parent = Transform::from_column_major([
+            0.0, 1.0, 0.0, 0.0,
+            -1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            100.0, 20.0, 0.0, 1.0,
+        ]);
+        let subassembly = builder.add_child_occurrence(
+            root, subassembly_definition, Some("rotated subassembly".into()), parent, None,
+        ).unwrap();
+        builder.add_child_occurrence(
+            subassembly, part_definition, Some("translated part".into()),
+            translation(30.0, 0.0, 5.0), None,
+        ).unwrap();
+
+        let document = builder.finish_validated().unwrap();
+        let scene = consume(&document).unwrap();
+        assert_eq!(scene.models.len(), 1);
+        let actual = scene.models[0].mesh.vertices[0];
+        let expected = DVec3::new(97.0, 52.0, 9.0);
+        assert!(
+            actual.distance(expected) < 1.0e-9,
+            "nested placement was not composed exactly once: actual={actual:?}, expected={expected:?}",
+        );
+        assert!(scene.models[0].bounds[0].distance(DVec3::new(96.0, 52.0, 9.0)) < 1.0e-9);
+        assert!(scene.models[0].bounds[1].distance(DVec3::new(97.0, 53.0, 9.0)) < 1.0e-9);
+    }
+
+    #[test]
+    fn repeated_definition_keeps_independent_instance_positions() {
+        let source = SourceDocument {
+            format: SourceFormat::InventorIam,
+            file_name: "repeated.iam".into(),
+            source_path: None,
+            source_version: None,
+        };
+        let mut builder = DocumentBuilder::new(source);
+        builder.set_units(UnitSystem::Millimeter);
+        let root_definition = builder.add_definition(ProductDefinitionKind::Assembly, None, None).unwrap();
+        let part_definition = builder.add_definition(ProductDefinitionKind::Part, None, None).unwrap();
+        let geometry = builder.add_geometry(
+            None, None,
+            GeometryData::TriangleMesh(TriangleMesh {
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                indices: vec![0, 1, 2],
+                source_face_ids: vec![1],
+                triangle_materials: vec![None],
+                edges: Vec::new(),
+                quality: MeshQuality::default(),
+                lods: Vec::new(),
+            }),
+        ).unwrap();
+        builder.attach_geometry(part_definition, geometry).unwrap();
+        let root = builder.add_root_occurrence(root_definition, None, Transform::IDENTITY, None).unwrap();
+        builder.add_child_occurrence(root, part_definition, Some("left".into()), translation(10.0, 0.0, 0.0), None).unwrap();
+        builder.add_child_occurrence(root, part_definition, Some("right".into()), translation(40.0, 0.0, 0.0), None).unwrap();
+
+        let document = builder.finish_validated().unwrap();
+        let scene = consume(&document).unwrap();
+        assert_eq!(scene.models.len(), 2);
+        let mut x_positions = scene.models.iter().map(|model| model.mesh.vertices[0].x).collect::<Vec<_>>();
+        x_positions.sort_by(f64::total_cmp);
+        assert_eq!(x_positions, vec![10.0, 40.0]);
+    }
 }
