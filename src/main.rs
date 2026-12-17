@@ -2425,6 +2425,7 @@ impl MyCadApp {
 
     fn draw_feature_recognition_results(&mut self, ui: &mut egui::Ui) {
         let mut selected_result = None;
+        let mut selected_topology_feature = None;
         let mut clear_highlights = false;
         egui::CollapsingHeader::new("B-Rep 特征识别")
             .default_open(true)
@@ -2466,10 +2467,17 @@ impl MyCadApp {
                         }
                     });
                     if let Some(selected_model) = self.selected_model {
-                        if let Some(topology) = self.geometry_topology_results.iter()
-                            .find(|item| item.model_index == selected_model)
-                        {
-                            egui::CollapsingHeader::new("几何与拓扑特征").default_open(true).show(ui, |ui| {
+                        let topology_items: Vec<_> = self.geometry_topology_results.iter().enumerate()
+                            .filter(|(_, item)| item.model_index == selected_model)
+                            .collect();
+                        if topology_items.is_empty() {
+                            ui.label(egui::RichText::new("当前构件没有可用的精确 B-Rep 拓扑；Mesh-only 几何已跳过。").weak());
+                        }
+                        for (topology_index, topology) in topology_items {
+                            egui::CollapsingHeader::new(format!(
+                                "几何与拓扑特征 · Geometry {}",
+                                topology.geometry_id.map_or_else(|| "STEP".into(), |id| id.0.to_string())
+                            )).default_open(true).show(ui, |ui| {
                                 draw_geometry_topology_summary(
                                     ui,
                                     &topology.summary,
@@ -2479,20 +2487,36 @@ impl MyCadApp {
                                 );
                                 if !topology.topo_features.is_empty() {
                                     ui.separator();
-                                    ui.label(egui::RichText::new(format!("可溯源拓扑几何实体：{} 项", topology.topo_features.len())).strong());
-                                    for group in ["曲面类型", "曲线类型", "边界与轮廓", "拓扑连接"] {
-                                        let items: Vec<_> = topology.topo_features.iter()
-                                            .filter(|feature| feature.kind.group() == group)
+                                    ui.label(egui::RichText::new(format!("可溯源拓扑与几何关系：{} 项（点击条目精确定位）", topology.topo_features.len())).strong());
+                                    for group in [
+                                        "曲面类型", "曲线类型", "边界与轮廓",
+                                        "面邻接与二面角", "几何关系", "过渡特征",
+                                    ] {
+                                        let items: Vec<_> = topology.topo_features.iter().enumerate()
+                                            .filter(|(_, feature)| feature.kind.group() == group)
                                             .collect();
                                         if items.is_empty() { continue; }
                                         ui.collapsing(format!("{}（{}）", group, items.len()), |ui| {
-                                            for feature in items {
-                                                ui.label(format!(
-                                                    "{}  {} #{}",
-                                                    feature.kind.label(),
-                                                    feature.entity_kind,
-                                                    feature.entity_id.0,
-                                                ));
+                                            for (feature_index, feature) in items {
+                                                let related = if feature.related_entity_ids.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    format!(" ↔ {}", feature.related_entity_ids.iter()
+                                                        .map(|id| id.0.to_string()).collect::<Vec<_>>().join(","))
+                                                };
+                                                let label = format!(
+                                                    "{}  {} #{}{}",
+                                                    feature.kind.label(), feature.entity_kind,
+                                                    feature.entity_id.0, related,
+                                                );
+                                                if ui.selectable_label(
+                                                    self.feature_highlight_face_ids.get(&selected_model).is_some_and(|ids| {
+                                                        feature.entity_kind == "Face" && ids.contains(&feature.entity_id.0)
+                                                    }),
+                                                    label,
+                                                ).clicked() {
+                                                    selected_topology_feature = Some((topology_index, feature_index));
+                                                }
                                                 ui.label(egui::RichText::new(&feature.detail).small().weak());
                                             }
                                         });
@@ -2501,8 +2525,6 @@ impl MyCadApp {
                                     ui.label(egui::RichText::new("当前输入路径尚未提供可溯源的 CAD-IR 拓扑实体明细。").weak().small());
                                 }
                             });
-                        } else {
-                            ui.label(egui::RichText::new("当前构件没有可用的精确 B-Rep 拓扑；Mesh-only 几何已跳过。").weak());
                         }
                     }
                     if self.feature_results.is_empty() {
@@ -2591,6 +2613,9 @@ impl MyCadApp {
         }
         if let Some(index) = selected_result {
             self.select_feature_result(index);
+        }
+        if let Some((topology_index, feature_index)) = selected_topology_feature {
+            self.select_topology_feature(topology_index, feature_index);
         }
     }
 
