@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn open_fillet_shell_retains_smooth_edges() {
+        let cube = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0));
+        let rounded = cube.fillet_edges(1.0, cube.iter_edge()).expect("fillet fixture");
+        let count = rounded.iter_face().count();
+        assert!(count > 2);
+        let shell = cadrum::Shell::sew(rounded.iter_face().take(count - 1), 1.0e-7).unwrap();
+        let mut payload = Vec::new();
+        cadrum::Shell::write_brep([&shell], &mut payload).unwrap();
+        let kinds = classify_shell_edges(&payload).unwrap();
+        assert!(kinds.contains(&3), "smooth boundaries: {kinds:?}");
+        assert!(kinds.iter().all(|&kind| kind == 0 || kind == 3));
+    }
+
+    #[test]
     fn native_dihedral_box_edges_are_convex() {
         let solid = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0));
         let mut payload = Vec::new();

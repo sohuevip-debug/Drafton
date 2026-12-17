@@ -3142,6 +3142,27 @@ mod tests {
     }
 
     #[test]
+    fn native_face_pair_summary_does_not_merge_conflicting_edge_classes() {
+        let mut brep = two_edge_transition_brep([1.0, 0.0, 0.0]);
+        let mut second = brep.faces[0].clone();
+        second.id = TopologyId(11);
+        brep.faces.push(second);
+        let mut summary = summarize_raw_cad_ir_topology(&brep);
+        assert_eq!(summary.adjacency_pairs, 1);
+        let mut edges = BTreeMap::from([
+            (TopologyId(4), EdgeAdjacencyKind::Convex),
+            (TopologyId(5), EdgeAdjacencyKind::Concave),
+        ]);
+        apply_native_adjacencies(&brep, &mut summary, &edges);
+        assert_eq!(summary.unknown_adjacencies, 1);
+        assert_eq!(summary.convex_adjacencies, 0);
+        edges.insert(TopologyId(5), EdgeAdjacencyKind::Convex);
+        apply_native_adjacencies(&brep, &mut summary, &edges);
+        assert_eq!(summary.convex_adjacencies, 1);
+        assert_eq!(summary.unknown_adjacencies, 0);
+    }
+
+    #[test]
     fn raw_topology_report_survives_unconvertible_brep() {
         let empty = BRepTopology {
             vertices: Vec::new(), edges: Vec::new(), wires: Vec::new(), loops: Vec::new(),
