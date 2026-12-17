@@ -172,16 +172,19 @@ pub fn recognize(brep:&BRepTopology,g:&BrepAag,inv:&Inventory,scale:f64)->Patter
             return Patterns{complete:false,..Patterns::default()};
         }
         work+=group.len()*group.len();
+        let mut eq=vec![Vec::<usize>::new();group.len()];
+        for i in 0..group.len(){for j in i+1..group.len(){
+            if equivalent(&group[i],&group[j]){eq[i].push(j);eq[j].push(i);}
+        }}
         let mut assigned=BTreeSet::new();
         for i in 0..group.len(){
             if assigned.contains(&i){continue;}
-            let members:Vec<_>=(0..group.len()).filter(|&j|equivalent(&group[i],&group[j])).collect();
-            // No transitive tolerance clustering. If any outside member
-            // touches this equivalence cluster or internal pair differs, reject.
-            let ambiguous=members.iter().any(|&a|members.iter().any(|&b|!equivalent(&group[a],&group[b]))||
-                (0..group.len()).any(|b|!members.contains(&b)&&equivalent(&group[a],&group[b])));
-            if ambiguous||members.iter().any(|j|assigned.contains(j)){assigned.extend(members);out.skipped+=1;continue;}
-            assigned.extend(members.iter().copied());
+            let mut pending=vec![i];let mut members=Vec::new();
+            while let Some(j)=pending.pop(){if assigned.insert(j){members.push(j);pending.extend(eq[j].iter().copied());}}
+            members.sort_unstable();
+            // A tolerance-connected cluster must be a clique. Do not split
+            // it arbitrarily and silently accept a competing subcluster.
+            if members.iter().any(|&j|eq[j].len()+1!=members.len()){out.skipped+=1;continue;}
             if members.len()<3{continue;}
             let mut instance_ids:Vec<_>=members.iter().map(|&j|group[j].instance).collect();instance_ids.sort_unstable();instance_ids.dedup();
             if instance_ids.len()!=members.len()||seen.contains(&instance_ids){continue;}
@@ -206,6 +209,51 @@ mod tests{
     use super::*;
     const N:[f64;3]=[0.0,0.0,1.0];
     #[test]
+    fn through_hole_two_mouths_are_deduplicated_and_inner_rim_required(){
+        use cad_ir::topology::{BRepFace,BRepEdge,BRepWire,BRepShell,BRepSolid,SurfaceGeometry,
+            Point3,Direction3,ParameterRange,Orientation,WireRole};
+        use crate::feature_instances::{Instance,InstanceKey,Relation};
+        let mut edges=Vec::new();let mut wires=Vec::new();let mut faces=Vec::new();
+        let mut instances=Vec::new();
+        let make_edge=|id:u64,x:f64,z:f64|BRepEdge{id:TopologyId(id),vertices:Vec::new(),
+            curve:CurveGeometry::Circle{center:Point3([x,0.,z]),axis:Direction3(N),radius:1.},
+            range:ParameterRange{start:0.,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1e-7,is_closed:true};
+        let make_wire=|id:u64,e:u64|BRepWire{id:TopologyId(id),edges:vec![TopologyId(e)],edge_uses:Vec::new(),is_closed:true};
+        let make_face=|id:u64,ws:Vec<TopologyId>,roles:Vec<WireRole>,surface:SurfaceGeometry|BRepFace{
+            id:TopologyId(id),wires:ws,wire_roles:roles,edge_curves:Vec::new(),uv_bounds:None,u_periodic:id<4,v_periodic:false,
+            surface,orientation:Orientation::Forward,tolerance:1e-7,material_index:None};
+        let mut lower=Vec::new();let mut upper=Vec::new();
+        for i in 0..3u64{
+            let x=i as f64*5.;let id=i+1;
+            let e=10+i*2;edges.push(make_edge(e,x,0.));edges.push(make_edge(e+1,x,4.));
+            wires.push(make_wire(100+e,e));wires.push(make_wire(101+e,e+1));
+            lower.push(TopologyId(100+e));upper.push(TopologyId(101+e));
+            faces.push(make_face(id,vec![TopologyId(100+e),TopologyId(101+e)],vec![WireRole::Outer;2],
+                SurfaceGeometry::Cylinder{origin:Point3([x,0.,0.]),axis:Direction3(N),radius:1.}));
+            instances.push(Instance{key:InstanceKey{family:Family::BoreWall,solid:TopologyId(91),
+                defining:vec![TopologyId(id)],constituent:Vec::new(),hosts:Vec::new(),bottom:Vec::new()},
+                parameters:serde_json::json!({"bore_kind":"through","interior_clear_sampled":true,
+                    "diameter_mm":2.,"axial_span_mm":4.,"tolerance_mm":1e-7,"center_mm":[x,0.,2.],
+                    "axis":N,"end_conditions":["open","open"]}),evidence:vec![i as usize],inconsistent_duplicate:false});
+        }
+        faces.push(make_face(20,lower,vec![WireRole::Inner;3],SurfaceGeometry::Plane{origin:Point3([0.;3]),normal:Direction3(N)}));
+        faces.push(make_face(21,upper,vec![WireRole::Inner;3],SurfaceGeometry::Plane{origin:Point3([0.,0.,4.]),normal:Direction3(N)}));
+        // Minimal incidence fixture, not a physically complete plate.
+        let mut brep=BRepTopology{vertices:Vec::new(),edges,wires,faces,loops:Vec::new(),coedges:Vec::new(),
+            shells:vec![BRepShell{id:TopologyId(90),faces:[1,2,3,20,21].into_iter().map(TopologyId).collect(),is_closed:true}],
+            solids:vec![BRepSolid{id:TopologyId(91),shells:vec![TopologyId(90)]}],regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()};
+        let mut inv=Inventory{instances,relations_complete:true,..Inventory::default()};
+        let check=|b:&BRepTopology,i:&Inventory|recognize(b,&BrepAag::index(b).unwrap(),i,1.);
+        let found=check(&brep,&inv);
+        assert_eq!(found.groups.len(),1);assert_eq!(found.groups[0].members,vec![0,1,2]);
+        inv.relations.push(Relation{a:0,b:1,kind:RelationKind::UnresolvedOverlap,shared:vec![]});
+        assert!(check(&brep,&inv).groups.is_empty());
+        inv.relations.clear();
+        brep.faces[3].wire_roles[0]=WireRole::Outer;
+        brep.faces[4].wire_roles[0]=WireRole::Outer;
+        assert!(check(&brep,&inv).groups.is_empty());
+    }
+    #[test]
     fn linear_requires_full_equal_pitch(){
         let p=[[0.,0.,0.],[5.,0.,0.],[10.,0.,0.],[15.,0.,0.]];
         assert_eq!(layout(&p,N,2.,1e-6),Some(Layout::Linear{pitch:5.}));
@@ -223,7 +271,7 @@ mod tests{
     fn circular_requires_full_even_orbit_and_coplanarity(){
         let p:Vec<_>=(0..6).map(|i|{let a=i as f64*std::f64::consts::TAU/6.;[10.+8.*a.cos(),20.+8.*a.sin(),3.]}).collect();
         let Some(Layout::Circular{center,pitch_circle_diameter,angle_deg})=layout(&p,N,2.,1e-6)else{panic!("missing circle");};
-        assert!(norm(sub(center,[10.,20.,3.]))<1e-6);assert!((pitch_circle_diameter-16.).abs()<1e-6);assert_eq!(angle_deg,60.);
+        assert!(norm(sub(center,[10.,20.,3.]))<1e-6);assert!((pitch_circle_diameter-16.).abs()<1e-6);assert!((angle_deg-60.).abs()<1e-9);
         assert!(layout(&p[..5],N,2.,1e-6).is_none());
         let mut q=p.clone();q[1][2]+=0.01;assert!(layout(&q,N,2.,1e-6).is_none());
     }

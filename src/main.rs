@@ -546,6 +546,7 @@ struct ModelGeometryTopology {
     aag: Option<Arc<brep_aag::BrepAag>>,
     folded_aag: Option<Arc<aag_fold::FoldedAag>>,
     native_instances: Option<Arc<feature_instances::Inventory>>,
+    hole_patterns: Option<Arc<hole_patterns::Patterns>>,
     topo_features: Vec<topology_features::TopoGeomFeature>,
     supporting_evidence: Arc<Vec<feature_recognition::SupportingEvidenceRecord>>,
     projection_views: Arc<Vec<ModelProjectionView>>,
@@ -2433,6 +2434,7 @@ impl MyCadApp {
                                     aag: Some(graph.clone()),
                                     folded_aag: None,
                                     native_instances: None,
+                                    hole_patterns: None,
                                 summary: summary.clone(),
                                 topo_features: topo_features.clone(),
                                 supporting_evidence: Arc::new(Vec::new()),
@@ -2493,6 +2495,10 @@ impl MyCadApp {
                         }
                     }).unwrap_or_default();
                     let native_instances=Arc::new(feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000));
+                    let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
+                    if !hole_patterns.complete{
+                        diagnostics.push(format!("Geometry {}：孔阵列搜索未完整完成，不发布部分阵列。",geometry_id.0));
+                    }
                     if !native_instances.relations_complete{
                         diagnostics.push(format!("Geometry {}：原生实例关系搜索超限；未发布部分关系，不可用于自动标注。",geometry_id.0));
                     }
@@ -2554,6 +2560,7 @@ impl MyCadApp {
                                     aag: Some(graph.clone()),
                                     folded_aag: folded_aag.clone(),
                                     native_instances: Some(native_instances.clone()),
+                                    hole_patterns: Some(hole_patterns.clone()),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: supporting_evidence.clone(),
@@ -2605,6 +2612,7 @@ impl MyCadApp {
                                     aag: Some(graph.clone()),
                                     folded_aag: folded_aag.clone(),
                                     native_instances: Some(native_instances.clone()),
+                                    hole_patterns: Some(hole_patterns.clone()),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: native_evidence.clone(),
@@ -2699,6 +2707,7 @@ impl MyCadApp {
                             aag: None,
                             folded_aag: None,
                             native_instances: None,
+                                    hole_patterns: None,
                             summary: recognition.topology.clone(),
                             topo_features: Vec::new(),
                             supporting_evidence: Arc::new(recognition.supporting_evidence.clone()),
@@ -3391,6 +3400,38 @@ impl MyCadApp {
                                         if view.bridges().values().map(Vec::len).sum::<usize>()>64{
                                             ui.label("仅显示前 64 组，完整记录保留在图视图中。");
                                         }
+                                    });
+                                }
+                                if let Some(patterns)=&topology.hole_patterns{
+                                    ui.collapsing(format!("原生孔阵列候选：{} 组 / {} 未定",patterns.groups.len(),patterns.skipped),|ui|{
+                                        ui.label("仅完整等距几何布局；不推断 CAD 参数化阵列历史或缺失成员。");
+                                        if !patterns.complete{ui.label("搜索超限或实例关系未完成；未发布部分结果。");}
+                                        for pattern in patterns.groups.iter().take(128){
+                                            ui.collapsing(format!("{} · {} 孔",pattern.layout.label(),pattern.members.len()),|ui|{
+                                                ui.label(format!("孔径 ⌀{:.4} mm / 轴向长度 {:.4} mm",pattern.diameter,pattern.depth));
+                                                match &pattern.layout{
+                                                    hole_patterns::Layout::Linear{pitch}=>{ui.label(format!("间距 {pitch:.4} mm"));}
+                                                    hole_patterns::Layout::Rectangular{rows,columns,pitch}=>{
+                                                        ui.label(format!("{} × {}，列/行间距 {:.4} / {:.4} mm",columns,rows,pitch[0],pitch[1]));
+                                                    }
+                                                    hole_patterns::Layout::Circular{center,pitch_circle_diameter,angle_deg}=>{
+                                                        ui.label(format!("节圆 ⌀{pitch_circle_diameter:.4} mm，角间距 {angle_deg:.4}°"));
+                                                        ui.label(format!("局部圆心 ({:.4}, {:.4}, {:.4}) mm",center[0],center[1],center[2]));
+                                                    }
+                                                }
+                                                if ui.small_button(format!("入口支撑 Face {}",pattern.host.0)).clicked(){
+                                                    selected_projection_source=Some((topology_index,ProjectionSource::Face(pattern.host)));
+                                                }
+                                                ui.horizontal_wrapped(|ui|{
+                                                    for &face in &pattern.faces{
+                                                        if ui.small_button(format!("Face {}",face.0)).clicked(){
+                                                            selected_projection_source=Some((topology_index,ProjectionSource::Face(face)));
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                        }
+                                        if patterns.groups.len()>128{ui.label("仅显示前 128 组；完整结果保留在内存。");}
                                     });
                                 }
                                 if let Some(inventory)=&topology.native_instances{
