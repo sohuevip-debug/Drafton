@@ -1462,9 +1462,11 @@ impl CallbackTrait for ViewportCallback {
                     pass.set_pipeline(&buffers.depth_prepass_pipeline);
                     pass.set_bind_group(0, &buffers.camera_bind_group, &[]);
                     for batch in buffers.batch_buffers.iter().flatten() {
-                        if batch.triangle_count > 0 {
-                            pass.set_vertex_buffer(0, batch.triangle_buffer.slice(..));
-                            pass.draw(0..batch.triangle_count, 0..1);
+                        for chunk in &batch.triangle_chunks {
+                            if chunk.vertex_count > 0 {
+                                pass.set_vertex_buffer(0, chunk.buffer.slice(..));
+                                pass.draw(0..chunk.vertex_count, 0..1);
+                            }
                         }
                     }
                 }
@@ -1489,18 +1491,22 @@ impl CallbackTrait for ViewportCallback {
                 render_pass.set_pipeline(&buffers.fallback_triangle_pipeline);
             }
             for batch in buffers.batch_buffers.iter().flatten() {
-                if batch.triangle_count > 0 {
-                    render_pass.set_vertex_buffer(0, batch.triangle_buffer.slice(..));
-                    render_pass.draw(0..batch.triangle_count, 0..1);
+                for chunk in &batch.triangle_chunks {
+                    if chunk.vertex_count > 0 {
+                        render_pass.set_vertex_buffer(0, chunk.buffer.slice(..));
+                        render_pass.draw(0..chunk.vertex_count, 0..1);
+                    }
                 }
             }
         }
         if matches!(self.display_mode, DisplayMode::ShadedWithEdges | DisplayMode::Wireframe) {
             render_pass.set_pipeline(&buffers.line_pipeline);
             for batch in buffers.batch_buffers.iter().flatten() {
-                if batch.line_count > 0 {
-                    render_pass.set_vertex_buffer(0, batch.line_buffer.slice(..));
-                    render_pass.draw(0..6, 0..batch.line_count / 2);
+                for chunk in &batch.line_chunks {
+                    if chunk.vertex_count >= 2 {
+                        render_pass.set_vertex_buffer(0, chunk.buffer.slice(..));
+                        render_pass.draw(0..6, 0..chunk.vertex_count / 2);
+                    }
                 }
             }
         }
