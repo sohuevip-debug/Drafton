@@ -302,6 +302,27 @@ pub fn recognize_topology_features(
     // Pairwise analytic surface relations. All tests are invariant under a
     // uniform change of length unit; positional tolerance is taken from the
     // two source faces and a scale-relative numerical floor.
+    // Build connected-face components so coincident axes in two unrelated
+    // solids are not reported as a relationship inside one part.
+    let mut face_components = HashMap::<TopologyId, usize>::new();
+    let mut next_component = 0usize;
+    for face in &brep.faces {
+        if face_components.contains_key(&face.id) { continue; }
+        let mut stack = vec![face.id];
+        face_components.insert(face.id, next_component);
+        while let Some(current) = stack.pop() {
+            if let Some(neighbours) = face_neighbours.get(&current) {
+                for neighbour in neighbours {
+                    if !face_components.contains_key(neighbour) {
+                        face_components.insert(*neighbour, next_component);
+                        stack.push(*neighbour);
+                    }
+                }
+            }
+        }
+        next_component += 1;
+    }
+
     // Search all analytic face pairs for modest B-reps so coaxial hole walls
     // and parallel datum faces are found even when they do not share an edge.
     // For very large models, keep the background pass bounded and use the
@@ -312,6 +333,7 @@ pub fn recognize_topology_features(
             for j in (i + 1)..brep.faces.len() {
                 let a = brep.faces[i].id;
                 let b = brep.faces[j].id;
+                if face_components.get(&a) != face_components.get(&b) { continue; }
                 pairs.push(if a < b { (a, b) } else { (b, a) });
             }
         }
