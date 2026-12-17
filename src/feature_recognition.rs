@@ -441,6 +441,20 @@ fn recognize_part(
         &quiddity::RecognitionOptions::default(),
     )
     .map_err(|error| format!("Quiddity B-Rep 识别失败：{error}"))?;
+    if evidence.face_count != part.faces.len() {
+        return Err(format!(
+            "Quiddity Evidence face_count={} 与输入 Part face_count={} 不一致，拒绝映射特征 ID。",
+            evidence.face_count, part.faces.len(),
+        ));
+    }
+    if let Some(brep) = source_brep {
+        if evidence.face_count != brep.faces.len() || part.edges.len() != brep.edges.len() {
+            return Err(format!(
+                "B-Rep 到 Haecceity 的拓扑顺序映射不一致：Evidence Face={} / CAD-IR Face={}；Part Edge={} / CAD-IR Edge={}。",
+                evidence.face_count, brep.faces.len(), part.edges.len(), brep.edges.len(),
+            ));
+        }
+    }
     let face_ids = source_brep.map(|brep| brep.faces.iter().map(|face| face.id).collect::<Vec<_>>());
     let mut result = BRepRecognition {
         features: Vec::new(),
@@ -457,24 +471,85 @@ fn recognize_part(
     let mut evidence_to_result = HashMap::<usize, usize>::new();
     let mut pending_members = Vec::<(usize, Vec<usize>, String)>::new();
     for (evidence_index, record) in evidence.features.iter().enumerate() {
-        // Refusals are diagnostic evidence, not accepted feature detections.
-        if record.family.contains("refusal") || record.record.get("reason").is_some() {
+        // Quiddity's evidence view also carries explicit refusal records. Do not mistake
+        // a legitimate physical record with an unrelated "reason" field for a refusal.
+        if record.family.ends_with("refusals")
+            || (record.family == "section_recesses" && record.record.get("reason").is_some())
+        {
             continue;
         }
         let defining_face_indices = record.defining_faces.clone();
         let constituent_face_indices = record.constituent_faces.clone();
-        let defining_faces = face_ids.as_deref()
-            .map(|ids| map_face_indices(&defining_face_indices, ids)).unwrap_or_default();
-        let constituent_faces = face_ids.as_deref()
-            .map(|ids| map_face_indices(&constituent_face_indices, ids)).unwrap_or_default();
-        let defining_edge_indices = record.record.get("edges")
-            .and_then(Value::as_array)
-            .into_iter().flatten()
-            .filter_map(Value::as_u64)
-            .filter_map(|index| usize::try_from(index).ok())
-            .collect::<Vec<_>>();
-        let defining_edges = edge_ids.as_deref()
-            .map(|ids| map_edge_indices(&defining_edge_indices, ids)).unwrap_or_default();
+        let host_face_indices = record.host_faces.clone();
+        let instance_face_group_indices = record.instance_faces.clone();
+        let (defining_faces, constituent_faces, host_faces, instance_face_groups) =
+            if let Some(ids) = face_ids.as_deref() {
+                let mapped = (
+                    map_face_indices(&defining_face_indices, ids),
+                    map_face_indices(&constituent_face_indices, ids),
+                    map_face_indices(&host_face_indices, ids),
+                    map_face_groups(&instance_face_group_indices, ids),
+                );
+                match mapped {
+                    (Ok(defining), Ok(constituent), Ok(host), Ok(groups)) =>
+                        (defining, constituent, host, groups),
+                    (a, b, c, d) => {
+                        let error = [a.err(), b.err(), c.err(), d.err()]
+                            .into_iter().flatten().next()
+                            .unwrap_or_else(|| "未知 Face 映射错误".into());
+                        result.diagnostics.push(format!(
+                            "跳过 Quiddity {}[{}]：源拓扑 Face 映射失败：{error}",
+                            record.family, record.index,
+                        ));
+                        continue;
+                    }
+                }
+            } else {
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            };
+        let defining_edge_indices = match record.record.get("edges") {
+            Some(Value::Array(values)) => {
+                let mut indices = Vec::with_capacity(values.len());
+                for value in values {
+                    match value.as_u64().and_then(|index| usize::try_from(index).ok()) {
+                        Some(index) => indices.push(index),
+                        None => result.diagnostics.push(format!(
+                            "Quiddity {}[{}] 含无效 Edge 索引，相关边高亮将被省略。",
+                            record.family, record.index,
+                        )),
+                    }
+                }
+                indices
+            }
+            Some(_) => {
+                result.diagnostics.push(format!(
+                    "Quiddity {}[{}] 的 edges 字段不是索引数组，相关边高亮将被省略。",
+                    record.family, record.index,
+                ));
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        let defining_edges = if let Some(ids) = edge_ids.as_deref() {
+            match map_edge_indices(&defining_edge_indices, ids) {
+                Ok(edges) => edges,
+                Err(error) => {
+                    result.diagnostics.push(format!(
+                        "Quiddity {}[{}]：{error}；相关边高亮将被省略。",
+                        record.family, record.index,
+                    ));
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let geometry_tolerance_mm = feature_geometry_tolerance_mm(
+            source_brep,
+            &defining_face_indices,
+            &defining_edge_indices,
+            unit_scale_to_mm,
+        );
         let treatment_faces = defining_faces.iter()
             .chain(constituent_faces.iter()).copied().collect::<BTreeSet<_>>();
         let is_transition = matches!(
@@ -495,15 +570,22 @@ fn recognize_part(
         evidence_to_result.insert(evidence_index, result_index);
         pending_members.push((result_index, record.members.clone(), record.family.to_string()));
         result.features.push(RecognizedFeature {
+            evidence_index,
+            family_record_index: record.index,
             family: record.family.to_string(),
             category: FeatureCategory::from_family(record.family),
             parameters: record.record.clone(),
             defining_face_indices,
             constituent_face_indices,
+            host_face_indices,
+            instance_face_group_indices,
             defining_faces,
             constituent_faces,
+            host_faces,
+            instance_face_groups,
             defining_edge_indices,
             defining_edges,
+            geometry_tolerance_mm,
             boundary_edges,
             boundary_chains,
             relations: Vec::new(),
@@ -512,6 +594,7 @@ fn recognize_part(
     for (result_index, evidence_members, family) in pending_members {
         let mut related = evidence_members.iter()
             .filter_map(|index| evidence_to_result.get(index).copied())
+            .filter(|index| *index != result_index)
             .collect::<Vec<_>>();
         related.sort_unstable();
         related.dedup();
@@ -529,13 +612,7 @@ fn recognize_part(
             });
         }
     }
-    let axis_line_tolerance_mm = source_brep.map(|brep| {
-        brep.faces.iter().map(|face| face.tolerance)
-            .chain(brep.edges.iter().map(|edge| edge.tolerance))
-            .filter(|tolerance| tolerance.is_finite() && *tolerance > 0.0)
-            .fold(1.0e-3_f64, f64::max) * unit_scale_to_mm
-    }).unwrap_or(1.0e-3).clamp(1.0e-3, 5.0e-2);
-    derive_cross_face_relations(&mut result.features, axis_line_tolerance_mm);
+    derive_cross_face_relations(&mut result.features);
 
     if !evidence.rejected_candidates.is_empty() {
         result.diagnostics.push(format!(
