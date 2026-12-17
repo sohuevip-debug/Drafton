@@ -426,18 +426,12 @@ pub struct BRepRecognition {
 
 /// Geometry/topology-only pass for B-Reps whose length unit is unknown.
 /// It deliberately does not run dimensional machining recognisers.
-use crate::brep_aag::{BrepAag,EdgeTopology};
+use crate::topology::brep_aag::{BrepAag,EdgeTopology};
 pub fn analyze_topology_only(brep: &BRepTopology) -> GeometryTopologySummary {
     summarize_raw_cad_ir_topology(brep)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EdgeAdjacencyKind {
-    Convex,
-    Concave,
-    Smooth,
-    Unknown,
-}
+pub use crate::topology::EdgeAdjacencyKind;
 
 /// Per-edge dihedral classification from Quiddity's exact B-rep kernel.
 /// Edge indices are mapped back through the unchanged CAD-IR edge order.

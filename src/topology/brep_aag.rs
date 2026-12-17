@@ -4,7 +4,7 @@
 //! No tessellation, world-coordinate copies, or external graph dependencies.
 use std::collections::{BTreeMap,BTreeSet,HashMap};
 use cad_ir::topology::{BRepTopology,BRepFace,BRepEdge,BRepVertex,BRepWire,TopologyId,SurfaceGeometry,CurveGeometry,WireRole};
-use crate::feature_recognition::EdgeAdjacencyKind;
+use crate::topology::EdgeAdjacencyKind;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum DihedralSource { Unclassified, Occt, Legacy }

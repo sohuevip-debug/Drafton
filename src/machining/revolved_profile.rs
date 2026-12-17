@@ -2,7 +2,7 @@
 //! A profile is a verified geometric chain, not a machining operation.
 use std::collections::{BTreeMap,BTreeSet};
 use cad_ir::topology::{BRepTopology,CurveGeometry,TopologyId};
-use crate::brep_aag::{BrepAag,EdgeTopology,SurfaceKind};
+use crate::topology::brep_aag::{BrepAag,EdgeTopology,SurfaceKind};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Side{External,Internal}
 #[derive(Clone,Copy,Debug,PartialEq)]

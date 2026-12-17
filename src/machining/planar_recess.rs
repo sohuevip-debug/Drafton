@@ -3,9 +3,10 @@
 //! not proof of a particular machining process or tool accessibility.
 use std::collections::{BTreeMap,BTreeSet};
 use cad_ir::topology::{BRepTopology,CurveGeometry,TopologyId,WireRole};
-use crate::brep_aag::{BrepAag,AnalyticSurface,DihedralSource,EdgeTopology};
-use crate::feature_recognition::{EdgeAdjacencyKind,SupportingEvidenceRecord};
-use crate::aag_rules::RecessFloorCandidate;
+use crate::topology::brep_aag::{BrepAag,AnalyticSurface,DihedralSource,EdgeTopology};
+use crate::topology::EdgeAdjacencyKind;
+use crate::machining::feature_recognition::SupportingEvidenceRecord;
+use crate::machining::recess_seed::RecessFloorCandidate;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Kind{ThroughSlot,BlindEndSlot,Pocket}
 impl Kind{

@@ -2,8 +2,8 @@
 //! No guessing missing members, no cross-solid or cross-mouth grouping.
 use std::collections::{BTreeMap,BTreeSet};
 use cad_ir::topology::{BRepTopology,CurveGeometry,TopologyId};
-use crate::brep_aag::{BrepAag,AnalyticSurface,EdgeTopology};
-use crate::feature_instances::{Inventory,Family,RelationKind};
+use crate::topology::brep_aag::{BrepAag,AnalyticSurface,EdgeTopology};
+use crate::machining::feature_instances::{Inventory,Family,RelationKind};
 use serde_json::Value;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 enum BoreKind{Through,Blind}
@@ -212,7 +212,7 @@ mod tests{
     fn through_hole_two_mouths_are_deduplicated_and_inner_rim_required(){
         use cad_ir::topology::{BRepFace,BRepEdge,BRepWire,BRepShell,BRepSolid,SurfaceGeometry,
             Point3,Direction3,ParameterRange,Orientation,WireRole};
-        use crate::feature_instances::{Instance,InstanceKey,Relation};
+        use crate::machining::feature_instances::{Instance,InstanceKey,Relation};
         let mut edges=Vec::new();let mut wires=Vec::new();let mut faces=Vec::new();
         let mut instances=Vec::new();
         let make_edge=|id:u64,x:f64,z:f64|BRepEdge{id:TopologyId(id),vertices:Vec::new(),

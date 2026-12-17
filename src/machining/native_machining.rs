@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use cad_ir::topology::{BRepTopology, CurveGeometry, SurfaceGeometry, TopologyId, WireRole};
 use occt_hlr::{CylinderEnd, CylindricalKind, CylindricalSegment};
-use crate::feature_recognition::SupportingEvidenceRecord;
-use crate::brep_aag::{BrepAag,EdgeTopology};
-use crate::revolved_profile::{self,Stage,Shape,Side,Terminal,Joint};
+use crate::machining::feature_recognition::SupportingEvidenceRecord;
+use crate::topology::brep_aag::{BrepAag,EdgeTopology};
+use crate::machining::revolved_profile::{self,Stage,Shape,Side,Terminal,Joint};
 
 pub fn cylindrical_evidence(
     brep: &BRepTopology,

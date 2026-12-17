@@ -10,17 +10,12 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use cad_ir::{Document, PropertyValue, UnitSystem};
-mod feature_recognition;
-mod topology_features;
-mod brep_aag;
-mod aag_rules;
-mod aag_fold;
-mod feature_instances;
-mod revolved_profile;
-mod hole_patterns;
-mod planar_recess;
+mod topology;
+mod machining;
 mod drawing_engine;
-mod native_machining;
+
+use topology::{brep_aag, aag_fold, aag_rules, topology_features};
+use machining::{feature_recognition, native_machining, feature_instances, hole_patterns, planar_recess, recess_seed};
 use feature_recognition::{
     BRepProjectedCurve, DrawingAnnotationCandidate, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
 };
@@ -2469,7 +2464,7 @@ impl MyCadApp {
                     if let Some(edges)=native_adjacency.as_ref(){
                         if graph.source()!=brep_aag::DihedralSource::Occt{Arc::make_mut(&mut graph).set_dihedrals(edges,brep_aag::DihedralSource::Occt);}
                     }
-                    let recess_records=match aag_rules::recess_floor_candidates(brep,&graph,
+                    let recess_records=match recess_seed::recess_floor_candidates(brep,&graph,
                         aag_rules::SearchLimits{work:2_000_000,matches:20_000}){
                         Ok(candidates)=>candidates,
                         Err(error)=>{

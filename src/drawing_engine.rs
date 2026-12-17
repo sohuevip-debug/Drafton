@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::feature_recognition::{
+use crate::machining::feature_recognition::{
     BRepProjectedCurve, ProjectionCurveClass, ProjectionCurveId, ProjectionSource, ProjectionView,
 };
 use cad_ir::topology::TopologyId;
@@ -293,10 +293,10 @@ fn classify(curve: &BRepProjectedCurve) -> DrawingLineClass {
         };
     }
     match curve.class {
-        crate::feature_recognition::ProjectionCurveClass::Smooth => DrawingLineClass::VisibleSmooth,
-        crate::feature_recognition::ProjectionCurveClass::Outline => DrawingLineClass::VisibleOutline,
-        crate::feature_recognition::ProjectionCurveClass::Sharp => DrawingLineClass::VisibleSharp,
-        crate::feature_recognition::ProjectionCurveClass::Other => DrawingLineClass::VisibleOther,
+        crate::machining::feature_recognition::ProjectionCurveClass::Smooth => DrawingLineClass::VisibleSmooth,
+        crate::machining::feature_recognition::ProjectionCurveClass::Outline => DrawingLineClass::VisibleOutline,
+        crate::machining::feature_recognition::ProjectionCurveClass::Sharp => DrawingLineClass::VisibleSharp,
+        crate::machining::feature_recognition::ProjectionCurveClass::Other => DrawingLineClass::VisibleOther,
     }
 }
 
@@ -311,8 +311,8 @@ pub fn classify_occt_adjacencies(
     solids: &[cadrum::Solid],
     shells: &[cadrum::Shell],
     ids: &HashMap<TopologyId, u64>,
-) -> Result<BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>, String> {
-    use crate::feature_recognition::EdgeAdjacencyKind as Kind;
+) -> Result<BTreeMap<TopologyId, crate::topology::EdgeAdjacencyKind>, String> {
+    use crate::topology::EdgeAdjacencyKind as Kind;
     let mut reverse = HashMap::new();
     for (&id, &native) in ids {
         if reverse.insert(native, id).is_some() { return Err("Ambiguous OCCT edge identity".into()); }

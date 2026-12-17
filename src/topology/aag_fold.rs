@@ -3,9 +3,9 @@
 //! Synthetic arcs carry provenance, never a guessed dihedral or source edge ID.
 use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
 use cad_ir::topology::TopologyId;
-use crate::brep_aag::{BrepAag,DihedralSource,EdgeTopology,SurfaceKind};
-use crate::feature_recognition::EdgeAdjacencyKind;
-use crate::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
+use crate::topology::brep_aag::{BrepAag,DihedralSource,EdgeTopology,SurfaceKind};
+use crate::topology::EdgeAdjacencyKind;
+use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TransitionKind{Fillet,Chamfer}

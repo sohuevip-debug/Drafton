@@ -2,7 +2,7 @@
 //! This module consumes CAD-IR B-rep entities only. It never reads tessellation.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use crate::brep_aag::{BrepAag,EdgeTopology};
+use crate::topology::brep_aag::{BrepAag,EdgeTopology};
 
 use cad_ir::topology::{
     BRepTopology, CurveGeometry, Point3, SurfaceGeometry, TopologyId,
@@ -324,7 +324,7 @@ fn curve_kind(curve: &CurveGeometry) -> TopoGeomFeatureKind {
 /// as candidates; only accepted records receive these verified kinds.
 pub fn append_verified_transitions(
     features: &mut Vec<TopoGeomFeature>,
-    recognized: &[crate::feature_recognition::RecognizedFeature],
+    recognized: &[crate::machining::feature_recognition::RecognizedFeature],
 ) {
     for feature in recognized {
         let kind = match feature.family.as_str() {
@@ -363,10 +363,10 @@ pub fn append_verified_transitions(
 /// must not be turned into apparently authoritative adjacency/relationship results.
 pub fn recognize_topology_features_checked(
     brep: &BRepTopology,
-    edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
+    edge_adjacencies: &BTreeMap<TopologyId, crate::topology::EdgeAdjacencyKind>,
 ) -> Result<Vec<TopoGeomFeature>, String> {
     let mut graph=BrepAag::build(brep)?;
-    graph.set_dihedrals(edge_adjacencies,crate::brep_aag::DihedralSource::Unclassified);
+    graph.set_dihedrals(edge_adjacencies,crate::topology::brep_aag::DihedralSource::Unclassified);
     Ok(recognize_with_aag(brep,&graph))
 }
 
@@ -374,17 +374,17 @@ pub fn recognize_topology_features_checked(
 /// look like a valid model with zero recognised topology features.
 pub fn recognize_topology_features(
     brep: &BRepTopology,
-    edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
+    edge_adjacencies: &BTreeMap<TopologyId, crate::topology::EdgeAdjacencyKind>,
 ) -> Result<Vec<TopoGeomFeature>, String> {
     recognize_topology_features_checked(brep, edge_adjacencies)
 }
 
 fn recognize_topology_features_unchecked(
     brep: &BRepTopology,
-    edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
+    edge_adjacencies: &BTreeMap<TopologyId, crate::topology::EdgeAdjacencyKind>,
 ) -> Vec<TopoGeomFeature> {
     let Ok(mut graph)=BrepAag::index(brep)else{return Vec::new();};
-    graph.set_dihedrals(edge_adjacencies,crate::brep_aag::DihedralSource::Unclassified);
+    graph.set_dihedrals(edge_adjacencies,crate::topology::brep_aag::DihedralSource::Unclassified);
     recognize_with_aag(brep,&graph)
 }
 
@@ -623,11 +623,11 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
                     related_entity_ids: incident.clone(),
                     detail: format!("连接两个 Face：{}、{}", a.0, b.0),
                 });
-                let (kind, arc_evidence) = match edge_adjacencies.get(&edge.id).copied().unwrap_or(crate::feature_recognition::EdgeAdjacencyKind::Unknown) {
-                    crate::feature_recognition::EdgeAdjacencyKind::Convex => (TopoGeomFeatureKind::ConvexEdge, "逐边证据判定为凸连接"),
-                    crate::feature_recognition::EdgeAdjacencyKind::Concave => (TopoGeomFeatureKind::ConcaveEdge, "逐边证据判定为凹连接"),
-                    crate::feature_recognition::EdgeAdjacencyKind::Smooth => (TopoGeomFeatureKind::SmoothEdge, "逐边证据判定为法向连续/光顺连接"),
-                    crate::feature_recognition::EdgeAdjacencyKind::Unknown => (TopoGeomFeatureKind::UnknownDihedralEdge, "缺少可靠逐边证据；单位未知、曲面求值失败或多边共享面歧义均不会猜测"),
+                let (kind, arc_evidence) = match edge_adjacencies.get(&edge.id).copied().unwrap_or(crate::topology::EdgeAdjacencyKind::Unknown) {
+                    crate::topology::EdgeAdjacencyKind::Convex => (TopoGeomFeatureKind::ConvexEdge, "逐边证据判定为凸连接"),
+                    crate::topology::EdgeAdjacencyKind::Concave => (TopoGeomFeatureKind::ConcaveEdge, "逐边证据判定为凹连接"),
+                    crate::topology::EdgeAdjacencyKind::Smooth => (TopoGeomFeatureKind::SmoothEdge, "逐边证据判定为法向连续/光顺连接"),
+                    crate::topology::EdgeAdjacencyKind::Unknown => (TopoGeomFeatureKind::UnknownDihedralEdge, "缺少可靠逐边证据；单位未知、曲面求值失败或多边共享面歧义均不会猜测"),
                 };
                 features.push(TopoGeomFeature {
                     kind, entity_id: edge.id, entity_kind: "Edge",
@@ -702,7 +702,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         if ambiguous_transition_faces.contains(&face.id)||!face.tolerance.is_finite()||face.tolerance<0.0{continue;}
         let Some(boundaries)=transition_boundaries.get(&face.id) else{continue;};
         let smooth: BTreeMap<_,_>=boundaries.iter()
-            .filter(|(_,edges)|!edges.is_empty()&&edges.iter().all(|e|edge_adjacencies.get(e)==Some(&crate::feature_recognition::EdgeAdjacencyKind::Smooth)))
+            .filter(|(_,edges)|!edges.is_empty()&&edges.iter().all(|e|edge_adjacencies.get(e)==Some(&crate::topology::EdgeAdjacencyKind::Smooth)))
             .map(|(&id,edges)|(id,edges.clone())).collect();
         match &face.surface {
             SurfaceGeometry::Torus{major_radius,minor_radius,..}=>{
@@ -847,9 +847,9 @@ fn same_transition_section(a:&StraightTransition,b:&StraightTransition,tol:f64)-
     }
 }
 fn transition_join(a:&StraightTransition,b:&StraightTransition,shared:&[TopologyId],
-    adjacency:&BTreeMap<TopologyId,crate::feature_recognition::EdgeAdjacencyKind>,
+    adjacency:&BTreeMap<TopologyId,crate::topology::EdgeAdjacencyKind>,
     edges:&EdgeIndex<'_>,vertices:&VertexIndex<'_>)->Option<(usize,usize)>{
-    use crate::feature_recognition::EdgeAdjacencyKind::Smooth;
+    use crate::topology::EdgeAdjacencyKind::Smooth;
     let tol=a.tolerance.max(b.tolerance);
     if !same_transition_section(a,b,tol)||shared.len()!=1||adjacency.get(&shared[0])!=Some(&Smooth){return None;}
     let edge=edges.get(&shared[0])?;
@@ -892,7 +892,7 @@ fn transition_join(a:&StraightTransition,b:&StraightTransition,shared:&[Topology
 }
 fn continuous_transition_groups(pieces:&[StraightTransition],
     boundaries:&BTreeMap<TopologyId,BTreeMap<TopologyId,Vec<TopologyId>>>,
-    adjacency:&BTreeMap<TopologyId,crate::feature_recognition::EdgeAdjacencyKind>,
+    adjacency:&BTreeMap<TopologyId,crate::topology::EdgeAdjacencyKind>,
     edges:&EdgeIndex<'_>,vertices:&VertexIndex<'_>)->Vec<TopoGeomFeature>{
     let by_id:HashMap<_,_>=pieces.iter().enumerate().map(|(i,p)|(p.face,i)).collect();
     if by_id.len()!=pieces.len(){return Vec::new();}
@@ -1101,18 +1101,18 @@ fn toroidal_rim(face:&cad_ir::topology::BRepFace,host:&cad_ir::topology::BRepFac
 
 fn two_smooth_hosts(
     boundaries:&BTreeMap<TopologyId,Vec<TopologyId>>,
-    adjacency:&BTreeMap<TopologyId,crate::feature_recognition::EdgeAdjacencyKind>,
+    adjacency:&BTreeMap<TopologyId,crate::topology::EdgeAdjacencyKind>,
 )->bool {
-    use crate::feature_recognition::EdgeAdjacencyKind::Smooth;
+    use crate::topology::EdgeAdjacencyKind::Smooth;
     boundaries.len()==2 && boundaries.values().all(|edges|
         !edges.is_empty() && edges.iter().all(|e|adjacency.get(e)==Some(&Smooth)))
 }
 
 fn two_consistent_sharp_hosts(
     boundaries:&BTreeMap<TopologyId,Vec<TopologyId>>,
-    adjacency:&BTreeMap<TopologyId,crate::feature_recognition::EdgeAdjacencyKind>,
+    adjacency:&BTreeMap<TopologyId,crate::topology::EdgeAdjacencyKind>,
 )->bool {
-    use crate::feature_recognition::EdgeAdjacencyKind::{Convex,Concave};
+    use crate::topology::EdgeAdjacencyKind::{Convex,Concave};
     if boundaries.len()!=2||boundaries.values().any(Vec::is_empty){return false;}
     let mut consensus=None;
     for edge in boundaries.values().flatten(){
@@ -1136,7 +1136,7 @@ mod tests {
 
     #[test]
     fn transition_candidates_require_all_shared_edges_to_agree() {
-        use crate::feature_recognition::EdgeAdjacencyKind::{Smooth,Convex,Concave,Unknown};
+        use crate::topology::EdgeAdjacencyKind::{Smooth,Convex,Concave,Unknown};
         let boundaries=BTreeMap::from([(TopologyId(1),vec![TopologyId(10),TopologyId(11)]),
             (TopologyId(2),vec![TopologyId(12)])]);
         let mut evidence=BTreeMap::from([(TopologyId(10),Smooth),(TopologyId(11),Smooth),(TopologyId(12),Smooth)]);
@@ -1226,7 +1226,7 @@ mod tests {
     #[test]
     fn split_chamfers_require_real_smooth_end_join_and_same_section(){
         use cad_ir::topology::{BRepEdge,BRepVertex,Direction3,Orientation,ParameterRange};
-        use crate::feature_recognition::EdgeAdjacencyKind::{Smooth,Convex};
+        use crate::topology::EdgeAdjacencyKind::{Smooth,Convex};
         let a=chamfer_piece(1,0.0,5.0);
         let mut b=chamfer_piece(2,5.0,10.0);
         let vs=[BRepVertex{id:TopologyId(20),point:Point3([0.0,2.0,5.0]),tolerance:1.0e-7},
@@ -1258,7 +1258,7 @@ mod tests {
     #[test]
     fn split_cylindrical_fillet_requires_same_axis_radius_and_arc(){
         use cad_ir::topology::{BRepEdge,BRepVertex,Direction3,Orientation,ParameterRange};
-        use crate::feature_recognition::EdgeAdjacencyKind::Smooth;
+        use crate::topology::EdgeAdjacencyKind::Smooth;
         let make=|id:u64,lo:f64,hi:f64|StraightTransition{face:TopologyId(id),
             hosts:[TopologyId(100),TopologyId(101)],direction:[0.0,0.0,1.0],
             rails:[StraightChain{origin:[2.0,0.0,lo],span:[lo,hi]},
