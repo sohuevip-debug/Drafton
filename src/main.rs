@@ -3451,9 +3451,16 @@ impl MyCadApp {
                                                         Some("flat_blind") => "平底盲孔证据",
                                                         Some("stepped_through") => "阶梯通孔证据",
                                                         Some("stepped_blind") => "阶梯盲孔证据",
+                                                        Some("conical_blind") => "锥底盲孔证据",
+                                                        Some("countersink") => "锥形沉头孔证据",
                                                         _ => "端部未定/轴壁",
                                                     };
                                                     ui.label(format!("⌀{d:.4} mm，轴向长度 {l:.4} mm（{kind}）"));
+                                                    if let (Some(depth),Some(angle),Some(mouth))=(evidence.record.get("cone_depth_mm").and_then(|v|v.as_f64()),
+                                                        evidence.record.get("included_angle_deg").and_then(|v|v.as_f64()),
+                                                        evidence.record.get("mouth_diameter_mm").and_then(|v|v.as_f64())) {
+                                                        ui.label(format!("锥段深度 {depth:.4} mm，夹角 {angle:.3}°，入口 ⌀{mouth:.4} mm"));
+                                                    }
                                                     if let Some(stages)=evidence.record.get("stages").and_then(|v|v.as_array()) {
                                                         for (index,stage) in stages.iter().enumerate() {
                                                             if let (Some(d),Some(l))=(stage.get("diameter_mm").and_then(|v|v.as_f64()),stage.get("length_mm").and_then(|v|v.as_f64())) {

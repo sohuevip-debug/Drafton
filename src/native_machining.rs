@@ -22,6 +22,7 @@ pub fn cylindrical_evidence(
     let mut records = Vec::new();
     let mut family_counts = [0usize;2];
     let mut profile_counts=[0usize;2];
+    let mut cone_counts=[0usize;2];
     for solid in solids {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
@@ -86,6 +87,40 @@ pub fn cylindrical_evidence(
                 constituent_faces:Vec::new(), host_faces:Vec::new(), instance_face_groups:Vec::new(),
             });
             family_counts[family_slot] += 1;
+            // Publish only a complete simple cone/cylinder combination with
+            // independent CAD-IR shared-rim and cone-carrier confirmation.
+            if let Some((end,cone))=simple_conical_combination(&segment) {
+                let cone_face=faces.get(cone.face_index).ok_or("Native cone source out of range")?;
+                let cone_id=*reverse.get(&cone_face.id()).ok_or("Native cone has no CAD-IR Face ID")?;
+                let &(cone_index,cone_source)=source_faces.get(&cone_id).ok_or("Missing CAD-IR cone source")?;
+                if conical_identity_matches(brep,id,cone_id,&segment,end,&cone,cone_source.tolerance,tolerance) {
+                    let (family,slot,kind)=match cone.kind {
+                        occt_hlr::ConicalEndKind::PointedBottom=>("native_conical_blind",0,"conical_blind"),
+                        occt_hlr::ConicalEndKind::WideningEntry=>("native_countersink",1,"countersink"),
+                    };
+                    let total=(segment.length+cone.length)*scale;
+                    let cone_depth=cone.length*scale;
+                    let mouth_radius=if slot==1 {cone.far_radius} else {segment.radius};
+                    let mouth_diameter=2.0*mouth_radius*scale;
+                    let angle=cone.included_angle.to_degrees();
+                    if [total,cone_depth,mouth_diameter,angle].iter().all(|v|v.is_finite()&&*v>0.0) {
+                        records.push(SupportingEvidenceRecord {
+                            evidence_index:records.len(),family_record_index:cone_counts[slot],family:family.into(),
+                            record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":kind,
+                                "diameter_mm":diameter,"axial_span_mm":total,"cylindrical_depth_mm":length,
+                                "cone_depth_mm":cone_depth,"included_angle_deg":angle,"mouth_diameter_mm":mouth_diameter,
+                                "cylinder_face_id":id.0,"cone_face_id":cone_id.0,
+                                "opposite_end":end_label(segment.ends[1-end]),
+                                "scope":"simple cone/cylinder combination; sampled interior and entry clearance"}),
+                            defining_face_indices:vec![index,cone_index],constituent_face_indices:Vec::new(),
+                            host_face_indices:Vec::new(),instance_face_group_indices:Vec::new(),
+                            defining_faces:vec![id,cone_id],constituent_faces:Vec::new(),host_faces:Vec::new(),
+                            instance_face_groups:Vec::new(),
+                        });
+                        cone_counts[slot]+=1;
+                    }
+                }
+            }
             if segment.kind==CylindricalKind::BoreWall && segment.interior_clear {
                 mapped.push(MappedBore { id, index, segment, tolerance });
             }
@@ -124,6 +159,43 @@ pub fn cylindrical_evidence(
         }
     }
     Ok(records)
+}
+
+fn simple_conical_combination(s:&CylindricalSegment)->Option<(usize,occt_hlr::ConicalEnd)> {
+    if s.kind!=CylindricalKind::BoreWall || !s.interior_clear {return None;}
+    let (end,cone)=match s.cones {
+        [Some(c),None]=>(0,c),[None,Some(c)]=>(1,c),_=>return None,
+    };
+    match (cone.kind,s.ends[1-end]) {
+        (occt_hlr::ConicalEndKind::PointedBottom,CylinderEnd::Open)|
+        (occt_hlr::ConicalEndKind::WideningEntry,CylinderEnd::Open|CylinderEnd::FlatCap)=>Some((end,cone)),
+        _=>None,
+    }
+}
+
+fn conical_identity_matches(brep:&BRepTopology,cylinder:TopologyId,cone_id:TopologyId,
+    s:&CylindricalSegment,end:usize,cone:&occt_hlr::ConicalEnd,cone_tol:f64,tol:f64)->bool {
+    if !cone_tol.is_finite()||cone_tol<0.0{return false;}
+    let tol=tol.max(cone_tol)*4.0;
+    if !tol.is_finite()||tol>=s.radius*0.02{return false;}
+    let Some(face)=brep.faces.iter().find(|f|f.id==cone_id) else{return false;};
+    let SurfaceGeometry::Cone{origin,axis,semi_angle,..}=&face.surface else{return false;};
+    if !semi_angle.is_finite()|| (semi_angle.abs()*2.0-cone.included_angle).abs()>1.0e-6||
+        !parallel(axis.0,s.axis)||origin.0.iter().any(|v|!v.is_finite()){return false;}
+    let center=endpoint(s,end);
+    let delta=sub(origin.0,center);
+    let axial=dot(delta,s.axis);
+    let radial=std::array::from_fn(|i|delta[i]-axial*s.axis[i]);
+    if norm(radial)>tol{return false;}
+    let shared:Vec<_>=brep.edge_incidence().into_iter().filter(|e|e.faces.len()==2&&
+        e.faces.contains(&cylinder)&&e.faces.contains(&cone_id)).collect();
+    if shared.len()!=1{return false;}
+    let Some(edge)=brep.edges.iter().find(|e|e.id==shared[0].edge) else{return false;};
+    let CurveGeometry::Circle{center:rim,axis:rim_axis,radius}=&edge.curve else{return false;};
+    edge.is_closed&&edge.range.start.is_finite()&&edge.range.end.is_finite()&&
+        ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()<=1.0e-6&&
+        radius.is_finite()&&(*radius-s.radius).abs()<=tol&&parallel(rim_axis.0,s.axis)&&
+        norm(sub(rim.0,center))<=tol
 }
 
 struct MappedBore {
@@ -299,7 +371,7 @@ mod tests {
         MappedBore{id:TopologyId(id),index:id as usize,tolerance:1.0e-7,
             segment:CylindricalSegment{face_index:id as usize,kind:CylindricalKind::BoreWall,
                 radius,length:5.0,axis:[0.0,0.0,axis_z],center:[0.0,0.0,z],
-                tolerance:1.0e-7,ends,interior_clear:true}}
+                tolerance:1.0e-7,ends,interior_clear:true,cones:[None;2]}}
     }
 
     #[test]
@@ -390,7 +462,7 @@ mod tests {
         let segment=occt_hlr::CylindricalSegment {
             face_index:0,kind:occt_hlr::CylindricalKind::BoreWall,radius:3.0,
             length:10.0,axis:[0.0,0.0,1.0],center:[5.0,6.0,7.0],tolerance:1.0e-7,
-            ends:[occt_hlr::CylinderEnd::Unknown;2],interior_clear:true,
+            ends:[occt_hlr::CylinderEnd::Unknown;2],interior_clear:true,cones:[None;2],
         };
         assert!(cylinder_carrier_matches([5.0,6.0,100.0],[0.0,0.0,-1.0],3.0,&segment,1.0e-7));
         assert!(!cylinder_carrier_matches([5.1,6.0,7.0],[0.0,0.0,1.0],3.0,&segment,1.0e-7));

@@ -100,6 +100,8 @@ pub fn family_label(family: &str) -> &str {
         "native_bore_wall" => "OCCT 圆柱孔壁证据",
         "native_counterbore" => "OCCT 沉孔组合证据",
         "native_stepped_bore" => "OCCT 阶梯孔组合证据",
+        "native_conical_blind" => "OCCT 锥底盲孔组合证据",
+        "native_countersink" => "OCCT 锥形沉头孔组合证据",
         "native_shaft_wall" => "OCCT 圆柱轴壁证据",
         "holes" => "孔",
         "countersinks" => "沉头/锥孔",

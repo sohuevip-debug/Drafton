@@ -19,6 +19,8 @@
 #include <gp_Lin.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Cylinder.hxx>
+#include <gp_Cone.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <Geom2d_Curve.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <BRepLib.hxx>
@@ -281,11 +283,148 @@ static bool axial_escape(
     return true;
 }
 
+// A cone must be attached to the exact rim of an inward cylindrical wall.
+// 0 unresolved, 1 pointed bottom, 2 externally accessible widening entrance.
+struct ConeEndEvidence {
+    int kind=0;
+    size_t face_index=0;
+    double length=0.0, far_radius=0.0, included_angle=0.0;
+};
+
+static ConeEndEvidence conical_end(
+    const TopoDS_Edge& rim, const TopoDS_Face& wall,
+    const std::vector<TopoDS_Face>& faces, size_t face_base,
+    const gp_Pnt& center, const gp_Vec& direction, double radius, double tol,
+    BRepClass3d_SolidClassifier& classifier,
+    IntCurvesFace_ShapeIntersector& intersector, double escape_length)
+{
+    try {
+        TopoDS_Face face;
+        size_t face_index=0;
+        int uses=0;
+        for(size_t i=0;i<faces.size();++i) {
+            if(faces[i].IsSame(wall)) continue;
+            for(TopExp_Explorer ex(faces[i],TopAbs_EDGE);ex.More();ex.Next()) {
+                if(ex.Current().IsSame(rim)) {face=faces[i];face_index=face_base+i;++uses;}
+            }
+        }
+        if(uses!=1) return {};
+        BRepAdaptor_Surface surface(face);
+        if(surface.GetType()!=GeomAbs_Cone) return {};
+        const gp_Cone cone=surface.Cone();
+        const double semi=std::abs(cone.SemiAngle());
+        if(!std::isfinite(semi)||semi<=1.0e-4||semi>=0.5*std::acos(-1.0)-1.0e-4) return {};
+        if(std::abs(gp_Vec(cone.Axis().Direction()).Dot(direction))<1.0-1.0e-8) return {};
+        tol=std::max(tol,BRep_Tool::Tolerance(face));
+        const gp_Vec apex_offset(center,cone.Apex());
+        if((apex_offset-direction*apex_offset.Dot(direction)).Magnitude()>tol*4.0) return {};
+        double u0,u1,v0,v1;
+        BRepTools::UVBounds(face,u0,u1,v0,v1);
+        const double tau=2.0*std::acos(-1.0);
+        if(!std::isfinite(u0)||!std::isfinite(u1)||!std::isfinite(v0)||!std::isfinite(v1)||
+           std::abs(u1-u0-tau)>1.0e-6||v1<=v0) return {};
+        const gp_Vec delta0(center,surface.Value(u0,v0)),delta1(center,surface.Value(u0,v1));
+        const double z0=delta0.Dot(direction),z1=delta1.Dot(direction);
+        const double r0=(delta0-direction*z0).Magnitude(),r1=(delta1-direction*z1).Magnitude();
+        const bool start0=std::abs(z0)<=tol*4.0&&std::abs(r0-radius)<=tol*4.0;
+        const bool start1=std::abs(z1)<=tol*4.0&&std::abs(r1-radius)<=tol*4.0;
+        if(start0==start1) return {};
+        const double length=start0?z1:z0,far_radius=start0?r1:r0;
+        if(!std::isfinite(length)||!std::isfinite(far_radius)||length<=tol*100.0||
+           radius<=tol*100.0||std::abs(std::abs(far_radius-radius)-length*std::tan(semi))>tol*8.0) return {};
+        const bool pointed=far_radius<=tol*4.0;
+        if(!pointed && far_radius<=radius+tol*8.0) return {};
+        const gp_Pnt far_center=center.Translated(direction*length);
+        // Reject partial cones, slots, split faces and extra trimming loops.
+        int wire_count=0;
+        for(TopExp_Explorer wx(face,TopAbs_WIRE);wx.More();wx.Next()) ++wire_count;
+        if(wire_count!=1) return {};
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
+        TopExp::MapShapes(face,TopAbs_EDGE,edges);
+        TopoDS_Edge far_rim;
+        int shared=0,far_edges=0,seams=0,apex_edges=0;
+        for(int j=1;j<=edges.Extent();++j) {
+            const TopoDS_Edge edge=TopoDS::Edge(edges(j));
+            if(edge.IsSame(rim)) {++shared;continue;}
+            tol=std::max(tol,BRep_Tool::Tolerance(edge));
+            if(BRep_Tool::Degenerated(edge)) {
+                const TopoDS_Vertex vertex=TopExp::FirstVertex(edge);
+                if(!pointed||vertex.IsNull()||BRep_Tool::Pnt(vertex).Distance(far_center)>tol*4.0) return {};
+                ++apex_edges;continue;
+            }
+            if(BRep_Tool::IsClosed(edge,face)) {if(++seams>1)return {};continue;}
+            if(pointed) return {};
+            BRepAdaptor_Curve curve(edge);
+            if(curve.GetType()!=GeomAbs_Circle) return {};
+            const gp_Circ circle=curve.Circle();
+            if(std::abs(circle.Radius()-far_radius)>tol*4.0||
+               circle.Location().Distance(far_center)>tol*4.0||
+               std::abs(gp_Vec(circle.Axis().Direction()).Dot(direction))<1.0-1.0e-8||
+               std::abs(curve.LastParameter()-curve.FirstParameter()-tau)>1.0e-6) return {};
+            far_rim=edge;++far_edges;
+        }
+        if(shared!=1||(pointed?(apex_edges!=1||far_edges!=0):(far_edges!=1||apex_edges!=0))) return {};
+        const double probe=std::max(tol*16.0,radius*1.0e-5);
+        if(probe>=std::min(radius,length)*0.02) return {};
+        const gp_Ax2 frame(center,gp_Dir(direction));
+        const gp_Vec x(frame.XDirection()),y(frame.YDirection());
+        // Independent material classification throughout the cone. Validate
+        // both the wall and interior, not just its analytic carrier.
+        for(double t : {0.125,0.375,0.625,0.875}) {
+            const double local_radius=radius+(far_radius-radius)*t;
+            if(local_radius<=probe*4.0) return {};
+            const gp_Pnt local_center=center.Translated(direction*(length*t));
+            classifier.Perform(local_center,tol);
+            if(classifier.State()!=TopAbs_OUT) return {};
+            for(int j=0;j<8;++j) {
+                const double a=tau*static_cast<double>(j)/8.0;
+                const gp_Vec radial=x*std::cos(a)+y*std::sin(a);
+                const gp_Pnt p=local_center.Translated(radial*local_radius);
+                classifier.Perform(p.Translated(radial*(-probe)),tol);
+                if(classifier.State()!=TopAbs_OUT) return {};
+                classifier.Perform(p.Translated(radial*probe),tol);
+                if(classifier.State()!=TopAbs_IN) return {};
+                classifier.Perform(local_center.Translated(radial*(local_radius*0.5)),tol);
+                if(classifier.State()!=TopAbs_OUT) return {};
+            }
+        }
+        // Trace inside the taper along center and sampled generatrices.
+        const double trim=std::max(probe*2.0/length,0.001);
+        if(trim>=0.05) return {};
+        auto clear=[&](const gp_Vec& radial,double fraction) {
+            auto p=[&](double t) {
+                return center.Translated(direction*(length*t)+radial*((radius+(far_radius-radius)*t)*fraction));
+            };
+            const gp_Pnt a=p(trim),b=p(1.0-trim);
+            const gp_Vec ray(a,b);
+            if(ray.Magnitude()<=tol) return false;
+            intersector.Perform(gp_Lin(a,gp_Dir(ray)),0.0,ray.Magnitude());
+            return intersector.IsDone()&&intersector.NbPnt()==0;
+        };
+        if(!clear(x,0.0))return {};
+        for(double frac : {0.45,0.85}) for(int j=0;j<8;++j) {
+            const double a=tau*static_cast<double>(j)/8.0;
+            if(!clear(x*std::cos(a)+y*std::sin(a),frac))return {};
+        }
+        if(pointed) {
+            if(cone.Apex().Distance(far_center)>tol*4.0)return {};
+            classifier.Perform(far_center.Translated(direction*probe),tol);
+            if(classifier.State()!=TopAbs_IN)return {};
+            classifier.Perform(far_center.Translated(direction*(-probe)),tol);
+            if(classifier.State()!=TopAbs_OUT)return {};
+            return {1,face_index,length,0.0,2.0*semi};
+        }
+        if(cylindrical_end_kind(far_rim,face,faces,far_center,direction,far_radius,tol,classifier)!=1||
+           !axial_escape(intersector,far_center,direction,far_radius,tol,escape_length))return {};
+        return {2,face_index,length,far_radius,2.0*semi};
+    } catch(const Standard_Failure&) {return {};}
+}
+
 static bool append_cylindrical_segment(
     rust::Vec<double>& out, const TopoDS_Face& face, size_t source_index,
     BRepClass3d_SolidClassifier& classifier,
     const std::vector<TopoDS_Face>& faces,
-    IntCurvesFace_ShapeIntersector& intersector, double escape_length)
+    IntCurvesFace_ShapeIntersector& intersector, double escape_length, size_t face_base)
 {
     try {
         BRepAdaptor_Surface surface(face);
@@ -356,6 +495,7 @@ static bool append_cylindrical_segment(
         const gp_Pnt center=origin.Translated(axis*((v0+v1)*0.5));
         int end_low=0,end_high=0;
         bool interior_clear=false;
+        ConeEndEvidence cones[2];
         if(consensus==1) {
             const gp_Pnt a=origin.Translated(axis*v0), b=origin.Translated(axis*v1);
             end_low=cylindrical_end_kind(low_rim,face,faces,a,axis*(-1.0),radius,local_tol,classifier);
@@ -367,6 +507,9 @@ static bool append_cylindrical_segment(
             interior_clear=axial_escape(intersector,a,axis,radius,local_tol,axial_length-probe);
             if(!interior_clear) {
                 end_low=0; end_high=0;
+            } else {
+                if(end_low==0) cones[0]=conical_end(low_rim,face,faces,face_base,a,axis*(-1.0),radius,local_tol,classifier,intersector,escape_length);
+                if(end_high==0) cones[1]=conical_end(high_rim,face,faces,face_base,b,axis,radius,local_tol,classifier,intersector,escape_length);
             }
         }
         // Record = face ordinal, kind, radius, axial span, axis, center, tolerance, end codes.
@@ -375,6 +518,13 @@ static bool append_cylindrical_segment(
             center.X(),center.Y(),center.Z(),local_tol,static_cast<double>(end_low),static_cast<double>(end_high),interior_clear?1.0:0.0};
         for(double value:record) if(!std::isfinite(value)) return false;
         for(double value:record) out.push_back(value);
+        for(const auto& cone:cones) {
+            out.push_back(static_cast<double>(cone.kind));
+            out.push_back(static_cast<double>(cone.face_index));
+            out.push_back(cone.length);
+            out.push_back(cone.far_radius);
+            out.push_back(cone.included_angle);
+        }
         return true;
     } catch(const Standard_Failure&) { return false; }
 }
@@ -410,8 +560,9 @@ rust::Vec<double> recognize_cylindrical_segments(rust::Slice<const uint8_t> payl
             }
             IntCurvesFace_ShapeIntersector intersector;
             intersector.Load(solid,Precision::Confusion());
+            const size_t face_base=face_count;
             for(const auto& face:faces) {
-                append_cylindrical_segment(records,face,face_count,classifier,faces,intersector,escape_length);
+                append_cylindrical_segment(records,face,face_count,classifier,faces,intersector,escape_length,face_base);
                 ++face_count;
             }
         }

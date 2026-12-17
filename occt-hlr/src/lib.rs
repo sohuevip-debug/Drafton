@@ -41,6 +41,17 @@ pub enum CylinderEnd { Unknown, Open, FlatCap }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoreKind { Unresolved, Through, FlatBlind }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConicalEndKind { PointedBottom, WideningEntry }
+#[derive(Clone, Copy, Debug)]
+pub struct ConicalEnd {
+    pub kind: ConicalEndKind,
+    pub face_index: usize,
+    pub length: f64,
+    pub far_radius: f64,
+    pub included_angle: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct CylindricalSegment {
     pub face_index: usize,
@@ -52,6 +63,7 @@ pub struct CylindricalSegment {
     pub tolerance: f64,
     pub ends: [CylinderEnd; 2],
     pub interior_clear: bool,
+    pub cones: [Option<ConicalEnd>;2],
 }
 
 impl CylindricalSegment {
@@ -70,13 +82,13 @@ pub fn recognize_cylindrical_segments(payload: &[u8]) -> Result<(usize, Vec<Cyli
     let raw = ffi::recognize_cylindrical_segments(payload).map_err(|e| e.to_string())?;
     let Some((&count, body)) = raw.split_first() else { return Err("Missing OCCT cylinder face count".into()) };
     if !count.is_finite() || count < 0.0 || count.fract() != 0.0 || count >= usize::MAX as f64
-        || body.len() % 14 != 0 {
+        || body.len() % 24 != 0 {
         return Err("Invalid OCCT cylinder record header".into());
     }
     let count = count as usize;
     let mut seen = std::collections::BTreeSet::new();
     let mut records = Vec::new();
-    for r in body.chunks_exact(14) {
+    for r in body.chunks_exact(24) {
         if r.iter().any(|v| !v.is_finite()) || r[0] < 0.0 || r[0].fract() != 0.0
             || r[0] >= count as f64 || r[2] <= 0.0 || r[3] <= 0.0 || r[10] <= 0.0
             || ((r[4]*r[4]+r[5]*r[5]+r[6]*r[6])-1.0).abs() > 1.0e-6
@@ -100,9 +112,30 @@ pub fn recognize_cylindrical_segments(payload: &[u8]) -> Result<(usize, Vec<Cyli
             (!interior_clear && ends!=[CylinderEnd::Unknown;2]) {
             return Err("Inconsistent OCCT cylinder clearance and end evidence".into());
         }
+        let mut cones=[None;2];
+        for end in 0..2 {
+            let q=&r[14+end*5..19+end*5];
+            if q[0]==0.0 {
+                if q[1..].iter().any(|&x|x!=0.0) {return Err("Nonempty unresolved cone record".into());}
+                continue;
+            }
+            let cone_kind=match q[0] {1.0=>ConicalEndKind::PointedBottom,2.0=>ConicalEndKind::WideningEntry,
+                _=>return Err("Invalid cone kind".into())};
+            if !interior_clear || kind!=CylindricalKind::BoreWall || ends[end]!=CylinderEnd::Unknown
+                || q[1]<0.0 || q[1].fract()!=0.0 || q[1]>=count as f64 || q[1]==r[0]
+                || q[2]<=0.0 || q[4]<=0.0 || q[4]>=std::f64::consts::PI
+                || (cone_kind==ConicalEndKind::PointedBottom && q[3]!=0.0)
+                || (cone_kind==ConicalEndKind::WideningEntry && q[3]<=r[2]) {
+                return Err("Invalid conical end geometry or source".into());
+            }
+            cones[end]=Some(ConicalEnd {kind:cone_kind,face_index:q[1] as usize,length:q[2],far_radius:q[3],included_angle:q[4]});
+        }
+        if cones[0].is_some() && cones[1].is_some() && cones[0].unwrap().face_index==cones[1].unwrap().face_index {
+            return Err("Repeated conical end identity".into());
+        }
         records.push(CylindricalSegment {
             face_index:r[0] as usize, kind, radius:r[2], length:r[3],
-            axis:[r[4],r[5],r[6]], center:[r[7],r[8],r[9]], tolerance:r[10], ends, interior_clear,
+            axis:[r[4],r[5],r[6]], center:[r[7],r[8],r[9]], tolerance:r[10], ends, interior_clear, cones,
         });
     }
     Ok((count,records))
