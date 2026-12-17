@@ -13,6 +13,7 @@ use cad_ir::{Document, PropertyValue, UnitSystem};
 mod feature_recognition;
 mod topology_features;
 mod drawing_engine;
+mod native_machining;
 use feature_recognition::{
     BRepProjectedCurve, DrawingAnnotationCandidate, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
 };
@@ -2444,8 +2445,33 @@ impl MyCadApp {
                             }
                         }
                     });
+                    let native_evidence = native_hlr.map(|native| {
+                        match native_machining::cylindrical_evidence(brep, &native.solids, &native.occt_face_ids, unit_scale) {
+                            Ok(records) => records,
+                            Err(error) => {
+                                diagnostics.push(format!("Geometry {}：OCCT 圆柱段识别失败：{error}", geometry_id.0));
+                                Vec::new()
+                            }
+                        }
+                    }).unwrap_or_default();
                     match feature_recognition::recognize_brep_with_adjacencies(brep, unit_scale, native_adjacency.as_ref()) {
-                        Ok(recognition) => {
+                        Ok(mut recognition) => {
+                            let native_faces = native_evidence.iter().flat_map(|record| record.defining_faces.iter().copied())
+                                .collect::<std::collections::BTreeSet<_>>();
+                            if !native_faces.is_empty() {
+                                let covered = recognition.features.iter().flat_map(|feature| feature.defining_faces.iter()
+                                    .chain(feature.constituent_faces.iter()).copied())
+                                    .filter(|id| native_faces.contains(id)).collect::<std::collections::BTreeSet<_>>();
+                                diagnostics.push(format!("Geometry {}：OCCT 完整圆柱壁 {} 项，旧识别已接受特征覆盖其中 {} 个 Face；仅比较源面覆盖，不代表识别准确率。",
+                                    geometry_id.0, native_faces.len(), covered.len()));
+                            }
+                            let offset = recognition.features.iter().map(|f|f.evidence_index)
+                                .chain(recognition.supporting_evidence.iter().map(|r|r.evidence_index))
+                                .max().map_or(0, |index|index.saturating_add(1));
+                            recognition.supporting_evidence.extend(native_evidence.iter().cloned().enumerate().map(|(i,mut record)| {
+                                record.evidence_index = offset.saturating_add(i);
+                                record
+                            }));
                             let projection_view_ids = projection_views.iter()
                                 .map(|projection| projection.view)
                                 .collect::<Vec<_>>();
@@ -2531,13 +2557,14 @@ impl MyCadApp {
                             };
                             let mut summary = feature_recognition::analyze_topology_only(brep);
                             feature_recognition::apply_native_adjacencies(brep, &mut summary, &adjacency);
+                            let native_evidence = Arc::new(native_evidence);
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,
                                     geometry_id: Some(geometry_id),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
-                                    supporting_evidence: Arc::new(Vec::new()),
+                                    supporting_evidence: native_evidence.clone(),
                                     projection_views: projection_views.clone(),
                                     candidate_count: 0,
                                     rejected_candidate_count: 0,
@@ -3429,6 +3456,12 @@ impl MyCadApp {
                                                         ));
                                                     }
                                                 });
+                                                if evidence.family.starts_with("native_") {
+                                                    if let (Some(d), Some(l)) = (evidence.record.get("diameter_mm").and_then(|v| v.as_f64()),
+                                                        evidence.record.get("axial_span_mm").and_then(|v| v.as_f64())) {
+                                                        ui.label(format!("OCCT：⌀{d:.4} mm，轴向长度 {l:.4} mm（未判定完整孔/轴）"));
+                                                    }
+                                                }
                                                 if !evidence.host_faces.is_empty() {
                                                     ui.label(egui::RichText::new(format!(
                                                         "宿主面：{}",

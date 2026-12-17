@@ -4,6 +4,7 @@ mod ffi {
         include!("hlr.h");
         fn classify_solid_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn classify_shell_edges(payload: &[u8]) -> Result<Vec<u8>>;
+        fn recognize_cylindrical_segments(payload: &[u8]) -> Result<Vec<f64>>;
         fn project_brep(
             solids_brep: &[u8],
             shells_brep: &[u8],
@@ -29,6 +30,47 @@ pub fn classify_shell_edges(payload: &[u8]) -> Result<Vec<u8>, String> {
         return Err("Invalid OCCT shell dihedral code".into());
     }
     Ok(result)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CylindricalKind { BoreWall, ShaftWall }
+
+#[derive(Clone, Debug)]
+pub struct CylindricalSegment {
+    pub face_index: usize,
+    pub kind: CylindricalKind,
+    pub radius: f64,
+    pub length: f64,
+    pub axis: [f64; 3],
+    pub center: [f64; 3],
+    pub tolerance: f64,
+}
+
+pub fn recognize_cylindrical_segments(payload: &[u8]) -> Result<(usize, Vec<CylindricalSegment>), String> {
+    let raw = ffi::recognize_cylindrical_segments(payload).map_err(|e| e.to_string())?;
+    let Some((&count, body)) = raw.split_first() else { return Err("Missing OCCT cylinder face count".into()) };
+    if !count.is_finite() || count < 0.0 || count.fract() != 0.0 || count >= usize::MAX as f64
+        || body.len() % 11 != 0 {
+        return Err("Invalid OCCT cylinder record header".into());
+    }
+    let count = count as usize;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut records = Vec::new();
+    for r in body.chunks_exact(11) {
+        if r.iter().any(|v| !v.is_finite()) || r[0] < 0.0 || r[0].fract() != 0.0
+            || r[0] >= count as f64 || r[2] <= 0.0 || r[3] <= 0.0 || r[10] <= 0.0
+            || ((r[4]*r[4]+r[5]*r[5]+r[6]*r[6])-1.0).abs() > 1.0e-6
+            || !seen.insert(r[0] as usize) {
+            return Err("Invalid OCCT cylinder source identity or geometry".into());
+        }
+        let kind = match r[1] { 1.0 => CylindricalKind::BoreWall, 2.0 => CylindricalKind::ShaftWall,
+            _ => return Err("Invalid OCCT cylinder material-side code".into()) };
+        records.push(CylindricalSegment {
+            face_index:r[0] as usize, kind, radius:r[2], length:r[3],
+            axis:[r[4],r[5],r[6]], center:[r[7],r[8],r[9]], tolerance:r[10],
+        });
+    }
+    Ok((count,records))
 }
 
 /// One exact OCCT HLR curve. Source indices refer to the unique source-edge
@@ -187,6 +229,42 @@ mod tests {
         let kinds = classify_shell_edges(&payload).unwrap();
         assert!(kinds.contains(&3), "smooth boundaries: {kinds:?}");
         assert!(kinds.iter().all(|&kind| kind == 0 || kind == 3));
+    }
+
+    #[test]
+    fn native_cylinder_recognizes_outer_wall() {
+        let solid = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 12.0);
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&solid], &mut payload).unwrap();
+        let (faces, segments) = recognize_cylindrical_segments(&payload).unwrap();
+        assert_eq!(faces, solid.iter_face().count());
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].kind, CylindricalKind::ShaftWall);
+        assert!((segments[0].radius - 3.0).abs() < 1.0e-6);
+        assert!((segments[0].length - 12.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn native_cylinder_recognizes_bore_wall_not_a_shaft() {
+        let block = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(20.0));
+        let cutter = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 24.0)
+            .translate(cadrum::DVec3::new(10.0, 10.0, -2.0));
+        let part = (&block - &cutter).build().expect("through-hole fixture");
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&part], &mut payload).unwrap();
+        let (_, segments) = recognize_cylindrical_segments(&payload).unwrap();
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].kind, CylindricalKind::BoreWall);
+        assert!((segments[0].radius - 3.0).abs() < 1.0e-6);
+        assert!((segments[0].length - 20.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn native_cylinder_box_has_no_cylindrical_segments() {
+        let solid = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0));
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&solid], &mut payload).unwrap();
+        assert!(recognize_cylindrical_segments(&payload).unwrap().1.is_empty());
     }
 
     #[test]

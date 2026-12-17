@@ -5,6 +5,12 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <GeomAbs_CurveType.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Cylinder.hxx>
 #include <Geom2d_Curve.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <BRepLib.hxx>
@@ -134,6 +140,122 @@ rust::Vec<uint8_t> classify_solid_edges(rust::Slice<const uint8_t> payload) {
 }
 rust::Vec<uint8_t> classify_shell_edges(rust::Slice<const uint8_t> payload) {
     return classify_shape_edges(payload,false);
+}
+
+// Strict first-stage recognizer: one complete cylindrical wall bounded by two
+// full circles and (optionally) a periodic seam. Partial/intersecting walls,
+// trimmed slots, split cylinders and complicated end conditions are not promoted.
+static bool append_cylindrical_segment(
+    rust::Vec<double>& out, const TopoDS_Face& face, size_t source_index,
+    BRepClass3d_SolidClassifier& classifier)
+{
+    try {
+        BRepAdaptor_Surface surface(face);
+        if (surface.GetType()!=GeomAbs_Cylinder) return false;
+        const gp_Cylinder cylinder=surface.Cylinder();
+        const double radius=cylinder.Radius();
+        double u0,u1,v0,v1;
+        BRepTools::UVBounds(face,u0,u1,v0,v1);
+        const double tau=2.0*std::acos(-1.0);
+        const double tol=std::max(BRep_Tool::Tolerance(face),Precision::Confusion());
+        if (!std::isfinite(radius)||!std::isfinite(u0)||!std::isfinite(u1)
+            ||!std::isfinite(v0)||!std::isfinite(v1)||radius<=tol*100.0
+            ||std::abs((u1-u0)-tau)>1.0e-6||v1-v0<=tol*100.0) return false;
+        const gp_Vec axis(cylinder.Axis().Direction());
+        const gp_Pnt origin=cylinder.Location();
+        const double axial_length=v1-v0;
+        // One wire with two distinct full circular rims; ignore only a true seam.
+        int wire_count=0;
+        for(TopExp_Explorer w(face,TopAbs_WIRE);w.More();w.Next()) ++wire_count;
+        if(wire_count!=1) return false;
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
+        TopExp::MapShapes(face,TopAbs_EDGE,edges);
+        int low=0,high=0,seams=0;
+        double local_tol=tol;
+        for(int j=1;j<=edges.Extent();++j) {
+            const TopoDS_Edge edge=TopoDS::Edge(edges(j));
+            if(BRep_Tool::Degenerated(edge)) return false;
+            local_tol=std::max(local_tol,BRep_Tool::Tolerance(edge));
+            if(BRep_Tool::IsClosed(edge,face)) { if(++seams>1) return false; continue; }
+            BRepAdaptor_Curve curve(edge);
+            if(curve.GetType()!=GeomAbs_Circle) return false;
+            const gp_Circ circle=curve.Circle();
+            if(std::abs(circle.Radius()-radius)>local_tol*4.0 ||
+               std::abs((curve.LastParameter()-curve.FirstParameter())-tau)>1.0e-6 ||
+               std::abs(gp_Vec(circle.Axis().Direction()).Dot(axis))<1.0-1.0e-8) return false;
+            const gp_Vec offset(origin,circle.Location());
+            const double z=offset.Dot(axis);
+            if((offset-axis*z).Magnitude()>local_tol*4.0) return false;
+            if(std::abs(z-v0)<=local_tol*4.0) ++low;
+            else if(std::abs(z-v1)<=local_tol*4.0) ++high;
+            else return false;
+        }
+        if(low!=1||high!=1) return false;
+        const double probe=std::max(local_tol*16.0,radius*1.0e-5);
+        if(probe>=std::min(radius,axial_length)*0.02) return false;
+        int consensus=0;
+        // Use the exact solid, not face orientation alone, to distinguish a bore
+        // (material radially outside) from a shaft (material radially inside).
+        for(double vf : {0.25,0.5,0.75}) {
+            const double v=v0+axial_length*vf;
+            const gp_Pnt center=origin.Translated(axis*v);
+            for(double uf : {0.125,0.375,0.625,0.875}) {
+                const gp_Pnt p=surface.Value(u0+(u1-u0)*uf,v);
+                gp_Vec radial(center,p);
+                if(std::abs(radial.Magnitude()-radius)>local_tol*4.0) return false;
+                radial.Normalize();
+                classifier.Perform(p.Translated(radial*(-probe)),local_tol);
+                const TopAbs_State inward=classifier.State();
+                classifier.Perform(p.Translated(radial*probe),local_tol);
+                const TopAbs_State outward=classifier.State();
+                const int kind=inward==TopAbs_OUT && outward==TopAbs_IN ? 1 :
+                               inward==TopAbs_IN && outward==TopAbs_OUT ? 2 : 0;
+                if(kind==0||(consensus!=0&&consensus!=kind)) return false;
+                consensus=kind;
+            }
+        }
+        const gp_Pnt center=origin.Translated(axis*((v0+v1)*0.5));
+        // Record = face ordinal, kind, radius, axial span, axis, center, tolerance.
+        const double record[]={static_cast<double>(source_index),static_cast<double>(consensus),
+            radius,axial_length,axis.X(),axis.Y(),axis.Z(),
+            center.X(),center.Y(),center.Z(),local_tol};
+        for(double value:record) if(!std::isfinite(value)) return false;
+        for(double value:record) out.push_back(value);
+        return true;
+    } catch(const Standard_Failure&) { return false; }
+}
+
+rust::Vec<double> recognize_cylindrical_segments(rust::Slice<const uint8_t> payload) {
+    rust::Vec<double> records;
+    if(payload.size()==0) throw std::runtime_error("Empty native cylinder B-Rep payload");
+    try {
+        TopoDS_Shape root;
+        std::istringstream input{std::string(reinterpret_cast<const char*>(payload.data()),payload.size())};
+        BinTools::Read(root,input);
+        if(root.IsNull()) throw std::runtime_error("Null native cylinder B-Rep payload");
+        size_t face_count=0, solid_count=0;
+        for(TopExp_Explorer sx(root,TopAbs_SOLID);sx.More();sx.Next()) {
+            ++solid_count;
+            const TopoDS_Solid solid=TopoDS::Solid(sx.Current());
+            // Invalid/open material definitions cannot prove inside/outside.
+            if(!BRepCheck_Analyzer(solid).IsValid()) {
+                for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next()) ++face_count;
+                continue;
+            }
+            BRepClass3d_SolidClassifier classifier(solid);
+            for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next()) {
+                append_cylindrical_segment(records,TopoDS::Face(fx.Current()),face_count,classifier);
+                ++face_count;
+            }
+        }
+        if(solid_count==0) throw std::runtime_error("Native cylinder recognition requires a solid");
+        rust::Vec<double> out;
+        out.push_back(static_cast<double>(face_count));
+        for(double value:records) out.push_back(value);
+        return out;
+    } catch(const Standard_Failure& failure) {
+        throw std::runtime_error(std::string("OCCT cylinder recognition failed: ")+failure.GetMessageString());
+    }
 }
 
 static void append_extracted(
