@@ -15,8 +15,10 @@ fn main() {
     let target_name = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         format!("{target}-{}", if crt_static { "MT" } else { "MD" }).replace('-', "_")
     } else { target.replace('-', "_") };
-    let root = env::var_os("OCCT_ROOT").map(PathBuf::from)
-        .unwrap_or_else(|| target_dir.join(format!("occt-8_0_2_rev0-{target_name}")));
+    let root = env::var_os("OCCT_ROOT").map(|value| {
+        let path = PathBuf::from(value);
+        if path.is_relative() { env::current_dir().expect("current directory").join(path) } else { path }
+    }).unwrap_or_else(|| target_dir.join(format!("occt-8_0_2_rev0-{target_name}")));
     let include = [
         root.join("include/opencascade"), root.join("inc"), root.join("include")
     ].into_iter().find(|p| p.is_dir())
