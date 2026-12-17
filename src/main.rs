@@ -5644,6 +5644,8 @@ impl eframe::App for MyCadApp {
                                         ("过渡特征", &[
                                             topology_features::TopoGeomFeatureKind::FilletTransitionFace,
                                             topology_features::TopoGeomFeatureKind::ChamferTransitionFace,
+                                            topology_features::TopoGeomFeatureKind::ContinuousFilletGroup,
+                                            topology_features::TopoGeomFeatureKind::ContinuousChamferGroup,
                                             topology_features::TopoGeomFeatureKind::VerifiedFilletFace,
                                             topology_features::TopoGeomFeatureKind::VerifiedChamferFace,
                                         ]),

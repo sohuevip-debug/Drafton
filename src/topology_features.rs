@@ -51,6 +51,8 @@ pub enum TopoGeomFeatureKind {
     ChamferTransitionFace,
     VerifiedFilletFace,
     VerifiedChamferFace,
+    ContinuousFilletGroup,
+    ContinuousChamferGroup,
 }
 
 impl TopoGeomFeatureKind {
@@ -98,6 +100,8 @@ impl TopoGeomFeatureKind {
             Self::ChamferTransitionFace => "倒角过渡面候选",
             Self::VerifiedFilletFace => "已验证圆角面组",
             Self::VerifiedChamferFace => "已验证倒角面组",
+            Self::ContinuousFilletGroup => "连续圆角面组候选",
+            Self::ContinuousChamferGroup => "连续倒角面组候选",
         }
     }
 
@@ -118,7 +122,8 @@ impl TopoGeomFeatureKind {
             | Self::PerpendicularFaces | Self::ParallelAxes | Self::PerpendicularAxes
             | Self::AxisParallelToPlane | Self::AxisNormalToPlane => "几何关系",
             Self::FilletTransitionFace | Self::ChamferTransitionFace
-            | Self::VerifiedFilletFace | Self::VerifiedChamferFace => "过渡特征",
+            | Self::VerifiedFilletFace | Self::VerifiedChamferFace
+            | Self::ContinuousFilletGroup | Self::ContinuousChamferGroup => "过渡特征",
         }
     }
 }
@@ -708,6 +713,7 @@ fn recognize_topology_features_unchecked(
     // Keep analytic evidence separate from accepted manufacturing intent.
     let transition_edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
     let transition_vertices:HashMap<_,_>=brep.vertices.iter().map(|v|(v.id,v)).collect();
+    let mut straight_transitions=Vec::new();
     for face in &brep.faces {
         if ambiguous_transition_faces.contains(&face.id)||!face.tolerance.is_finite()||face.tolerance<0.0{continue;}
         let Some(boundaries)=transition_boundaries.get(&face.id) else{continue;};
@@ -751,6 +757,9 @@ fn recognize_topology_features_unchecked(
                     !cylinder_line_matches(la.origin,origin.0,d,*radius,tol)||
                     !cylinder_line_matches(lb.origin,origin.0,d,*radius,tol)||
                     !terminal_boundaries(boundaries,&[a,b],d,la.span,tol,&transition_edges,&transition_vertices){continue;}
+                straight_transitions.push(StraightTransition{face:face.id,hosts:[a,b],
+                    direction:d,rails:[la,lb],tolerance:tol,
+                    section:TransitionSection::Fillet{radius:*radius,axis_origin:origin.0}});
                 features.push(TopoGeomFeature{kind:TopoGeomFeatureKind::FilletTransitionFace,entity_id:face.id,
                     entity_kind:"Face",related_entity_ids:vec![a,b],
                     detail:format!("圆柱圆角 R={:.6}；两条连续直线边链、双侧相切平面及轴向范围已复核；用途未定",radius)});
@@ -775,25 +784,167 @@ fn recognize_topology_features_unchecked(
                         if !matched_spans(&la,&lb,tol)||
                             !terminal_boundaries(boundaries,&[a,b],d,la.span,tol,&transition_edges,&transition_vertices){continue;}
                         let Some((width,da,db,aa,ab))=chamfer_section(chamfer,pa,pb,&la,&lb,d,tol)else{continue;};
-                        measured.push(TopoGeomFeature{kind:TopoGeomFeatureKind::ChamferTransitionFace,entity_id:face.id,
+                        let feature=TopoGeomFeature{kind:TopoGeomFeatureKind::ChamferTransitionFace,entity_id:face.id,
                             entity_kind:"Face",related_entity_ids:vec![a,b],
                             detail:format!("平面倒角候选：截面斜宽 {:.6}；两侧退距 {:.6}/{:.6}；锐角 {:.3}°/{:.3}°；连续边链和端截面已复核",
-                                width,da,db,aa,ab)});
+                                width,da,db,aa,ab)};
+                        measured.push((feature,StraightTransition{face:face.id,hosts:[a,b],
+                            direction:d,rails:[la,lb],tolerance:tol,
+                            section:TransitionSection::Chamfer{width,setbacks:[da,db],angles:[aa,ab]}}));
                     }
                 }
                 // Multiple plausible host pairs are not a reliable chamfer.
-                if measured.len()==1 {features.extend(measured);}
+                if measured.len()==1 {
+                    if let Some((feature,piece))=measured.pop(){features.push(feature);straight_transitions.push(piece);}
+                }
             }
             _=>{}
         }
     }
 
+    features.extend(continuous_transition_groups(&straight_transitions,&transition_boundaries,edge_adjacencies,&transition_edges,&transition_vertices));
     features.sort_by_key(|feature| (feature.kind, feature.entity_id, feature.related_entity_ids.clone()));
     features
 }
 
 type EdgeIndex<'a>=HashMap<TopologyId,&'a cad_ir::topology::BRepEdge>;
 type VertexIndex<'a>=HashMap<TopologyId,&'a cad_ir::topology::BRepVertex>;
+
+// A conservative first multi-face family: splits of a straight constant
+// section. Corner blends with changing spine or support faces are not merged.
+#[derive(Clone,Copy,Debug)]
+enum TransitionSection {
+    Fillet{radius:f64,axis_origin:[f64;3]},
+    Chamfer{width:f64,setbacks:[f64;2],angles:[f64;2]},
+}
+#[derive(Clone,Copy)]
+struct StraightTransition {
+    face:TopologyId,
+    hosts:[TopologyId;2],
+    direction:[f64;3],
+    rails:[StraightChain;2],
+    tolerance:f64,
+    section:TransitionSection,
+}
+impl StraightTransition {
+    fn kind(&self)->TopoGeomFeatureKind{
+        match self.section{
+            TransitionSection::Fillet{..}=>TopoGeomFeatureKind::ContinuousFilletGroup,
+            TransitionSection::Chamfer{..}=>TopoGeomFeatureKind::ContinuousChamferGroup,
+        }
+    }
+    fn end_points(&self,end:usize)->[[f64;3];2]{
+        self.rails.map(|rail|{
+            let delta=rail.span[end]-dot(rail.origin,self.direction);
+            std::array::from_fn(|i|rail.origin[i]+delta*self.direction[i])
+        })
+    }
+}
+fn same_transition_section(a:&StraightTransition,b:&StraightTransition,tol:f64)->bool{
+    if a.hosts!=b.hosts||a.kind()!=b.kind()||!tol.is_finite()||tol<=0.0||
+        !parallel(a.direction,b.direction,1.0e-6){return false;}
+    if a.rails.iter().zip(b.rails.iter()).any(|(x,y)|length(cross(sub(x.origin,y.origin),a.direction))>tol){return false;}
+    match (a.section,b.section){
+        (TransitionSection::Fillet{radius:r,axis_origin:x},TransitionSection::Fillet{radius:s,axis_origin:y})=>
+            r.is_finite()&&s.is_finite()&&tol<r.min(s)*0.02&&(r-s).abs()<=tol&&
+            length(cross(sub(x,y),a.direction))<=tol,
+        (TransitionSection::Chamfer{width:w,setbacks:x,angles:ax},TransitionSection::Chamfer{width:v,setbacks:y,angles:ay})=>
+            w.is_finite()&&v.is_finite()&&tol<w.min(v)*0.02&&(w-v).abs()<=tol&&
+            x.iter().zip(y.iter()).all(|(u,v)|(u-v).abs()<=tol)&&
+            ax.iter().zip(ay.iter()).all(|(u,v)|(u-v).abs()<=1.0e-4),
+        _=>false,
+    }
+}
+fn transition_join(a:&StraightTransition,b:&StraightTransition,shared:&[TopologyId],
+    adjacency:&BTreeMap<TopologyId,crate::feature_recognition::EdgeAdjacencyKind>,
+    edges:&EdgeIndex<'_>,vertices:&VertexIndex<'_>)->Option<(usize,usize)>{
+    use crate::feature_recognition::EdgeAdjacencyKind::Smooth;
+    let tol=a.tolerance.max(b.tolerance);
+    if !same_transition_section(a,b,tol)||shared.len()!=1||adjacency.get(&shared[0])!=Some(&Smooth){return None;}
+    let edge=edges.get(&shared[0])?;
+    if edge.is_closed||edge.vertices.len()!=2||edge.vertices[0]==edge.vertices[1]||
+        !edge.tolerance.is_finite()||edge.tolerance<0.0||edge.tolerance>tol{return None;}
+    let p=vertices.get(&edge.vertices[0])?.point.0;
+    let q=vertices.get(&edge.vertices[1])?.point.0;
+    if p.iter().chain(q.iter()).any(|v|!v.is_finite())||length(sub(p,q))<=tol*2.0{return None;}
+    let mut matches=Vec::new();
+    for i in 0..2{
+        for j in 0..2{
+            let ap=a.end_points(i);let bp=b.end_points(j);
+            let outward=a.direction.map(|v|if i==0{-v}else{v});
+            let other=b.direction.map(|v|if j==0{-v}else{v});
+            if dot(outward,other)>-1.0+1.0e-8||ap.iter().zip(bp.iter()).any(|(x,y)|length(sub(*x,*y))>tol){continue;}
+            let matches_edge=(length(sub(p,ap[0]))<=tol&&length(sub(q,ap[1]))<=tol)||
+                (length(sub(p,ap[1]))<=tol&&length(sub(q,ap[0]))<=tol);
+            if !matches_edge{continue;}
+            let valid=match (a.section,&edge.curve){
+                (TransitionSection::Fillet{radius,axis_origin},CurveGeometry::Circle{center,axis,radius:r})=>{
+                    let sweep=(edge.range.end-edge.range.start).abs();
+                    let expected=(dot(sub(p,center.0),sub(q,center.0))/(radius*radius)).clamp(-1.0,1.0).acos();
+                    r.is_finite()&&(*r-radius).abs()<=tol&&parallel(axis.0,a.direction,1.0e-6)&&
+                        length(cross(sub(center.0,axis_origin),a.direction))<=tol&&
+                        dot(sub(p,center.0),a.direction).abs()<=tol&&
+                        dot(sub(q,center.0),a.direction).abs()<=tol&&
+                        (length(sub(p,center.0))-radius).abs()<=tol&&(length(sub(q,center.0))-radius).abs()<=tol&&
+                        sweep.is_finite()&&sweep>1.0e-8&&(sweep-expected).abs()<=1.0e-6
+                }
+                (TransitionSection::Chamfer{width,..},CurveGeometry::Line{origin,direction})=>
+                    parallel(direction.0,sub(q,p),1.0e-6)&&
+                    length(cross(sub(p,origin.0),normalized(direction.0).unwrap_or([0.0;3])))<=tol&&
+                    (length(sub(p,q))-width).abs()<=tol,
+                _=>false,
+            };
+            if valid{matches.push((i,j));}
+        }
+    }
+    if matches.len()==1{Some(matches[0])}else{None}
+}
+fn continuous_transition_groups(pieces:&[StraightTransition],
+    boundaries:&BTreeMap<TopologyId,BTreeMap<TopologyId,Vec<TopologyId>>>,
+    adjacency:&BTreeMap<TopologyId,crate::feature_recognition::EdgeAdjacencyKind>,
+    edges:&EdgeIndex<'_>,vertices:&VertexIndex<'_>)->Vec<TopoGeomFeature>{
+    let by_id:HashMap<_,_>=pieces.iter().enumerate().map(|(i,p)|(p.face,i)).collect();
+    if by_id.len()!=pieces.len(){return Vec::new();}
+    let mut graph=vec![Vec::<(usize,usize,usize)>::new();pieces.len()];
+    for (i,a) in pieces.iter().enumerate(){
+        if let Some(neighbours)=boundaries.get(&a.face){
+            for (id,shared) in neighbours{
+                let Some(&j)=by_id.get(id)else{continue;};
+                if j<=i{continue;}
+                if let Some((e,f))=transition_join(a,&pieces[j],shared,adjacency,edges,vertices){
+                    graph[i].push((j,e,f));graph[j].push((i,f,e));
+                }
+            }
+        }
+    }
+    let mut visited=BTreeSet::new();
+    let mut out=Vec::new();
+    for i in 0..pieces.len(){
+        if visited.contains(&i)||graph[i].is_empty(){continue;}
+        let mut pending=vec![i];let mut group=Vec::new();
+        while let Some(j)=pending.pop(){
+            if visited.insert(j){group.push(j);pending.extend(graph[j].iter().map(|&(k,_,_)|k));}
+        }
+        // Reject branches, loops and duplicate use of the same terminal.
+        if group.len()<2||group.iter().any(|&j|graph[j].len()>2||
+            (graph[j].len()==2&&graph[j][0].1==graph[j][1].1))||
+            group.iter().filter(|&&j|graph[j].len()==1).count()!=2{continue;}
+        let tol=group.iter().map(|&j|pieces[j].tolerance).fold(0.0_f64,f64::max);
+        let anchor=&pieces[i];
+        // Global consistency prevents incremental tolerance drift.
+        if group.iter().any(|&j|!same_transition_section(anchor,&pieces[j],tol)){continue;}
+        let mut ids:Vec<_>=group.iter().map(|&j|pieces[j].face).collect();ids.sort_unstable();
+        let span=group.iter().map(|&j|pieces[j].rails[0].span[1]-pieces[j].rails[0].span[0]).sum::<f64>();
+        if !span.is_finite()||span<=0.0{continue;}
+        let detail=match anchor.section{
+            TransitionSection::Fillet{radius,..}=>format!("{} 个圆柱圆角面；恒定 R={:.6}，连续轴向长度 {:.6}；共同支撑面 {}、{}；G1 接缝及端截面复核",ids.len(),radius,span,anchor.hosts[0].0,anchor.hosts[1].0),
+            TransitionSection::Chamfer{width,setbacks,angles}=>format!("{} 个平面倒角面；斜宽 {:.6}，退距 {:.6}/{:.6}，角度 {:.3}/{:.3}°，连续长度 {:.6}；G1 接缝及端截面复核",ids.len(),width,setbacks[0],setbacks[1],angles[0],angles[1],span),
+        };
+        let primary=ids.remove(0);
+        out.push(TopoGeomFeature{kind:anchor.kind(),entity_id:primary,entity_kind:"Face",related_entity_ids:ids,detail});
+    }
+    out
+}
 
 fn chain_connected(ids:&[TopologyId],edges:&EdgeIndex<'_>,closed:bool)->bool{
     if ids.is_empty(){return false;}
