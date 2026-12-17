@@ -11,4 +11,4 @@ pub mod recess_seed;
 pub mod rounded_recess;
 
 #[cfg(test)]
-pub(super) mod test_support;
+pub(crate) mod test_support;

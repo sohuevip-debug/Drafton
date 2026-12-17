@@ -500,6 +500,62 @@ mod tests{
         g.set_dihedrals(&pairs.iter().map(|&(id,_,_)|(TopologyId(id),if id==15||kind==TransitionKind::Fillet&&[10,11,16,17].contains(&id){Smooth}else{Convex})).collect(),DihedralSource::Occt);
         Arc::new(g)
     }
+    #[test]
+    fn planar_boundary_rejects_crossing_overlap_and_degenerate_area(){
+        let t=1e-7;
+        assert!(simple_polygon(&[[0.,0.],[4.,0.],[4.,4.],[0.,4.]],t));
+        assert!(simple_polygon(&[[0.,0.],[2.,0.],[4.,0.],[4.,4.],[0.,4.]],t));
+        assert!(simple_polygon(&[[0.,0.],[4.,0.],[4.,4.],[2.,2.],[0.,4.]],t));
+        assert!(!simple_polygon(&[[0.,0.],[4.,4.],[0.,4.],[4.,0.]],t));
+        assert!(!simple_polygon(&[[0.,0.],[4.,0.],[2.,0.],[2.,4.],[0.,4.]],t));
+        assert!(!simple_polygon(&[[0.,0.],[4.,0.],[8.,0.]],t));
+        assert!(!simple_polygon(&[[0.,0.],[4.,0.],[4.,4.],[2.,0.00000001],[0.,4.]],t));
+    }
+    #[test]
+    fn cylindrical_trim_requires_true_generators_and_minor_arcs(){
+        use crate::machining::test_support::Builder;
+        let mut b=Builder::new();
+        // Closed quarter-cylinder sector, two axial generators and two
+        // genuine quarter arcs on the cylindrical carrier.
+        let (o,a,c)=([0,0,0],[4,0,0],[0,4,0]);
+        let (u,v,w)=([0,0,6],[4,0,6],[0,4,6]);
+        b.face(1,[0.,0.,1.],&[vec![o,a,c]]);
+        b.face(2,[0.,0.,1.],&[vec![u,v,w]]);
+        b.face(3,[0.,1.,0.],&[vec![o,u,v,a]]);
+        b.face(4,[1.,0.,0.],&[vec![o,c,w,u]]);
+        b.face(5,[1.,1.,0.],&[vec![a,v,w,c]]);
+        let mut b=b.finish();
+        let initial=BrepAag::index(&b).unwrap();
+        b.faces.iter_mut().find(|f|f.id==TopologyId(5)).unwrap().surface=
+            SurfaceGeometry::Cylinder{origin:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:4.};
+        let arcs=[initial.shared_edges(TopologyId(1),TopologyId(5))[0],
+            initial.shared_edges(TopologyId(2),TopologyId(5))[0]];
+        for (id,z) in arcs.into_iter().zip([0.,6.]){
+            let e=b.edges.iter_mut().find(|e|e.id==id).unwrap();
+            e.curve=CurveGeometry::Circle{center:Point3([0.,0.,z]),axis:Direction3([0.,0.,1.]),radius:4.};
+            e.range=ParameterRange{start:0.,end:std::f64::consts::FRAC_PI_2};
+        }
+        let g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let edges=g.face_edges(TopologyId(5)).iter().copied().collect();
+        assert!(source_chain(&b,&g,&edges,true));
+        assert!(valid_patch_trim(&b,&g,TopologyId(5),&edges));
+        let mut bad=b.clone();
+        bad.edges.iter_mut().find(|e|e.id==arcs[0]).unwrap().range.end=3.*std::f64::consts::FRAC_PI_2;
+        let bad_g=BrepAag::index(&bad).unwrap();
+        assert!(!source_chain(&bad,&bad_g,&edges,true));
+        let mut bad=b.clone();
+        let e=bad.edges.iter_mut().find(|e|e.id==arcs[0]).unwrap();
+        e.curve=CurveGeometry::Line{origin:Point3([4.,0.,0.]),direction:Direction3([-1.,1.,0.])};
+        e.range=ParameterRange{start:0.,end:32_f64.sqrt()};
+        let bad_g=BrepAag::index(&bad).unwrap();
+        assert!(!valid_patch_trim(&bad,&bad_g,TopologyId(5),&edges));
+        let mut bad=b.clone();
+        bad.faces.iter_mut().find(|f|f.id==TopologyId(5)).unwrap().surface=
+            SurfaceGeometry::Cylinder{origin:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:5.};
+        let bad_g=BrepAag::index(&bad).unwrap();
+        assert!(!valid_patch_trim(&bad,&bad_g,TopologyId(5),&edges));
+    }
     fn piece(id:u64)->TopoGeomFeature{
         TopoGeomFeature{kind:TopoGeomFeatureKind::FilletTransitionFace,entity_id:TopologyId(id),entity_kind:"Face",
             related_entity_ids:vec![TopologyId(1),TopologyId(2)],detail:String::new()}
