@@ -2,6 +2,7 @@
 //! This module consumes CAD-IR B-rep entities only. It never reads tessellation.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::brep_aag::{BrepAag,EdgeTopology};
 
 use cad_ir::topology::{
     BRepTopology, CurveGeometry, Point3, SurfaceGeometry, TopologyId,
@@ -359,17 +360,9 @@ pub fn recognize_topology_features_checked(
     brep: &BRepTopology,
     edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
 ) -> Result<Vec<TopoGeomFeature>, String> {
-    if let Err(errors) = brep.validate() {
-        let examples = errors.iter().take(8).map(|error| format!("{error:?}"))
-            .collect::<Vec<_>>().join("；");
-        return Err(format!(
-            "CAD-IR B-Rep 拓扑校验失败：{} 项错误。{}{}",
-            errors.len(),
-            examples,
-            if errors.len() > 8 { "；其余错误已省略" } else { "" },
-        ));
-    }
-    Ok(recognize_topology_features_unchecked(brep, edge_adjacencies))
+    let mut graph=BrepAag::build(brep)?;
+    graph.set_dihedrals(edge_adjacencies,crate::brep_aag::DihedralSource::Unclassified);
+    Ok(recognize_with_aag(brep,&graph))
 }
 
 /// Compatibility entry point that preserves validation errors. Invalid B-reps must never
@@ -385,11 +378,15 @@ fn recognize_topology_features_unchecked(
     brep: &BRepTopology,
     edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
 ) -> Vec<TopoGeomFeature> {
+    let Ok(mut graph)=BrepAag::index(brep)else{return Vec::new();};
+    graph.set_dihedrals(edge_adjacencies,crate::brep_aag::DihedralSource::Unclassified);
+    recognize_with_aag(brep,&graph)
+}
+
+pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeature>{
     let mut features = Vec::new();
     let faces: HashMap<_, _> = brep.faces.iter().map(|face| (face.id, face)).collect();
-    let mut face_neighbours = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
-    let edge_faces: BTreeMap<TopologyId, Vec<TopologyId>> = brep.edge_incidence()
-        .into_iter().map(|incidence| (incidence.edge, incidence.faces)).collect();
+    let edge_adjacencies=graph.dihedrals();
 
     // Structural entities are first-class topology, not machining features.
     // Their related IDs are Face IDs so the UI can highlight the exact underlying geometry.
@@ -399,7 +396,7 @@ fn recognize_topology_features_unchecked(
     let mut vertex_edges = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
     let mut vertex_faces = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
     for edge in &brep.edges {
-        let incident_faces = edge_faces.get(&edge.id).cloned().unwrap_or_default();
+        let incident_faces = graph.edge_faces(edge.id).to_vec();
         for vertex in &edge.vertices {
             vertex_edges.entry(*vertex).or_default().insert(edge.id);
             vertex_faces.entry(*vertex).or_default().extend(incident_faces.iter().copied());
@@ -596,18 +593,18 @@ fn recognize_topology_features_unchecked(
     }
 
     for edge in &brep.edges {
-        let incident = edge_faces.get(&edge.id).cloned().unwrap_or_default();
-        match incident.len() {
-            1 => features.push(TopoGeomFeature {
+        let incident = graph.edge_faces(edge.id).to_vec();
+        let Some(attr)=graph.edges().get(&edge.id)else{continue;};
+        match attr.topology {
+            EdgeTopology::Seam=>continue,
+            EdgeTopology::Boundary => features.push(TopoGeomFeature {
                 kind: TopoGeomFeatureKind::BoundaryEdge,
                 entity_id: edge.id, entity_kind: "Edge",
                 related_entity_ids: incident,
                 detail: "仅关联一个 Face，是开放壳边界候选".into(),
             }),
-            2 => {
+            EdgeTopology::Manifold => {
                 let (a, b) = (incident[0], incident[1]);
-                face_neighbours.entry(a).or_default().insert(b);
-                face_neighbours.entry(b).or_default().insert(a);
                 features.push(TopoGeomFeature {
                     kind: TopoGeomFeatureKind::ManifoldEdge,
                     entity_id: edge.id, entity_kind: "Edge",
@@ -626,11 +623,11 @@ fn recognize_topology_features_unchecked(
                     detail: format!("共享边两侧 Face={}、{}；{}", a.0, b.0, arc_evidence),
                 });
             }
-            n if n > 2 => features.push(TopoGeomFeature {
+            EdgeTopology::NonManifold => features.push(TopoGeomFeature {
                 kind: TopoGeomFeatureKind::NonManifoldEdge,
                 entity_id: edge.id, entity_kind: "Edge",
                 related_entity_ids: incident.clone(),
-                detail: format!("关联 {} 个 Face", n),
+                detail: format!("关联 {} 个 Face；边使用不满足二流形条件", incident.len()),
             }),
             _ => {}
         }
@@ -641,24 +638,7 @@ fn recognize_topology_features_unchecked(
     // two source faces and a scale-relative numerical floor.
     // Build connected-face components so coincident axes in two unrelated
     // solids are not reported as a relationship inside one part.
-    let mut face_components = HashMap::<TopologyId, usize>::new();
-    let mut next_component = 0usize;
-    for face in &brep.faces {
-        if face_components.contains_key(&face.id) { continue; }
-        let mut stack = vec![face.id];
-        face_components.insert(face.id, next_component);
-        while let Some(current) = stack.pop() {
-            if let Some(neighbours) = face_neighbours.get(&current) {
-                for neighbour in neighbours {
-                    if !face_components.contains_key(neighbour) {
-                        face_components.insert(*neighbour, next_component);
-                        stack.push(*neighbour);
-                    }
-                }
-            }
-        }
-        next_component += 1;
-    }
+    let face_components=graph.components();
 
     // Search all analytic face pairs for modest B-reps so coaxial hole walls
     // and parallel datum faces are found even when they do not share an edge.
@@ -685,8 +665,8 @@ fn recognize_topology_features_unchecked(
         }
     } else {
         // For very large B-reps, keep the scan bounded to the adjacency graph.
-        for (face_a, neighbours) in &face_neighbours {
-            for face_b in neighbours {
+        for (face_a, neighbours) in graph.neighbours() {
+            for face_b in neighbours.keys() {
                 if face_a >= face_b { continue; }
                 let (Some(a), Some(b)) = (faces.get(face_a), faces.get(face_b)) else { continue };
                 if let Some(feature) = classify_face_relation(*face_a, *face_b, a, b, false) {
@@ -698,17 +678,9 @@ fn recognize_topology_features_unchecked(
 
     // Index each shared boundary once. A face-pair aggregate must not hide
     // conflicting dihedrals on different edges of the same two faces.
-    let mut transition_boundaries = BTreeMap::<TopologyId, BTreeMap<TopologyId, Vec<TopologyId>>>::new();
-    let mut ambiguous_transition_faces=BTreeSet::new();
-    for (&edge, incident) in &edge_faces {
-        if incident.len()>2 {
-            ambiguous_transition_faces.extend(incident.iter().copied());
-            continue;
-        }
-        if incident.len()!=2 || incident[0]==incident[1] {continue;}
-        transition_boundaries.entry(incident[0]).or_default().entry(incident[1]).or_default().push(edge);
-        transition_boundaries.entry(incident[1]).or_default().entry(incident[0]).or_default().push(edge);
-    }
+    let transition_boundaries=graph.neighbours();
+    let ambiguous_transition_faces:BTreeSet<_>=graph.edges().values()
+        .filter(|e|e.topology==EdgeTopology::NonManifold).flat_map(|e|e.faces.iter().copied()).collect();
 
     // Keep analytic evidence separate from accepted manufacturing intent.
     let transition_edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
@@ -809,7 +781,7 @@ fn recognize_topology_features_unchecked(
         }
     }
 
-    features.extend(continuous_transition_groups(&straight_transitions,&transition_boundaries,edge_adjacencies,&transition_edges,&transition_vertices));
+    features.extend(continuous_transition_groups(&straight_transitions,transition_boundaries,edge_adjacencies,&transition_edges,&transition_vertices));
     features.sort_by_key(|feature| (feature.kind, feature.entity_id, feature.related_entity_ids.clone()));
     features
 }
