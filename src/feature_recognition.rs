@@ -1207,6 +1207,8 @@ pub struct DrawingAnnotationCandidate {
     /// Pairs of points: one line for a leader/axis, two for a circular-hole centre mark.
     pub geometry: Vec<[f64; 2]>,
     pub source: ProjectionSource,
+    /// Additional exact source entities that jointly support a dimension candidate.
+    pub related_sources: Vec<ProjectionSource>,
 }
 
 fn annotation_source(feature: &RecognizedFeature) -> Option<ProjectionSource> {
@@ -1306,6 +1308,7 @@ pub fn build_drawing_annotation_candidates(
                             anchor,
                             geometry: center_geometry,
                             source,
+            related_sources: Vec::new(),
                         });
                     }
                     let mut text = format!("⌀{}", format_mm(diameter));
@@ -1387,6 +1390,7 @@ pub fn build_drawing_annotation_candidates(
                         anchor: callout,
                         geometry: vec![anchor, callout],
                         source,
+            related_sources: Vec::new(),
                     });
                 }
                 "fillets" | "blends" | "fillet_chains" => {
@@ -1407,6 +1411,7 @@ pub fn build_drawing_annotation_candidates(
                         anchor,
                         geometry: vec![point, anchor],
                         source,
+            related_sources: Vec::new(),
                     });
                 }
                 "chamfers" | "oriented_chamfers" | "internal_bevels" => {
@@ -1438,6 +1443,7 @@ pub fn build_drawing_annotation_candidates(
                         anchor,
                         geometry: vec![point, anchor],
                         source,
+            related_sources: Vec::new(),
                     });
                 }
                 "hole_patterns" => {
@@ -1479,6 +1485,7 @@ pub fn build_drawing_annotation_candidates(
                         anchor,
                         geometry: vec![point, anchor],
                         source,
+            related_sources: Vec::new(),
                     });
                 }
                 "turned_steps" => {
@@ -1513,6 +1520,7 @@ pub fn build_drawing_annotation_candidates(
                         anchor,
                         geometry: vec![point, anchor],
                         source,
+            related_sources: Vec::new(),
                     });
                 }
                 _ => {}
@@ -1524,71 +1532,104 @@ pub fn build_drawing_annotation_candidates(
 
 /// Overall projected width/height dimensions for orthographic views, measured from
 /// the exact B-rep vertex envelope in millimetres and linked to a source Face.
-pub fn build_overall_dimension_candidates(
-    brep: &BRepTopology,
-    unit_scale_to_mm: f64,
-    views: &[ProjectionView],
-) -> Vec<DrawingAnnotationCandidate> {
-    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 || brep.vertices.len() < 2 {
-        return Vec::new();
+fn sources_at_projected_extreme(
+    curves: &[BRepProjectedCurve],
+    axis: usize,
+    value: f64,
+    epsilon: f64,
+) -> Vec<ProjectionSource> {
+    let mut sources = BTreeSet::new();
+    for curve in curves {
+        if curve.points.iter().any(|point| {
+            point[axis].is_finite() && (point[axis] - value).abs() <= epsilon
+        }) {
+            sources.insert(curve.source);
+        }
     }
-    let Some(source) = brep.faces.first().map(|face| ProjectionSource::Face(face.id))
-        .or_else(|| brep.edges.first().map(|edge| ProjectionSource::Edge(edge.id)))
-    else { return Vec::new() };
-    let points = brep.vertices.iter().map(|vertex| [
-        vertex.point.0[0] * unit_scale_to_mm,
-        vertex.point.0[1] * unit_scale_to_mm,
-        vertex.point.0[2] * unit_scale_to_mm,
-    ]).collect::<Vec<_>>();
+    sources.into_iter().collect()
+}
+
+fn split_primary_source(
+    sources: Vec<ProjectionSource>,
+) -> Option<(ProjectionSource, Vec<ProjectionSource>)> {
+    let mut sources = sources.into_iter();
+    let primary = sources.next()?;
+    Some((primary, sources.collect()))
+}
+
+/// Overall orthographic dimensions measured from the actual HLR curves. Each dimension
+/// links both extremal source entities; it never points at an arbitrary first B-rep face.
+pub fn build_overall_dimension_candidates(
+    views: &[(ProjectionView, &[BRepProjectedCurve])],
+) -> Vec<DrawingAnnotationCandidate> {
     let mut candidates = Vec::new();
-    for view in views {
+    for (view, curves) in views {
         if *view == ProjectionView::Isometric { continue; }
-        let (toward, up) = view.camera();
-        let Some(camera) = haecceity::hlr::View::new(toward, up) else { continue };
-        let projected = points.iter().map(|point| camera.map(*point)).collect::<Vec<_>>();
-        let min_x = projected.iter().map(|point| point[0]).fold(f64::INFINITY, f64::min);
-        let max_x = projected.iter().map(|point| point[0]).fold(f64::NEG_INFINITY, f64::max);
-        let min_y = projected.iter().map(|point| point[1]).fold(f64::INFINITY, f64::min);
-        let max_y = projected.iter().map(|point| point[1]).fold(f64::NEG_INFINITY, f64::max);
+        let points = curves.iter().flat_map(|curve| curve.points.iter().copied())
+            .filter(|point| point.iter().all(|value| value.is_finite()))
+            .collect::<Vec<_>>();
+        if points.is_empty() { continue; }
+        let min_x = points.iter().map(|point| point[0]).fold(f64::INFINITY, f64::min);
+        let max_x = points.iter().map(|point| point[0]).fold(f64::NEG_INFINITY, f64::max);
+        let min_y = points.iter().map(|point| point[1]).fold(f64::INFINITY, f64::min);
+        let max_y = points.iter().map(|point| point[1]).fold(f64::NEG_INFINITY, f64::max);
         let width = max_x - min_x;
         let height = max_y - min_y;
-        if !width.is_finite() || !height.is_finite() || width <= 1.0e-6 || height <= 1.0e-6 {
-            continue;
-        }
+        let epsilon = (width.max(height) * 1.0e-8).max(1.0e-7);
         let offset = (width.max(height) * 0.08).max(3.0);
-        let horizontal_y = min_y - offset;
-        let vertical_x = max_x + offset;
-        candidates.push(DrawingAnnotationCandidate {
-            feature_index: None,
-            feature_family: "overall_dimensions".into(),
-            view: *view,
-            kind: DrawingAnnotationKind::OverallDimension,
-            text: format_mm(width),
-            anchor: [(min_x + max_x) * 0.5, horizontal_y],
-            geometry: vec![
-                [min_x, horizontal_y], [max_x, horizontal_y],
-                [min_x, min_y], [min_x, horizontal_y],
-                [max_x, min_y], [max_x, horizontal_y],
-            ],
-            source,
-        });
-        candidates.push(DrawingAnnotationCandidate {
-            feature_index: None,
-            feature_family: "overall_dimensions".into(),
-            view: *view,
-            kind: DrawingAnnotationKind::OverallDimension,
-            text: format_mm(height),
-            anchor: [vertical_x, (min_y + max_y) * 0.5],
-            geometry: vec![
-                [vertical_x, min_y], [vertical_x, max_y],
-                [max_x, min_y], [vertical_x, min_y],
-                [max_x, max_y], [vertical_x, max_y],
-            ],
-            source,
-        });
+
+        if width.is_finite() && width > epsilon {
+            let mut sources = sources_at_projected_extreme(curves, 0, min_x, epsilon);
+            sources.extend(sources_at_projected_extreme(curves, 0, max_x, epsilon));
+            sources.sort_unstable();
+            sources.dedup();
+            if let Some((source, related_sources)) = split_primary_source(sources) {
+                let horizontal_y = min_y - offset;
+                candidates.push(DrawingAnnotationCandidate {
+                    feature_index: None,
+                    feature_family: "overall_dimensions".into(),
+                    view: *view,
+                    kind: DrawingAnnotationKind::OverallDimension,
+                    text: format_mm(width),
+                    anchor: [(min_x + max_x) * 0.5, horizontal_y],
+                    geometry: vec![
+                        [min_x, horizontal_y], [max_x, horizontal_y],
+                        [min_x, min_y], [min_x, horizontal_y],
+                        [max_x, min_y], [max_x, horizontal_y],
+                    ],
+                    source,
+                    related_sources,
+                });
+            }
+        }
+        if height.is_finite() && height > epsilon {
+            let mut sources = sources_at_projected_extreme(curves, 1, min_y, epsilon);
+            sources.extend(sources_at_projected_extreme(curves, 1, max_y, epsilon));
+            sources.sort_unstable();
+            sources.dedup();
+            if let Some((source, related_sources)) = split_primary_source(sources) {
+                let vertical_x = max_x + offset;
+                candidates.push(DrawingAnnotationCandidate {
+                    feature_index: None,
+                    feature_family: "overall_dimensions".into(),
+                    view: *view,
+                    kind: DrawingAnnotationKind::OverallDimension,
+                    text: format_mm(height),
+                    anchor: [vertical_x, (min_y + max_y) * 0.5],
+                    geometry: vec![
+                        [vertical_x, min_y], [vertical_x, max_y],
+                        [max_x, min_y], [vertical_x, min_y],
+                        [max_x, max_y], [vertical_x, max_y],
+                    ],
+                    source,
+                    related_sources,
+                });
+            }
+        }
     }
     candidates
 }
+
 
 fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary {
     let mut summary = GeometryTopologySummary {
@@ -2784,16 +2825,24 @@ mod tests {
     }
 
     #[test]
-    fn overall_dimensions_are_measured_in_orthographic_views_and_source_linked() {
+    fn overall_dimensions_are_measured_from_hlr_extrema_and_link_both_sources() {
         let brep = square_projection_brep();
-        let views = vec![ProjectionView::Top, ProjectionView::Isometric];
-        let dimensions = build_overall_dimension_candidates(&brep, 2.0, &views);
+        let curves = project_brep_view_with_source(&brep, 2.0, ProjectionView::Top).unwrap();
+        let views = vec![
+            (ProjectionView::Top, curves.as_slice()),
+            (ProjectionView::Isometric, curves.as_slice()),
+        ];
+        let dimensions = build_overall_dimension_candidates(&views);
         assert_eq!(dimensions.len(), 2);
         assert!(dimensions.iter().all(|item| item.kind == DrawingAnnotationKind::OverallDimension));
         assert!(dimensions.iter().all(|item| item.view == ProjectionView::Top));
-        assert!(dimensions.iter().all(|item| (item.text.parse::<f64>().unwrap() - 2.0).abs() < 1.0e-9));
-        assert!(dimensions.iter().all(|item| item.source == ProjectionSource::Face(TopologyId(401))));
+        assert!(dimensions.iter().all(|item| (item.text.parse::<f64>().unwrap() - 2.0).abs() < 1.0e-6));
         assert!(dimensions.iter().all(|item| item.geometry.len() == 6));
+        assert!(dimensions.iter().all(|item| !item.related_sources.is_empty()));
+        assert!(dimensions.iter().all(|item| {
+            curves.iter().any(|curve| curve.source == item.source)
+                && item.related_sources.iter().all(|source| curves.iter().any(|curve| curve.source == *source))
+        }));
     }
 
     #[test]
