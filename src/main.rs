@@ -2808,7 +2808,7 @@ impl MyCadApp {
                                                             ui.label(format!(
                                                                 "{} · {} · ({:.2}, {:.2}) mm",
                                                                 annotation.kind.label(),
-                                                                if annotation.text.is_empty() { "中心线" } else { &annotation.text },
+                                                                if annotation.text.is_empty() { "中心线" } else { annotation.text.as_str() },
                                                                 annotation.anchor[0],
                                                                 annotation.anchor[1],
                                                             ));
