@@ -269,9 +269,11 @@ pub fn recognize_brep(
                 candidate_count: 0,
                 rejected_candidate_count: 0,
                 recognizer_failure_count: 0,
+                edge_adjacencies: BTreeMap::new(),
             });
         }
     };
+    let edge_adjacencies = classify_brep_adjacencies_from_part(brep, &built.part);
     topology.solid_count = built.part.solids.len();
     if !built.part.solids.is_empty() {
         classify_adjacencies(&built.part, &mut topology);
@@ -287,10 +289,12 @@ pub fn recognize_brep(
             candidate_count: 0,
             rejected_candidate_count: 0,
             recognizer_failure_count: 0,
+            edge_adjacencies,
         });
     }
     let mut result = recognize_part(&built.part, Some(brep), built.diagnostics)?;
     result.topology = topology;
+    result.edge_adjacencies = edge_adjacencies;
     Ok(result)
 }
 
@@ -309,6 +313,7 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
             candidate_count: 0,
             rejected_candidate_count: 0,
             recognizer_failure_count: 0,
+            edge_adjacencies: BTreeMap::new(),
         });
     }
     let mut result = recognize_part(&part, None, Vec::new())?;
@@ -336,6 +341,7 @@ fn recognize_part(
         candidate_count: evidence.candidates.len(),
         rejected_candidate_count: evidence.rejected_candidates.len(),
         recognizer_failure_count: evidence.failures.len(),
+        edge_adjacencies: BTreeMap::new(),
     };
 
     for record in evidence.features {
