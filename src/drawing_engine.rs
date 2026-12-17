@@ -226,16 +226,11 @@ fn classify(curve: &BRepProjectedCurve) -> DrawingLineClass {
     if !curve.visible {
         return DrawingLineClass::Hidden;
     }
-    // Haecceity exposes the HLR category as a typed enum. Keep the provider's
-    // category in the diagnostic spelling rather than assuming variant names
-    // across compatible Haecceity releases.
-    let class = format!("{:?}", curve.class).to_ascii_lowercase();
-    if class.contains("smooth") || class.contains("tangent") || class.contains("rg1") {
-        DrawingLineClass::VisibleSmooth
-    } else if class.contains("silhouette") || class.contains("outline") || class.contains("sharp") {
-        DrawingLineClass::VisibleOutline
-    } else {
-        DrawingLineClass::VisibleOther
+    match curve.class {
+        crate::feature_recognition::ProjectionCurveClass::Smooth => DrawingLineClass::VisibleSmooth,
+        crate::feature_recognition::ProjectionCurveClass::Outline => DrawingLineClass::VisibleOutline,
+        crate::feature_recognition::ProjectionCurveClass::Sharp => DrawingLineClass::VisibleOutline,
+        crate::feature_recognition::ProjectionCurveClass::Other => DrawingLineClass::VisibleOther,
     }
 }
 
