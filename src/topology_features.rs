@@ -338,12 +338,13 @@ pub fn recognize_topology_features_checked(
     Ok(recognize_topology_features_unchecked(brep, edge_adjacencies))
 }
 
-/// Best-effort compatibility wrapper. New application paths should use the checked API.
+/// Compatibility entry point that preserves validation errors. Invalid B-reps must never
+/// look like a valid model with zero recognised topology features.
 pub fn recognize_topology_features(
     brep: &BRepTopology,
     edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
-) -> Vec<TopoGeomFeature> {
-    recognize_topology_features_checked(brep, edge_adjacencies).unwrap_or_default()
+) -> Result<Vec<TopoGeomFeature>, String> {
+    recognize_topology_features_checked(brep, edge_adjacencies)
 }
 
 fn recognize_topology_features_unchecked(
@@ -719,7 +720,7 @@ mod tests {
     #[test]
     fn empty_brep_has_no_topology_features() {
         let brep = empty_brep();
-        assert!(recognize_topology_features(&brep, &BTreeMap::new()).is_empty());
+        assert!(recognize_topology_features(&brep, &BTreeMap::new()).unwrap().is_empty());
     }
 
     #[test]
