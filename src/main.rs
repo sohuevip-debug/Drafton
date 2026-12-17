@@ -2601,10 +2601,88 @@ impl MyCadApp {
         };
     }
 
+    fn select_projection_source(
+        &mut self,
+        topology_index: usize,
+        source: ProjectionSource,
+    ) {
+        let Some(topology) = self.geometry_topology_results.get(topology_index) else { return };
+        let model_index = topology.model_index;
+        let geometry_id = topology.geometry_id;
+        let source_id = match source {
+            ProjectionSource::Edge(id) | ProjectionSource::Face(id) => id,
+        };
+        let model_name = self.models.get(model_index)
+            .map(|model| model.name.clone())
+            .unwrap_or_else(|| format!("构件 {}", model_index + 1));
+        let edge_ids = match source {
+            ProjectionSource::Edge(id) => self.resolve_highlight_edge_ids(
+                model_index, geometry_id, std::iter::once(id),
+            ),
+            ProjectionSource::Face(_) => std::collections::HashSet::new(),
+        };
+        let source_faces = match source {
+            ProjectionSource::Face(id) => vec![id],
+            ProjectionSource::Edge(id) => topology.topo_features.iter()
+                .find(|feature| feature.entity_kind == "Edge" && feature.entity_id == id)
+                .map(|feature| feature.related_entity_ids.clone())
+                .unwrap_or_default(),
+        };
+        let face_ids = self.resolve_highlight_face_ids(model_index, geometry_id, source_faces);
+        let linked_feature = self.feature_results.iter().position(|item| {
+            item.model_index == model_index
+                && item.geometry_id == geometry_id
+                && (
+                    item.feature.defining_faces.contains(&source_id)
+                    || item.feature.constituent_faces.contains(&source_id)
+                    || item.feature.defining_edges.contains(&source_id)
+                    || item.feature.boundary_edges.contains(&source_id)
+                )
+        });
+        self.selected_model = Some(model_index);
+        self.selected_face = None;
+        self.selected_edge = None;
+        self.selected_feature_result = linked_feature;
+        self.active_feature_category = linked_feature
+            .and_then(|index| self.feature_results.get(index).map(|item| item.feature.category));
+        self.selected_topology_entity = Some((topology_index, source_id));
+        self.feature_highlight_models.clear();
+        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
+        if !edge_ids.is_empty() {
+            self.display_mode = DisplayMode::ShadedWithEdges;
+        }
+        if edge_ids.is_empty() && face_ids.is_empty() {
+            self.feature_highlight_models.insert(model_index);
+        } else {
+            if !face_ids.is_empty() {
+                self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+            }
+            if !edge_ids.is_empty() {
+                if let Some(geometry_id) = geometry_id {
+                    self.feature_highlight_edge_ids.insert((model_index, geometry_id), edge_ids.clone());
+                }
+            }
+        }
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = format!(
+            "{} 投影曲线来源 {:?} #{}；关联加工特征 {} 项，精确高亮 {} 个 Face、{} 条 Edge",
+            model_name,
+            match source { ProjectionSource::Edge(_) => "Edge", ProjectionSource::Face(_) => "Face" },
+            source_id.0,
+            if linked_feature.is_some() { 1 } else { 0 },
+            face_ids.len(),
+            edge_ids.len(),
+        );
+    }
+
     fn draw_feature_recognition_results(&mut self, ui: &mut egui::Ui) {
         let mut selected_result = None;
         let mut selected_related_result = None;
         let mut selected_topology_feature = None;
+        let mut selected_projection_source = None;
         let mut clear_highlights = false;
         egui::CollapsingHeader::new("B-Rep 特征识别")
             .default_open(true)
@@ -2669,6 +2747,47 @@ impl MyCadApp {
                                         "大模型性能保护：全局几何关系搜索已收敛为共享边邻接面搜索；未邻接的同轴/平行关系不在本轮枚举。",
                                     ).small().weak());
                                 }
+                                if !topology.projection_views.is_empty() {
+                                    ui.separator();
+                                    ui.collapsing(format!("Draftwright HLR 投影溯源（{} 个视图）", topology.projection_views.len()), |ui| {
+                                        for projection in topology.projection_views.iter() {
+                                            let edge_count = projection.curves.iter()
+                                                .filter(|curve| matches!(curve.source, ProjectionSource::Edge(_))).count();
+                                            let face_count = projection.curves.len() - edge_count;
+                                            let visible_count = projection.curves.iter().filter(|curve| curve.visible).count();
+                                            ui.collapsing(format!(
+                                                "{}：{} 条曲线（{} Edge / {} Face，{} 可见 / {} 隐藏）",
+                                                projection.view.label(),
+                                                projection.curves.len(),
+                                                edge_count,
+                                                face_count,
+                                                visible_count,
+                                                projection.curves.len() - visible_count,
+                                            ), |ui| {
+                                                ui.label(egui::RichText::new("曲线保留 HLR 原始来源 TopologyId；点击来源可反向定位 3D 实体。").small().weak());
+                                                for curve in projection.curves.iter().take(12) {
+                                                    let (kind, id) = match curve.source {
+                                                        ProjectionSource::Edge(id) => ("Edge", id),
+                                                        ProjectionSource::Face(id) => ("Face", id),
+                                                    };
+                                                    if ui.small_button(format!(
+                                                        "{} #{} · {} · {} 点 · 段 {}",
+                                                        kind,
+                                                        id.0,
+                                                        if curve.visible { "可见" } else { "隐藏" },
+                                                        curve.points.len(),
+                                                        curve.segment_index + 1,
+                                                    )).clicked() {
+                                                        selected_projection_source = Some((topology_index, curve.source));
+                                                    }
+                                                }
+                                                if projection.curves.len() > 12 {
+                                                    ui.label(egui::RichText::new(format!("另有 {} 条来源曲线未展开。", projection.curves.len() - 12)).small().weak());
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
                                 if !topology.topo_features.is_empty() {
                                     ui.separator();
                                     ui.label(egui::RichText::new(format!("可溯源拓扑与几何关系：{} 项（点击条目精确定位）", topology.topo_features.len())).strong());
@@ -2694,7 +2813,10 @@ impl MyCadApp {
                                                     feature.entity_id.0, related,
                                                 );
                                                 if ui.selectable_label(
-                                                    self.selected_topology_entity == Some((topology_index, feature.entity_id)),
+                                                    self.selected_topology_entity.is_some_and(|(selected_index, selected_id)| {
+                                                        selected_index == topology_index
+                                                            && (selected_id == feature.entity_id || feature.related_entity_ids.contains(&selected_id))
+                                                    }),
                                                     label,
                                                 ).clicked() {
                                                     selected_topology_feature = Some((topology_index, feature_index));
@@ -2836,6 +2958,9 @@ impl MyCadApp {
         }
         if let Some((topology_index, feature_index)) = selected_topology_feature {
             self.select_topology_feature(topology_index, feature_index);
+        }
+        if let Some((topology_index, source)) = selected_projection_source {
+            self.select_projection_source(topology_index, source);
         }
     }
 
