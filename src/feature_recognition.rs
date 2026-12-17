@@ -283,8 +283,11 @@ fn recognize_part(
             result.diagnostics.push("Quiddity 报告本次识别未完整完成，请检查识别器失败记录。".into());
         }
     }
-    for failure in evidence.failures {
-        result.diagnostics.push(format!("识别器局部失败：{failure:?}"));
+    if !evidence.failures.is_empty() {
+        result.diagnostics.push(format!(
+            "{} 个 Quiddity 识别器发生局部失败；请检查上游识别证据。",
+            evidence.failures.len(),
+        ));
     }
     if result.features.is_empty() {
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
@@ -599,7 +602,7 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
         // p-curve on this face can be represented exactly; a partial set could
         // shrink UV bounds and silently distort recognition.
         let all_linear_pcurves = source.edge_curves.iter()
-            .all(|edge_curve| matches!(edge_curve.curve, Curve2D::Line { .. }));
+            .all(|edge_curve| matches!(&edge_curve.curve, Curve2D::Line { .. }));
         if all_linear_pcurves {
             for edge_curve in &source.edge_curves {
                 if let (Some(edge_index), Curve2D::Line { origin, direction }) =
