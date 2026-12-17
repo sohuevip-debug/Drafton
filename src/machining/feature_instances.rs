@@ -89,6 +89,8 @@ pub struct Inventory{
     pub relations_complete:bool,
     pub contacts:Vec<InstanceContact>,
     pub contacts_complete:bool,
+    pub bore_links:Vec<super::bore_links::BoreLink>,
+    pub bore_links_complete:bool,
 }
 fn sorted_unique(ids:&[TopologyId])->Vec<TopologyId>{
     let mut v=ids.to_vec();v.sort_unstable();v.dedup();v

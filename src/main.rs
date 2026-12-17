@@ -2505,7 +2505,13 @@ impl MyCadApp {
                         planar_recess::folded_candidates_with_records(brep,&graph,fold,unit_scale,native_evidence.len()))
                         .unwrap_or_default();
                     native_evidence.extend(folded_records);
-                    let native_instances=Arc::new(feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000));
+                    let mut inventory=feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000);
+                    if let Some(links)=machining::bore_links::recognize(brep,&graph,&inventory,unit_scale,500_000){
+                        inventory.bore_links=links;inventory.bore_links_complete=true;
+                    }else{
+                        diagnostics.push(format!("Geometry {}：孔壁联合证据搜索未完成，不发布部分结果。",geometry_id.0));
+                    }
+                    let native_instances=Arc::new(inventory);
                     let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
                     if !hole_patterns.complete{
                         diagnostics.push(format!("Geometry {}：孔阵列搜索未完整完成，不发布部分阵列。",geometry_id.0));
@@ -3517,6 +3523,28 @@ impl MyCadApp {
                                                 });
                                             }
                                             if inventory.contacts.len()>128{ui.label("仅显示前 128 组。");}
+                                        });
+                                        ui.collapsing(format!("孔壁联合证据：{} 组",inventory.bore_links.len()),|ui|{
+                                            ui.label("仅候选关系，不合并实例、不补造孔壁、不判断贯通或盲孔。");
+                                            if !inventory.bore_links_complete{ui.label("联合搜索未完成。");}
+                                            for link in inventory.bore_links.iter().take(128){
+                                                use machining::bore_links::BoreLinkKind;
+                                                let label=match link.kind{
+                                                    BoreLinkKind::SmoothContinuation=>"同轴相切延续",
+                                                    BoreLinkKind::TransverseContact=>"横向交界",
+                                                    BoreLinkKind::InterruptedContinuation=>"共同截断面延续候选",
+                                                };
+                                                ui.horizontal_wrapped(|ui|{
+                                                    ui.label(format!("#{} ↔ #{}：{label}",link.a+1,link.b+1));
+                                                    if let Some(i)=link.through{ui.label(format!("截断壁 #{}",i+1));}
+                                                    for &id in link.edges.iter().take(16){
+                                                        if ui.small_button(format!("Edge {}",id.0)).clicked(){
+                                                            selected_projection_source=Some((topology_index,ProjectionSource::Edge(id)));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                            if inventory.bore_links.len()>128{ui.label("仅显示前 128 组。");}
                                         });
                                     });
                                 }

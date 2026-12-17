@@ -5,6 +5,7 @@ pub mod evidence;
 pub mod native_machining;
 pub mod feature_instances;
 pub mod hole_patterns;
+pub mod bore_links;
 pub mod planar_recess;
 pub mod revolved_profile;
 pub mod recess_seed;
