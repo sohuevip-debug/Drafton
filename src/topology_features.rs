@@ -210,7 +210,7 @@ pub fn append_verified_transitions(
             .chain(feature.constituent_faces.iter()).copied()
             .collect::<BTreeSet<_>>();
         if face_ids.is_empty() { continue; }
-        let entity_id = *face_ids.iter().next().unwrap();
+        let Some(entity_id) = face_ids.iter().next().copied() else { continue };
         face_ids.remove(&entity_id);
         features.push(TopoGeomFeature {
             kind,
