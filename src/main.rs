@@ -2207,11 +2207,14 @@ impl MyCadApp {
                             let projection_view_ids = projection_views.iter()
                                 .map(|projection| projection.view)
                                 .collect::<Vec<_>>();
+                            let projection_inputs = projection_views.iter()
+                                .map(|projection| (projection.view, projection.curves.as_slice()))
+                                .collect::<Vec<_>>();
                             let mut annotations = feature_recognition::build_drawing_annotation_candidates(
                                 &recognition.features, &projection_view_ids,
                             );
                             annotations.extend(feature_recognition::build_overall_dimension_candidates(
-                                brep, unit_scale, &projection_view_ids,
+                                &projection_inputs,
                             ));
                             let mut projection_views = projection_views;
                             for projection in &mut projection_views {
