@@ -2858,6 +2858,64 @@ mod tests{
         assert!(charts_disjoint(&a,&d,1e-7)&&inside_chart(d[0],&a));
     }
     #[test]
+    fn multilevel_steps_validate_ordered_heights_and_reject_reversing_sections(){
+        use crate::machining::feature_instances::{build,Family};
+        use EdgeAdjacencyKind::{Concave,Convex,Unknown};
+        for (section,expected) in [
+            (vec![[0,0],[12,0],[12,6],[8,6],[8,4],[4,4],[4,2],[0,2]],Some(3usize)),
+            (vec![[0,0],[12,0],[12,8],[9,8],[9,5],[6,5],[6,3],[3,3],[3,2],[0,2]],Some(4)),
+            (vec![[0,0],[12,0],[12,6],[8,6],[8,2],[4,2],[4,5],[0,5]],None),
+        ]{
+            for reverse in [false,true]{
+                let mut ring=section.clone();if reverse{ring.reverse();}
+                let n=ring.len();
+                let mut builder=Builder::new();
+                for (id,y) in [(1,0),(2,7)]{
+                    builder.face(id,if reverse{[0.,-1.,0.]}else{[0.,1.,0.]},
+                        &[ring.iter().map(|p|[p[0],y,p[1]]).collect()]);
+                }
+                for i in 0..n{
+                    let p=ring[i];let q=ring[(i+1)%n];
+                    let normal=unit([f64::from(q[1]-p[1]),0.,f64::from(p[0]-q[0])]).unwrap();
+                    builder.face(10+i as u64,normal,
+                        &[vec![[p[0],0,p[1]],[q[0],0,q[1]],[q[0],7,q[1]],[p[0],7,p[1]]]]);
+                }
+                let b=builder.finish();let mut g=BrepAag::index(&b).unwrap();
+                assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+                let signed_area=(0..n).map(|i|ring[i][0]*ring[(i+1)%n][1]-ring[i][1]*ring[(i+1)%n][0]).sum::<i32>();
+                let mut labels:BTreeMap<_,_>=g.edges().keys().map(|&id|(id,Convex)).collect();
+                for i in 0..n{
+                    let p=ring[(i+n-1)%n];let q=ring[i];let r=ring[(i+1)%n];
+                    let turn=(q[0]-p[0])*(r[1]-q[1])-(q[1]-p[1])*(r[0]-q[0]);
+                    if turn*signed_area<0{
+                        let e=g.shared_edges(TopologyId(10+i as u64),TopologyId(10+((i+n-1)%n) as u64))[0];
+                        labels.insert(e,Concave);
+                    }
+                }
+                g.set_dihedrals(&labels,DihedralSource::Occt);
+                let records=multilevel_step_records(&b,&g,2.,3);
+                let Some(levels)=expected else{assert!(records.is_empty());continue;};
+                assert!(!records.is_empty());
+                assert!(records.iter().all(|r|r.record["level_count"].as_u64()==Some(levels as u64)));
+                let datum=if reverse{TopologyId(10+(n-2) as u64)}else{TopologyId(10)};
+                let hit=records.iter().find(|r|r.host_faces[0]==datum).expect("physical bottom datum");
+                let heights=if levels==3{vec![4.,8.,12.]}else{vec![4.,6.,10.,16.]};
+                assert_eq!(hit.record["terrace_heights_mm"],serde_json::json!(heights));
+                assert_eq!(hit.record["span_mm"].as_f64(),Some(14.));
+                let inv=build(&g,&records,&[],2.,1000);
+                assert_eq!(inv.instances.len(),records.len());
+                assert!(inv.instances.iter().all(|v|v.key.family==Family::MultilevelStepCandidate&&v.key.bottom.is_empty()));
+                let mut bad=hit.clone();bad.record["step_heights_mm"][0]=serde_json::json!(999.);
+                assert!(build(&g,&[bad],&[],2.,100).instances.is_empty());
+                let e=g.shared_edges(hit.defining_faces[0],hit.constituent_faces[0])[0];
+                let mut wrong=labels.clone();wrong.insert(e,Unknown);
+                g.set_dihedrals(&wrong,DihedralSource::Occt);
+                assert!(multilevel_step_records(&b,&g,1.,0).is_empty());
+                assert!(build(&g,&[hit.clone()],&[],2.,100).instances.is_empty());
+            }
+        }
+    }
+    #[test]
     fn straight_rib_is_not_a_through_slot_and_keeps_native_caps(){
         use crate::machining::feature_instances::{build,Family};
         use EdgeAdjacencyKind::{Concave,Convex,Unknown};
