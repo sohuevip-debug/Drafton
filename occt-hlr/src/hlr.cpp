@@ -13,6 +13,7 @@
 #include <gp_Cylinder.hxx>
 #include <Geom2d_Curve.hxx>
 #include <TopAbs_Orientation.hxx>
+#include <TopAbs_State.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
 #include <GCPnts_TangentialDeflection.hxx>

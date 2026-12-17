@@ -3430,10 +3430,33 @@ impl MyCadApp {
                                 }
                                 if !topology.supporting_evidence.is_empty() {
                                     ui.separator();
+                                    let native_count = topology.supporting_evidence.iter()
+                                        .filter(|e| e.family.starts_with("native_")).count();
+                                    if native_count > 0 {
+                                        ui.collapsing(format!("OCCT 原生加工识别对照：{} 项（独立证据）", native_count), |ui| {
+                                            for evidence in topology.supporting_evidence.iter()
+                                                .filter(|e| e.family.starts_with("native_")).take(128) {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(format!("{} #{}", feature_recognition::family_label(&evidence.family), evidence.family_record_index + 1));
+                                                    for face in &evidence.defining_faces {
+                                                        if ui.small_button(format!("Face #{}",face.0)).clicked() {
+                                                            selected_projection_source = Some((topology_index, ProjectionSource::Face(*face)));
+                                                        }
+                                                    }
+                                                });
+                                                if let (Some(d), Some(l)) = (evidence.record.get("diameter_mm").and_then(|v| v.as_f64()),
+                                                    evidence.record.get("axial_span_mm").and_then(|v| v.as_f64())) {
+                                                    ui.label(format!("⌀{d:.4} mm，轴向长度 {l:.4} mm（未判定完整孔/轴）"));
+                                                }
+                                            }
+                                            if native_count > 128 { ui.label(format!("另有 {} 项原生证据未展开。",native_count-128)); }
+                                        });
+                                    }
+                                    let legacy_count = topology.supporting_evidence.len() - native_count;
                                     ui.collapsing(
-                                        format!("辅助识别证据（不计入加工特征）：{} 项", topology.supporting_evidence.len()),
+                                        format!("旧识别辅助证据（不计入加工特征）：{} 项", legacy_count),
                                         |ui| {
-                                            for evidence in topology.supporting_evidence.iter().take(32) {
+                                            for evidence in topology.supporting_evidence.iter().filter(|e| !e.family.starts_with("native_")).take(32) {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(format!(
                                                         "{} #{}",
@@ -3456,12 +3479,6 @@ impl MyCadApp {
                                                         ));
                                                     }
                                                 });
-                                                if evidence.family.starts_with("native_") {
-                                                    if let (Some(d), Some(l)) = (evidence.record.get("diameter_mm").and_then(|v| v.as_f64()),
-                                                        evidence.record.get("axial_span_mm").and_then(|v| v.as_f64())) {
-                                                        ui.label(format!("OCCT：⌀{d:.4} mm，轴向长度 {l:.4} mm（未判定完整孔/轴）"));
-                                                    }
-                                                }
                                                 if !evidence.host_faces.is_empty() {
                                                     ui.label(egui::RichText::new(format!(
                                                         "宿主面：{}",
@@ -3470,10 +3487,10 @@ impl MyCadApp {
                                                     )).small().weak());
                                                 }
                                             }
-                                            if topology.supporting_evidence.len() > 32 {
+                                            if legacy_count > 32 {
                                                 ui.label(egui::RichText::new(format!(
                                                     "另有 {} 项辅助证据未展开。",
-                                                    topology.supporting_evidence.len() - 32,
+                                                    legacy_count - 32,
                                                 )).small().weak());
                                             }
                                         },

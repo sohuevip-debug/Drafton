@@ -260,6 +260,31 @@ mod tests {
     }
 
     #[test]
+    fn native_cylinder_blind_bore_remains_wall_evidence() {
+        let block = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(20.0));
+        let cutter = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 12.0)
+            .translate(cadrum::DVec3::new(10.0, 10.0, 10.0));
+        let part = (&block - &cutter).build().expect("blind bore fixture");
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&part], &mut payload).unwrap();
+        let (_, segments) = recognize_cylindrical_segments(&payload).unwrap();
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert_eq!(segments[0].kind, CylindricalKind::BoreWall);
+        assert!((segments[0].length - 10.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn native_cylinder_rejects_edge_open_partial_bore() {
+        let block = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(20.0));
+        let cutter = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 24.0)
+            .translate(cadrum::DVec3::new(0.0, 10.0, -2.0));
+        let part = (&block - &cutter).build().expect("edge-open cut fixture");
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&part], &mut payload).unwrap();
+        assert!(recognize_cylindrical_segments(&payload).unwrap().1.is_empty());
+    }
+
+    #[test]
     fn native_cylinder_box_has_no_cylindrical_segments() {
         let solid = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0));
         let mut payload = Vec::new();
