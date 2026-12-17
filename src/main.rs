@@ -2190,14 +2190,14 @@ impl MyCadApp {
                     );
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
-                            let projection_inputs = projection_views.iter()
-                                .map(|projection| (projection.view, projection.curves.clone()))
+                            let projection_view_ids = projection_views.iter()
+                                .map(|projection| projection.view)
                                 .collect::<Vec<_>>();
                             let mut annotations = feature_recognition::build_drawing_annotation_candidates(
-                                &recognition.features, &projection_inputs,
+                                &recognition.features, &projection_view_ids,
                             );
                             annotations.extend(feature_recognition::build_overall_dimension_candidates(
-                                brep, unit_scale, &projection_inputs,
+                                brep, unit_scale, &projection_view_ids,
                             ));
                             let mut projection_views = projection_views;
                             for projection in &mut projection_views {
