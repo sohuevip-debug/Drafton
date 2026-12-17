@@ -389,8 +389,49 @@ fn summarize_part_topology(part: &Part) -> GeometryTopologySummary {
         };
         *summary.curve_counts.entry(label.into()).or_default() += 1;
     }
+    summarize_part_adjacency(part, &mut summary);
     summarize_adjacency(part, &mut summary);
     summary
+}
+
+fn summarize_part_adjacency(part: &Part, summary: &mut GeometryTopologySummary) {
+    let mut adjacency = BTreeMap::<usize, BTreeSet<usize>>::new();
+    let mut pairs = BTreeSet::new();
+    for adjacent in part.edge_faces() {
+        let unique = adjacent.iter().copied().collect::<BTreeSet<_>>();
+        match unique.len() {
+            0 => summary.unreferenced_edges += 1,
+            1 => summary.boundary_edges += 1,
+            2 => {
+                let mut pair = unique.into_iter();
+                if let (Some(a), Some(b)) = (pair.next(), pair.next()) {
+                    let pair = (a.min(b), a.max(b));
+                    pairs.insert(pair);
+                    adjacency.entry(a).or_default().insert(b);
+                    adjacency.entry(b).or_default().insert(a);
+                }
+            }
+            _ => summary.non_manifold_edges += 1,
+        }
+    }
+    summary.adjacency_pairs = pairs.len();
+    let mut visited = vec![false; part.faces.len()];
+    for start in 0..part.faces.len() {
+        if visited[start] { continue; }
+        summary.connected_face_regions += 1;
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(face) = stack.pop() {
+            if let Some(neighbours) = adjacency.get(&face) {
+                for neighbour in neighbours {
+                    if *neighbour < visited.len() && !visited[*neighbour] {
+                        visited[*neighbour] = true;
+                        stack.push(*neighbour);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn summarize_adjacency(part: &Part, summary: &mut GeometryTopologySummary) {
@@ -540,6 +581,7 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
     }
 
     let mut faces = Vec::with_capacity(brep.faces.len());
+    let mut unsupported_pcurves = 0usize;
     for source in &brep.faces {
         let surface = convert_surface(&source.surface, scale, &mut diagnostics)
             .map_err(|error| format!("Face {}：{error}", source.id.0))?;
@@ -562,9 +604,17 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
                     point: (origin.0[0], origin.0[1]),
                     dir: (direction.0[0], direction.0[1]),
                 }));
+            } else {
+                unsupported_pcurves += 1;
             }
         }
         faces.push(face);
+    }
+    if unsupported_pcurves > 0 {
+        diagnostics.push(format!(
+            "{} 条非直线 p-curve 未被近似转换；保留精确 3D Edge 和 Surface，不以折线伪造参数曲线。",
+            unsupported_pcurves,
+        ));
     }
 
     let face_indices: HashMap<_, _> = brep.faces.iter().enumerate()
@@ -729,6 +779,10 @@ fn convert_surface(
             major: major_radius * scale,
             minor: minor_radius * scale,
         },
+        SurfaceGeometry::BSpline(spline) if spline.u_periodic || spline.v_periodic => {
+            diagnostics.push("周期 NURBS 曲面暂以不透明曲面保留；周期参数域尚未无损映射到 Haecceity。".into());
+            Surface::Other { kind: "periodic CAD-IR NURBS surface" }
+        }
         SurfaceGeometry::BSpline(spline) => {
             let knots_u = expand_knots(&spline.u_knots, &spline.u_multiplicities)?;
             let knots_v = expand_knots(&spline.v_knots, &spline.v_multiplicities)?;
@@ -774,6 +828,9 @@ fn convert_curve(source: &CurveGeometry, scale: f64) -> Result<Curve, String> {
             major: major_radius * scale,
             minor: minor_radius * scale,
         },
+        CurveGeometry::BSpline(spline) if spline.periodic => {
+            return Err("周期 NURBS 边曲线尚不能无损映射到 Haecceity；该 B-Rep 的加工识别已跳过。".into());
+        }
         CurveGeometry::BSpline(spline) => {
             let knots = expand_knots(&spline.knots, &spline.multiplicities)?;
             let control_points = spline.control_points.iter()
