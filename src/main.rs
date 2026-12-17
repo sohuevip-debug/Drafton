@@ -543,6 +543,7 @@ struct ModelGeometryTopology {
     summary: feature_recognition::GeometryTopologySummary,
     aag: Option<Arc<brep_aag::BrepAag>>,
     folded_aag: Option<Arc<aag_fold::FoldedAag>>,
+    native_instances: Option<Arc<feature_instances::Inventory>>,
     topo_features: Vec<topology_features::TopoGeomFeature>,
     supporting_evidence: Arc<Vec<feature_recognition::SupportingEvidenceRecord>>,
     projection_views: Arc<Vec<ModelProjectionView>>,
@@ -2429,6 +2430,7 @@ impl MyCadApp {
                                 geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
                                     folded_aag: None,
+                                    native_instances: None,
                                 summary: summary.clone(),
                                 topo_features: topo_features.clone(),
                                 supporting_evidence: Arc::new(Vec::new()),
@@ -2462,9 +2464,15 @@ impl MyCadApp {
                     if let Some(edges)=native_adjacency.as_ref(){
                         if graph.source()!=brep_aag::DihedralSource::Occt{Arc::make_mut(&mut graph).set_dihedrals(edges,brep_aag::DihedralSource::Occt);}
                     }
-                    let recess_candidates=match aag_rules::recess_floor_candidates(brep,&graph,
+                    let recess_records=match aag_rules::recess_floor_candidates(brep,&graph,
                         aag_rules::SearchLimits{work:2_000_000,matches:20_000}){
-                        Ok(candidates)=>candidates.into_iter().filter_map(|c|{
+                        Ok(candidates)=>candidates,
+                        Err(error)=>{
+                            diagnostics.push(format!("Geometry {}：AAG 凹区搜索未完整完成（{error:?}），不发布部分候选。",geometry_id.0));
+                            Vec::new()
+                        }
+                    };
+                    let recess_candidates=recess_records.iter().filter_map(|c|{
                             let width=c.width*unit_scale;let length=c.common_length*unit_scale;
                             if !width.is_finite()||!length.is_finite()||width<=0.0||length<=0.0{return None;}
                             Some(topology_features::TopoGeomFeature{
@@ -2472,12 +2480,7 @@ impl MyCadApp {
                                 entity_id:c.floor,entity_kind:"Face",related_entity_ids:c.walls.to_vec(),
                                 detail:format!("AAG 凹区候选：双侧凹边、平行壁、同一实体及等长边界已复核；间距 {:.6} mm，连续长度 {:.6} mm；尚未判断开口、深度及槽/型腔归属",width,length),
                             })
-                        }).collect::<Vec<_>>(),
-                        Err(error)=>{
-                            diagnostics.push(format!("Geometry {}：AAG 凹区搜索未完整完成（{error:?}），不发布部分候选。",geometry_id.0));
-                            Vec::new()
-                        }
-                    };
+                        }).collect::<Vec<_>>();
                     let native_evidence = native_hlr.map(|native| {
                         match native_machining::cylindrical_evidence_with_aag(brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
                             Ok(records) => records,
@@ -2487,6 +2490,10 @@ impl MyCadApp {
                             }
                         }
                     }).unwrap_or_default();
+                    let native_instances=Arc::new(feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000));
+                    if !native_instances.relations_complete{
+                        diagnostics.push(format!("Geometry {}：原生实例关系搜索超限；未发布部分关系，不可用于自动标注。",geometry_id.0));
+                    }
                     match feature_recognition::recognize_brep_with_aag(brep,&graph,unit_scale,native_adjacency.as_ref()) {
                         Ok(mut recognition) => {
                             let native_faces = native_evidence.iter().flat_map(|record| record.defining_faces.iter().copied())
@@ -2544,6 +2551,7 @@ impl MyCadApp {
                                     geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
                                     folded_aag: folded_aag.clone(),
+                                    native_instances: Some(native_instances.clone()),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: supporting_evidence.clone(),
@@ -2594,6 +2602,7 @@ impl MyCadApp {
                                     geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
                                     folded_aag: folded_aag.clone(),
+                                    native_instances: Some(native_instances.clone()),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: native_evidence.clone(),
@@ -2687,6 +2696,7 @@ impl MyCadApp {
                             geometry_id: None,
                             aag: None,
                             folded_aag: None,
+                            native_instances: None,
                             summary: recognition.topology.clone(),
                             topo_features: Vec::new(),
                             supporting_evidence: Arc::new(recognition.supporting_evidence.clone()),
@@ -3379,6 +3389,59 @@ impl MyCadApp {
                                         if view.bridges().values().map(Vec::len).sum::<usize>()>64{
                                             ui.label("仅显示前 64 组，完整记录保留在图视图中。");
                                         }
+                                    });
+                                }
+                                if let Some(inventory)=&topology.native_instances{
+                                    ui.collapsing(format!("原生特征实例：{} 项 / {} 重复证据 / {} 拒绝",
+                                        inventory.instances.len(),inventory.duplicates,inventory.rejected),|ui|{
+                                        ui.label("独立原生实例清单：不替代旧识别，不参与自动标注；共享面不等于冲突或加工顺序。");
+                                        if !inventory.relations_complete{
+                                            ui.label(egui::RichText::new("关系搜索超限：关系清单未完成").color(egui::Color32::YELLOW));
+                                        }
+                                        let mut counts=std::collections::BTreeMap::new();
+                                        for v in &inventory.instances{*counts.entry(v.key.family).or_insert(0usize)+=1;}
+                                        ui.horizontal_wrapped(|ui|{
+                                            for (family,count) in counts{ui.label(format!("{}：{}",family.label(),count));}
+                                        });
+                                        for (index,v) in inventory.instances.iter().enumerate().take(128){
+                                            ui.collapsing(format!("#{} {} · Solid {}{}",index+1,v.key.family.label(),v.key.solid.0,
+                                                if v.inconsistent_duplicate{" · 参数冲突"}else{""}),|ui|{
+                                                for (label,faces) in [("定义面",&v.key.defining),("组成面",&v.key.constituent),
+                                                    ("支撑面",&v.key.hosts),("底面证据",&v.key.bottom)]{
+                                                    ui.horizontal_wrapped(|ui|{
+                                                        ui.label(label);
+                                                        if faces.is_empty(){ui.label("—");}
+                                                        for &id in faces.iter().take(64){
+                                                            if ui.small_button(format!("Face {}",id.0)).clicked(){
+                                                                selected_projection_source=Some((topology_index,ProjectionSource::Face(id)));
+                                                            }
+                                                        }
+                                                        if faces.len()>64{ui.label("…");}
+                                                    });
+                                                }
+                                                if v.inconsistent_duplicate{ui.label("重复记录参数不一致，禁止自动采用。");}
+                                                if !v.evidence.is_empty(){ui.label(format!("原生证据序号：{:?}",v.evidence));}
+                                            });
+                                        }
+                                        if inventory.instances.len()>128{ui.label("仅显示前 128 项；完整实例保留在内存。");}
+                                        ui.collapsing(format!("实例关系：{} 项",inventory.relations.len()),|ui|{
+                                            for relation in inventory.relations.iter().take(128){
+                                                let label=match relation.kind{
+                                                    feature_instances::RelationKind::Contains=>"组成包含",
+                                                    feature_instances::RelationKind::UnresolvedOverlap=>"重叠未消解",
+                                                    feature_instances::RelationKind::SharedSupport=>"共享支撑",
+                                                };
+                                                ui.horizontal_wrapped(|ui|{
+                                                    ui.label(format!("#{} → #{}：{label}",relation.a+1,relation.b+1));
+                                                    for &id in relation.shared.iter().take(16){
+                                                        if ui.small_button(format!("Face {}",id.0)).clicked(){
+                                                            selected_projection_source=Some((topology_index,ProjectionSource::Face(id)));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                            if inventory.relations.len()>128{ui.label("仅显示前 128 项。");}
+                                        });
                                     });
                                 }
                                 if topology.summary.face_count > 2048 {
