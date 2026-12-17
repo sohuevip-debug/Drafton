@@ -327,7 +327,8 @@ pub fn recognize_topology_features(
     // and parallel datum faces are found even when they do not share an edge.
     // For very large models, keep the background pass bounded and use the
     // adjacency graph as the candidate set rather than an unbounded O(F^2) scan.
-    let relation_pairs: Vec<(TopologyId, TopologyId)> = if brep.faces.len() <= 2048 {
+    let global_relation_scan = brep.faces.len() <= 2048;
+    let relation_pairs: Vec<(TopologyId, TopologyId)> = if global_relation_scan {
         let mut pairs = Vec::new();
         for i in 0..brep.faces.len() {
             for j in (i + 1)..brep.faces.len() {
@@ -394,9 +395,14 @@ pub fn recognize_topology_features(
                 }
             }
             if let Some(kind) = relation {
+                let scope = if global_relation_scan {
+                    "全局解析曲面关系"
+                } else {
+                    "大模型性能保护：仅检查共享边邻接面"
+                };
                 features.push(TopoGeomFeature {
                     kind, entity_id: pair.0, entity_kind: "Face",
-                    related_entity_ids: vec![pair.1], detail,
+                    related_entity_ids: vec![pair.1], detail: format!("{}；{}", scope, detail),
                 });
             }
     }
