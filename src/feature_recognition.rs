@@ -965,6 +965,19 @@ mod tests {
     }
 
     #[test]
+    fn raw_topology_report_survives_unconvertible_brep() {
+        let empty = BRepTopology {
+            vertices: Vec::new(), edges: Vec::new(), wires: Vec::new(), loops: Vec::new(),
+            coedges: Vec::new(), faces: Vec::new(), shells: Vec::new(), solids: Vec::new(),
+            regions: Vec::new(), bodies: Vec::new(), compounds: Vec::new(),
+        };
+        let report = recognize_brep(&empty, 1.0).unwrap();
+        assert_eq!(report.topology.face_count, 0);
+        assert!(report.features.is_empty());
+        assert!(!report.diagnostics.is_empty());
+    }
+
+    #[test]
     fn unknown_units_are_never_guessed() {
         assert!(recognize_brep(&BRepTopology {
             vertices: Vec::new(), edges: Vec::new(), wires: Vec::new(), loops: Vec::new(),
