@@ -76,8 +76,8 @@ impl TopoGeomFeatureKind {
             Self::PerpendicularFaces => "垂直面",
             Self::FilletTransitionFace => "圆角过渡面候选",
             Self::ChamferTransitionFace => "倒角过渡面候选",
-            Self::VerifiedFilletFace => "已验证圆角面",
-            Self::VerifiedChamferFace => "已验证倒角面",
+            Self::VerifiedFilletFace => "已验证圆角面组",
+            Self::VerifiedChamferFace => "已验证倒角面组",
         }
     }
 
