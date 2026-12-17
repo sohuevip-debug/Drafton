@@ -2178,10 +2178,10 @@ mod tests {
         ];
         BRepTopology {
             vertices: vertices.iter().map(|(id, point)| BRepVertex {
-                id: *id, point: *point, tolerance: 1.0e-7,
+                id: *id, point: point.clone(), tolerance: 1.0e-7,
             }).collect(),
             edges: edges.iter().map(|(id, start, end, direction)| {
-                let origin = vertices.iter().find(|(vertex_id, _)| vertex_id == start).unwrap().1;
+                let origin = vertices.iter().find(|(vertex_id, _)| vertex_id == start).unwrap().1.clone();
                 BRepEdge {
                     id: *id,
                     vertices: vec![*start, *end],
