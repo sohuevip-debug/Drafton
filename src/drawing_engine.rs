@@ -314,7 +314,9 @@ pub fn find_closed_loops(
         }
         let has_branch = component_nodes.iter().any(|node| adjacency.get(node).is_some_and(|edges| edges.len() > 2));
         let all_degree_two = component_nodes.iter().all(|node| adjacency.get(node).is_some_and(|edges| edges.len() == 2));
-        let connected = component.len() >= 2;
+        let single_closed_edge = component.len() == 1
+            && endpoints[component[0]].is_some_and(|(a, b)| a == b);
+        let connected = component.len() >= 2 || single_closed_edge;
         if has_branch {
             continue;
         }
