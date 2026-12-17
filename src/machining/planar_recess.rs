@@ -1627,6 +1627,89 @@ mod tests{
         g.set_dihedrals(&wrong,DihedralSource::Occt);
         assert!(inspect(&g,&features).is_none());
     }
+    #[test]
+    fn end_wall_mouth_fillets_and_mixed_blends_require_true_quarter_trims(){
+        use std::sync::Arc;
+        use crate::topology::aag_fold::FoldedAag;
+        use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
+        use EdgeAdjacencyKind::{Concave,Convex,Smooth};
+        for rounded in [[true,true],[true,false]]{
+        let mut builder=Builder::new();
+        builder.face(1,[0.,0.,1.],&[xy(0,4,0,8,0)]);
+        for (id,x) in [(2,0),(3,4)]{
+            builder.face(id,[1.,0.,0.],&[vec![[x,0,0],[x,8,0],[x,8,3],
+                [x,9,4],[x,-1,4],[x,0,3]]]);
+        }
+        for (id,y) in [(4,0),(5,8)]{
+            builder.face(id,[0.,1.,0.],&[xz(y,0,4,0,3)]);
+        }
+        builder.face(7,[0.,1.,1.],&[vec![[0,0,3],[4,0,3],[4,-1,4],[0,-1,4]]]);
+        builder.face(8,[0.,-1.,1.],&[vec![[0,8,3],[4,8,3],[4,9,4],[0,9,4]]]);
+        builder.face(6,[0.,0.,1.],&[xy(-2,6,-3,11,4),xy(0,4,-1,9,4)]);
+        builder.face(10,[1.,0.,0.],&[yz(-2,-3,11,-2,4)]);
+        builder.face(11,[1.,0.,0.],&[yz(6,-3,11,-2,4)]);
+        builder.face(12,[0.,1.,0.],&[xz(-3,-2,6,-2,4)]);
+        builder.face(13,[0.,1.,0.],&[xz(11,-2,6,-2,4)]);
+        builder.face(14,[0.,0.,1.],&[xy(-2,6,-3,11,-2)]);
+        let mut b=builder.finish();
+        let initial=BrepAag::index(&b).unwrap();
+        let mut bad_arc=None;
+        for (i,(id,y)) in [(7,-1.),(8,9.)].into_iter().enumerate(){
+            if !rounded[i]{continue;}
+            b.faces.iter_mut().find(|f|f.id==TopologyId(id)).unwrap().surface=
+                SurfaceGeometry::Cylinder{origin:Point3([0.,y,3.]),axis:Direction3([1.,0.,0.]),radius:1.};
+            for (wall,x) in [(2,0.),(3,4.)]{
+                let arc=initial.shared_edges(TopologyId(id),TopologyId(wall))[0];
+                let edge=b.edges.iter_mut().find(|e|e.id==arc).unwrap();
+                edge.curve=CurveGeometry::Circle{center:Point3([x,y,3.]),axis:Direction3([1.,0.,0.]),radius:1.};
+                edge.range.start=0.;edge.range.end=std::f64::consts::FRAC_PI_2;
+                if i==0&&wall==2{bad_arc=Some(arc);}
+            }
+        }
+        let mut g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let labels:BTreeMap<_,_>=g.edges().iter().map(|(&id,e)|{
+            let pair=|a,b|e.faces.contains(&TopologyId(a))&&e.faces.contains(&TopologyId(b));
+            let kind=if rounded[0]&&(pair(4,7)||pair(6,7))||
+                rounded[1]&&(pair(5,8)||pair(6,8)){Smooth}
+                else if pair(4,7)||pair(5,8){Convex}
+                else if e.faces.iter().all(|f|[1,2,3,4,5,7,8].contains(&f.0)){Concave}else{Convex};
+            (id,kind)
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let features:Vec<_>=[(7,4),(8,5)].into_iter().map(|(id,wall)|TopoGeomFeature{
+            kind:if rounded[(id-7) as usize]{TopoGeomFeatureKind::FilletTransitionFace}else{TopoGeomFeatureKind::ChamferTransitionFace},entity_id:TopologyId(id),entity_kind:"Face",
+            related_entity_ids:vec![TopologyId(wall),TopologyId(6)],detail:String::new()}).collect();
+        let inspect=|g:&BrepAag,features:&[TopoGeomFeature]|{
+            let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),features);
+            folded_candidates(&b,g,&fold,1.).into_iter().find(|f|f.entity_id==TopologyId(1))
+        };
+        let hit=inspect(&g,&features).expect("end-wall chamfer pocket");
+        assert!(hit.detail.contains("局部支撑深度 4.000000 mm"));
+        let count=rounded.iter().filter(|&&v|v).count();
+        assert!(hit.detail.contains(&format!("端壁槽口圆角验证 {}/2",count)));
+        if count==1{assert!(hit.detail.contains("端壁槽口倒角验证 1/2"));}
+        assert!(hit.detail.contains("同一入口面完整真实内环已验证"));
+        assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),
+            [2,3,4,5,6,7,8].into_iter().map(TopologyId).collect());
+        // A missing or geometrically invalid side trim must invalidate
+        // the extended mouth, even if all original endpoint IDs survive.
+        let arc=bad_arc.unwrap();
+        let mut wrong=b.clone();
+        wrong.edges.iter_mut().find(|e|e.id==arc).unwrap().range.end=3.*std::f64::consts::FRAC_PI_2;
+        let mut wrong_g=BrepAag::index(&wrong).unwrap();
+        wrong_g.set_dihedrals(&labels,DihedralSource::Occt);
+        let fold=FoldedAag::from_native_transitions(Arc::new(wrong_g.clone()),&features);
+        assert!(folded_candidates(&wrong,&wrong_g,&fold,1.).iter().all(|f|f.entity_id!=TopologyId(1)));
+        let mut wrong=b.clone();
+        wrong.faces.iter_mut().find(|f|f.id==TopologyId(7)).unwrap().surface=
+            SurfaceGeometry::Cylinder{origin:Point3([0.,1.,3.]),axis:Direction3([1.,0.,0.]),radius:1.};
+        let mut wrong_g=BrepAag::index(&wrong).unwrap();
+        wrong_g.set_dihedrals(&labels,DihedralSource::Occt);
+        let fold=FoldedAag::from_native_transitions(Arc::new(wrong_g.clone()),&features);
+        assert!(folded_candidates(&wrong,&wrong_g,&fold,1.).iter().all(|f|f.entity_id!=TopologyId(1)));
+        }
+    }
     fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
     fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
         let mut b=Builder::new();
