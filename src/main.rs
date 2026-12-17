@@ -2325,27 +2325,102 @@ impl MyCadApp {
         self.status = "已清除特征识别高亮".into();
     }
 
+    fn resolve_highlight_face_ids(
+        &self,
+        model_index: usize,
+        geometry_id: Option<cad_ir::GeometryId>,
+        source_face_ids: impl IntoIterator<Item = cad_ir::topology::TopologyId>,
+    ) -> std::collections::HashSet<u64> {
+        let Some(geometry_id) = geometry_id else { return std::collections::HashSet::new() };
+        let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
+            exact.geometry_id == geometry_id
+                && exact.viewport_model_index == Some(model_index)
+                && exact.viewport_uses_occt_face_ids
+        }) else { return std::collections::HashSet::new() };
+        source_face_ids.into_iter()
+            .filter_map(|source_id| exact.occt_face_ids.get(&source_id).copied())
+            .collect()
+    }
+
     fn select_feature_result(&mut self, index: usize) {
         let Some(item) = self.feature_results.get(index).cloned() else { return };
         let model_index = item.model_index;
         let model_name = self.models.get(model_index)
             .map(|model| model.name.clone())
             .unwrap_or_else(|| format!("构件 {}", model_index + 1));
+        let source_faces = item.feature.defining_faces.iter()
+            .chain(item.feature.constituent_faces.iter()).copied();
+        let face_ids = self.resolve_highlight_face_ids(model_index, item.geometry_id, source_faces);
         self.selected_model = Some(model_index);
         self.selected_face = None;
         self.selected_edge = None;
         self.active_feature_category = Some(item.feature.category);
         self.feature_highlight_models.clear();
-        self.feature_highlight_models.insert(model_index);
+        self.feature_highlight_face_ids.clear();
+        if face_ids.is_empty() {
+            self.feature_highlight_models.insert(model_index);
+        } else {
+            self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+        }
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
-        self.status = format!(
-            "已定位 {} 的{}特征（{}）",
-            model_name,
-            item.feature.category.label(),
-            feature_recognition::family_label(&item.feature.family),
-        );
+        self.status = if face_ids.is_empty() {
+            format!(
+                "已定位 {} 的{}特征（{}）；当前显示网格没有可用的精确 Face ID 映射，暂以构件高亮代替",
+                model_name, item.feature.category.label(),
+                feature_recognition::family_label(&item.feature.family),
+            )
+        } else {
+            format!(
+                "已精确高亮 {} 的{}特征（{}，{} 个 Face）",
+                model_name, item.feature.category.label(),
+                feature_recognition::family_label(&item.feature.family), face_ids.len(),
+            )
+        };
+    }
+
+    fn select_topology_feature(&mut self, topology_index: usize, feature_index: usize) {
+        let Some(topology) = self.geometry_topology_results.get(topology_index) else { return };
+        let model_index = topology.model_index;
+        let geometry_id = topology.geometry_id;
+        let Some(feature) = topology.topo_features.get(feature_index).cloned() else { return };
+        let model_name = self.models.get(model_index)
+            .map(|model| model.name.clone())
+            .unwrap_or_else(|| format!("构件 {}", model_index + 1));
+
+        let source_faces = match feature.entity_kind {
+            "Face" => std::iter::once(feature.entity_id)
+                .chain(feature.related_entity_ids.iter().copied()).collect::<Vec<_>>(),
+            "Edge" | "Loop" => feature.related_entity_ids.clone(),
+            _ => feature.related_entity_ids.clone(),
+        };
+        let face_ids = self.resolve_highlight_face_ids(model_index, geometry_id, source_faces);
+        self.selected_model = Some(model_index);
+        self.selected_face = None;
+        self.selected_edge = None;
+        self.active_feature_category = None;
+        self.feature_highlight_models.clear();
+        self.feature_highlight_face_ids.clear();
+        if face_ids.is_empty() {
+            self.feature_highlight_models.insert(model_index);
+        } else {
+            self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+        }
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = if face_ids.is_empty() {
+            format!(
+                "已定位 {}：{} #{}；精确拓扑到显示 Face 的映射不可用，暂以构件高亮代替",
+                model_name, feature.kind.label(), feature.entity_id.0,
+            )
+        } else {
+            format!(
+                "已精确高亮 {}：{} #{}（{} 个 Face）",
+                model_name, feature.kind.label(), feature.entity_id.0, face_ids.len(),
+            )
+        };
     }
 
     fn draw_feature_recognition_results(&mut self, ui: &mut egui::Ui) {
