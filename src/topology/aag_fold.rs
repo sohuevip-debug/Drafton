@@ -265,7 +265,7 @@ fn source_chain(b:&BRepTopology,g:&BrepAag,edges:&BTreeSet<TopologyId>,closed:bo
 
 // In-plane segment test with a conservative distance band. Collinear
 // overlap and near touches of nonadjacent edges are not accepted.
-fn segment_clear(a:[f64;2],b:[f64;2],c:[f64;2],d:[f64;2],t:f64)->bool{
+pub(crate) fn segment_clear(a:[f64;2],b:[f64;2],c:[f64;2],d:[f64;2],t:f64)->bool{
     let orient=|p:[f64;2],q:[f64;2],r:[f64;2]|(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
     let dist=|p:[f64;2],q:[f64;2],r:[f64;2]|{
         let v=[r[0]-q[0],r[1]-q[1]];let len=v[0].hypot(v[1]);

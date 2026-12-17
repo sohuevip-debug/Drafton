@@ -215,6 +215,10 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
 // Convex polygon pocket, independent of the opposing-wall seed. The cyclic
 // floor loop is reconstructed from actual vertex IDs, never wire list order.
 fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool)->Option<(Vec<TopologyId>,TopologyId,Vec<TopologyId>,Vec<TopologyId>,f64,f64,usize)>{
+    polygon_outer(b,g,floor,raised,false)
+}
+fn polygon_outer(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool,with_islands:bool)
+    ->Option<(Vec<TopologyId>,TopologyId,Vec<TopologyId>,Vec<TopologyId>,f64,f64,usize)>{
     use EdgeAdjacencyKind::{Concave,Convex};
     let cap_kind=if raised{Convex}else{Concave};
     let host_kind=if raised{Concave}else{Convex};
@@ -222,11 +226,17 @@ fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool)->Option<(Vec
     if !clean(g,floor,floor){return None;}
     let n=g.nodes().get(&floor)?;
     let face=g.face(b,floor)?;
-    if !n.trim.has_one_closed_outer()||n.trim.inner!=0||face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
-    let wire=g.wire(b,face.wires[0])?;
+    if !n.trim.has_one_closed_outer()||face.wires.len()!=face.wire_roles.len(){return None;}
+    if with_islands{
+        if raised||!(2..=9).contains(&face.wires.len())||
+            face.wire_roles.iter().filter(|&&r|r==WireRole::Inner).count()+1!=face.wires.len(){return None;}
+    }else if n.trim.inner!=0||face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+    let outer=face.wire_roles.iter().position(|r|*r==WireRole::Outer)?;
+    let wire=g.wire(b,face.wires[outer])?;
     let count=wire.edges.len();
-    if !wire.is_closed||!(3..=64).contains(&count)||g.face_edges(floor).len()!=count||
-        wire.edges.iter().copied().collect::<BTreeSet<_>>()!=g.face_edges(floor).iter().copied().collect(){return None;}
+    if !wire.is_closed||!(3..=64).contains(&count)||!source_wire_cycle(b,g,&wire.edges)||
+        (!with_islands&&(g.face_edges(floor).len()!=count||
+        wire.edges.iter().copied().collect::<BTreeSet<_>>()!=g.face_edges(floor).iter().copied().collect())){return None;}
     if wire.edges.iter().any(|&id|neighbour(g,floor,id,cap_kind).is_none()){return None;}
     let mut t=n.tolerance.max(1e-8);
     for &id in &wire.edges{
@@ -272,7 +282,7 @@ fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool)->Option<(Vec
     }
     // A sharp rectangular pocket belongs to the existing rule. A raised
     // rectangular island is a different polarity, not a recess.
-    if !raised&&count==4&&reflex==0&&(0..4).all(|i|dot(dirs[i],dirs[(i+1)%4]).abs()<=1e-6){return None;}
+    if !raised&&!with_islands&&count==4&&reflex==0&&(0..4).all(|i|dot(dirs[i],dirs[(i+1)%4]).abs()<=1e-6){return None;}
     let mut walls=Vec::new();
     for i in 0..count{
         let wall=neighbour(g,floor,rims[i],cap_kind)?;
@@ -306,12 +316,158 @@ fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool)->Option<(Vec
     if !g.nodes()[&host].trim.has_one_closed_outer()||top.iter().copied().collect::<BTreeSet<_>>().len()!=count||
         !exact_inner(b,g,host,&top){return None;}
     let owned:BTreeSet<_>=std::iter::once(floor).chain(walls.iter().copied()).collect();
-    if !complete_folded_region(b,g,&owned,host,&top){return None;}
+    if !with_islands&&!complete_folded_region(b,g,&owned,host,&top){return None;}
     let area=twice_area.abs()*0.5;
     if !area.is_finite()||area<=0.{return None;}
     walls.sort_unstable();rims.sort_unstable();top.sort_unstable();
     Some((walls,host,rims,top,depth,area,reflex))
 }
+// The floor is multiply trimmed, but the complete pocket including all
+// capped islands must still be a single disk bounded by the entrance.
+fn complete_island_region(b:&BRepTopology,g:&BrepAag,floor:TopologyId,owned:&BTreeSet<TopologyId>,
+    host:TopologyId,rim:&[TopologyId],islands:usize)->bool{
+    if islands==0||owned.len()>640||owned.contains(&host)||!owned.contains(&floor)||
+        g.subgraph_components(owned).len()!=1||!exact_inner(b,g,host,rim)||!source_wire_cycle(b,g,rim){return false;}
+    let wanted:BTreeSet<_>=rim.iter().copied().collect();
+    let mut edges=BTreeSet::new();let mut vertices=BTreeSet::new();let mut boundary=BTreeSet::new();
+    for &id in owned{
+        if !clean(g,id,host){return false;}
+        let Some(face)=g.face(b,id)else{return false;};
+        let count=if id==floor{islands+1}else{1};
+        if face.wires.len()!=count||face.wire_roles.len()!=count||
+            face.wire_roles.iter().filter(|r|**r==WireRole::Outer).count()!=1||
+            face.wire_roles.iter().filter(|r|**r==WireRole::Inner).count()!=count-1{return false;}
+        let mut es=BTreeSet::new();let mut vs=BTreeSet::new();
+        for &wid in &face.wires{
+            let Some(w)=g.wire(b,wid)else{return false;};
+            if !w.is_closed||!source_wire_cycle(b,g,&w.edges){return false;}
+            let mut local=BTreeSet::new();
+            for &edge in &w.edges{
+                let Some(e)=g.edge(b,edge)else{return false;};
+                if !es.insert(edge){return false;}
+                local.extend(e.vertices.iter().copied());
+            }
+            if !vs.is_disjoint(&local){return false;}vs.extend(local);
+        }
+        if es!=g.face_edges(id).iter().copied().collect(){return false;}
+        vertices.extend(vs);
+        for edge in es{
+            edges.insert(edge);
+            let fs=g.edge_faces(edge);
+            if fs.len()!=2||!fs.contains(&id){return false;}
+            let other=if fs[0]==id{fs[1]}else{fs[0]};
+            if !owned.contains(&other){
+                if other!=host{return false;}
+                boundary.insert(edge);
+            }
+        }
+    }
+    // Each inner wire subtracts one from the floor's Euler contribution.
+    boundary==wanted&&vertices.len()+owned.len()==edges.len()+1+islands&&
+        crate::topology::aag_fold::patch_vertex_fans(b,g,owned,&edges,&boundary)
+}
+
+fn planar_loop_chart(b:&BRepTopology,g:&BrepAag,edges:&[TopologyId],f:Plane,
+    x:[f64;3],y:[f64;3],t:f64)->Option<Vec<[f64;2]>>{
+    if !(3..=64).contains(&edges.len())||!source_wire_cycle(b,g,edges){return None;}
+    let mut rows=edges.iter().map(|&id|edge_points(b,g,id,t)).collect::<Option<Vec<_>>>()?;
+    let first=rows.pop()?;let start=first[0].0;let mut cur=first[1].0;
+    let mut points=vec![first[0].1];
+    while !rows.is_empty(){
+        let i=rows.iter().position(|p|p.iter().any(|v|v.0==cur))?;
+        let p=rows.swap_remove(i);let j=usize::from(p[0].0!=cur);
+        points.push(p[j].1);cur=p[1-j].0;
+    }
+    if cur!=start||points.iter().any(|p|!near(dot(sub(*p,f.origin),f.normal),0.,t)){return None;}
+    let chart:Vec<_>=points.iter().map(|p|{let d=sub(*p,f.origin);[dot(d,x),dot(d,y)]}).collect();
+    crate::topology::aag_fold::simple_polygon(&chart,t).then_some(chart)
+}
+fn chart_area(p:&[[f64;2]])->f64{
+    (0..p.len()).map(|i|p[i][0]*p[(i+1)%p.len()][1]-p[i][1]*p[(i+1)%p.len()][0]).sum::<f64>().abs()*0.5
+}
+fn inside_chart(p:[f64;2],poly:&[[f64;2]])->bool{
+    let mut inside=false;
+    for i in 0..poly.len(){
+        let a=poly[i];let b=poly[(i+1)%poly.len()];
+        if (a[1]>p[1])!=(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0]{inside=!inside;}
+    }
+    inside
+}
+fn charts_disjoint(a:&[[f64;2]],b:&[[f64;2]],t:f64)->bool{
+    (0..a.len()).all(|i|(0..b.len()).all(|j|crate::topology::aag_fold::segment_clear(
+        a[i],a[(i+1)%a.len()],b[j],b[(j+1)%b.len()],t)))
+}
+
+// Reuse the individually verified raised-island rule. Every floor inner
+// loop must correspond to exactly one capped boss below the entrance;
+// through holes, touching islands and unverified loops reject the parent.
+fn island_pocket_records(b:&BRepTopology,g:&BrepAag,polygons:&[SupportingEvidenceRecord],scale:f64,offset:usize)
+    ->Vec<SupportingEvidenceRecord>{
+    let mut by_floor=BTreeMap::<TopologyId,Vec<&SupportingEvidenceRecord>>::new();
+    for r in polygons.iter().filter(|r|r.family=="native_polygon_boss_candidate"&&r.host_faces.len()==1){
+        by_floor.entry(r.host_faces[0]).or_default().push(r);
+    }
+    let mut out=Vec::new();
+    for (&floor,bosses) in &by_floor{
+        let inspect=||->Option<SupportingEvidenceRecord>{
+            let (outer_walls,host,outer,entrance,depth,area,_)=polygon_outer(b,g,floor,false,true)?;
+            let f=plane(g,floor)?;let hp=plane(g,host)?;
+            let dz=dot(sub(hp.origin,f.origin),f.normal);
+            let t=4.*g.nodes()[&floor].tolerance.max(1e-8);
+            let p=edge_points(b,g,outer[0],t)?;
+            let x=unit(sub(p[1].1,p[0].1))?;let y=cross(f.normal,x);
+            let outer_chart=planar_loop_chart(b,g,&outer,f,x,y,t)?;
+            let face=g.face(b,floor)?;
+            let mut parts:BTreeSet<_>=outer_walls.iter().copied().collect();
+            let mut charts:Vec<Vec<[f64;2]>>=Vec::new();let mut island_data=Vec::new();
+            let mut island_area=0.;
+            for (&wid,&role) in face.wires.iter().zip(&face.wire_roles){
+                if role!=WireRole::Inner{continue;}
+                let w=g.wire(b,wid)?;
+                if !w.is_closed{return None;}
+                let mut base=w.edges.clone();base.sort_unstable();
+                let mut matches=bosses.iter().filter(|r|r.record.get("base_rim_ids").and_then(|v|v.as_array()).is_some_and(|ids|
+                    ids.iter().map(|v|v.as_u64().map(TopologyId)).collect::<Option<Vec<_>>>().as_ref()==Some(&base)));
+                let boss=*matches.next()?;if matches.next().is_some()||boss.defining_faces.len()!=1{return None;}
+                let cap=boss.defining_faces[0];let cp=plane(g,cap)?;
+                let height=dot(sub(cp.origin,f.origin),f.normal)*dz.signum();
+                if !height.is_finite()||height<=200.*t||height>=depth-200.*t{return None;}
+                let chart=planar_loop_chart(b,g,&base,f,x,y,t)?;
+                if !chart.iter().all(|&p|inside_chart(p,&outer_chart))||!charts_disjoint(&chart,&outer_chart,t)||
+                    charts.iter().any(|p|!charts_disjoint(p,&chart,t)||inside_chart(p[0],&chart)||inside_chart(chart[0],p)){return None;}
+                let a=chart_area(&chart);
+                if !a.is_finite()||a<=200.*t*t{return None;}
+                island_area+=a;charts.push(chart);
+                if !parts.insert(cap)||boss.constituent_faces.iter().any(|&id|!parts.insert(id)){return None;}
+                island_data.push(serde_json::json!({"cap_face_id":cap.0,
+                    "wall_ids":boss.constituent_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "base_rim_ids":base.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "height_mm":height*scale,"base_area_mm2":a*scale*scale}));
+            }
+            let count=island_data.len();
+            if count==0||count!=bosses.len()||parts.contains(&floor)||parts.contains(&host){return None;}
+            let owned:BTreeSet<_>=std::iter::once(floor).chain(parts.iter().copied()).collect();
+            if !complete_island_region(b,g,floor,&owned,host,&entrance,count){return None;}
+            let net=(area-island_area)*scale*scale;let depth=depth*scale;
+            if !net.is_finite()||net<=0.||!depth.is_finite()||depth<=0.{return None;}
+            let parts:Vec<_>=parts.into_iter().collect();
+            Some(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+                family:"native_island_pocket_candidate".into(),
+                record:serde_json::json!({"depth_mm":depth,"floor_area_mm2":net,
+                    "island_count":count,"islands":island_data,
+                    "outer_wall_ids":outer_walls.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "floor_outer_rim_ids":outer.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "mouth_edge_ids":entrance.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "automation_eligible":false,"scope":"closed sharp planar pocket with capped islands; process not inferred"}),
+                defining_faces:vec![floor],constituent_faces:parts.clone(),host_faces:vec![host],
+                defining_face_indices:vec![g.face_index(floor)?],constituent_face_indices:parts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
+                host_face_indices:vec![g.face_index(host)?],instance_face_groups:Vec::new(),instance_face_group_indices:Vec::new()})
+        };
+        if let Some(r)=inspect(){out.push(r);}
+    }
+    out
+}
+
 fn polygon_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     let mut out=Vec::new();
     for &floor in g.nodes().keys(){
@@ -1587,7 +1743,8 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
         *count+=1;
     }
     let polygons=polygon_records(b,g,scale,offset+out.len());
-    out.extend(polygons);
+    let islands=island_pocket_records(b,g,&polygons,scale,offset+out.len()+polygons.len());
+    out.extend(polygons);out.extend(islands);
     let keyseats=keyseat_candidates(b,g,candidates,scale,offset+out.len());out.extend(keyseats);
     out.extend(open_step_records(b,g,scale,offset+out.len()));
     out.extend(straight_rib_records(b,g,scale,offset+out.len()));
