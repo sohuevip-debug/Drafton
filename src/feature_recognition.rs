@@ -820,6 +820,180 @@ fn derive_cross_face_relations(features: &mut [RecognizedFeature]) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawingAnnotationKind {
+    HoleCenterline,
+    HoleCallout,
+    FilletRadius,
+    ChamferCallout,
+}
+
+impl DrawingAnnotationKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::HoleCenterline => "孔中心线",
+            Self::HoleCallout => "孔尺寸引出",
+            Self::FilletRadius => "圆角半径标注",
+            Self::ChamferCallout => "倒角标注",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DrawingAnnotationCandidate {
+    pub feature_index: usize,
+    pub feature_family: String,
+    pub view: ProjectionView,
+    pub kind: DrawingAnnotationKind,
+    pub text: String,
+    pub anchor: [f64; 2],
+    /// Pairs of points: one line for a leader/axis, two for a circular-hole centre mark.
+    pub geometry: Vec<[f64; 2]>,
+    pub source: ProjectionSource,
+}
+
+fn annotation_source(feature: &RecognizedFeature) -> Option<ProjectionSource> {
+    feature.defining_faces.first().copied()
+        .or_else(|| feature.constituent_faces.first().copied())
+        .map(ProjectionSource::Face)
+        .or_else(|| feature.boundary_edges.first().copied().map(ProjectionSource::Edge))
+}
+
+fn format_mm(value: f64) -> String {
+    let value = format!("{value:.2}");
+    value.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Build conservative, source-linked annotation candidates from accepted B-rep features.
+/// These are measured geometry candidates; final collision-aware placement/rendering remains
+/// the responsibility of the drawing layout engine.
+pub fn build_drawing_annotation_candidates(
+    features: &[RecognizedFeature],
+    views: &[(ProjectionView, Vec<BRepProjectedCurve>)],
+) -> Vec<DrawingAnnotationCandidate> {
+    let mut candidates = Vec::new();
+    for (feature_index, feature) in features.iter().enumerate() {
+        let Some(source) = annotation_source(feature) else { continue };
+        for (view, _) in views {
+            let (toward, up) = view.camera();
+            let Some(camera) = haecceity::hlr::View::new(toward, up) else { continue };
+            match feature.family.as_str() {
+                "holes" => {
+                    let (Some(location), Some(axis), Some(diameter), Some(depth)) = (
+                        json_vec3(feature.parameters.get("location")),
+                        json_vec3(feature.parameters.get("axis")).and_then(vector_unit),
+                        feature.parameters.get("diameter").and_then(Value::as_f64),
+                        feature.parameters.get("depth").and_then(Value::as_f64),
+                    ) else { continue };
+                    if !diameter.is_finite() || diameter <= 0.0 || !depth.is_finite() || depth <= 0.0 {
+                        continue;
+                    }
+                    let anchor = camera.map(location);
+                    let projected_axis = [
+                        vector_dot(axis, camera.x),
+                        vector_dot(axis, camera.y),
+                    ];
+                    let axis_length = (projected_axis[0] * projected_axis[0]
+                        + projected_axis[1] * projected_axis[1]).sqrt();
+                    let center_geometry = if axis_length > 1.0e-8 {
+                        let half = depth.max(diameter * 2.0) * 0.5;
+                        let direction = [projected_axis[0] / axis_length, projected_axis[1] / axis_length];
+                        vec![
+                            [anchor[0] - direction[0] * half, anchor[1] - direction[1] * half],
+                            [anchor[0] + direction[0] * half, anchor[1] + direction[1] * half],
+                        ]
+                    } else {
+                        let half = diameter * 0.5;
+                        vec![
+                            [anchor[0] - half, anchor[1]], [anchor[0] + half, anchor[1]],
+                            [anchor[0], anchor[1] - half], [anchor[0], anchor[1] + half],
+                        ]
+                    };
+                    candidates.push(DrawingAnnotationCandidate {
+                        feature_index,
+                        feature_family: feature.family.clone(),
+                        view: *view,
+                        kind: DrawingAnnotationKind::HoleCenterline,
+                        text: String::new(),
+                        anchor,
+                        geometry: center_geometry,
+                        source,
+                    });
+                    let mut text = format!("⌀{}", format_mm(diameter));
+                    if depth > 0.0 {
+                        text.push_str(&format!(" 深{}", format_mm(depth)));
+                    }
+                    if let Some(cbore) = feature.parameters.get("cbore") {
+                        if let (Some(d), Some(h)) = (
+                            cbore.get("diameter").and_then(Value::as_f64),
+                            cbore.get("depth").and_then(Value::as_f64),
+                        ) {
+                            text.push_str(&format!("；沉孔 ⌀{} 深{}", format_mm(d), format_mm(h)));
+                        }
+                    }
+                    let offset = (diameter * 1.5).max(3.0);
+                    let callout = [anchor[0] + offset, anchor[1] + offset];
+                    candidates.push(DrawingAnnotationCandidate {
+                        feature_index,
+                        feature_family: feature.family.clone(),
+                        view: *view,
+                        kind: DrawingAnnotationKind::HoleCallout,
+                        text,
+                        anchor: callout,
+                        geometry: vec![anchor, callout],
+                        source,
+                    });
+                }
+                "fillets" | "blends" => {
+                    let (Some(at), Some(radius)) = (
+                        json_vec3(feature.parameters.get("at")),
+                        feature.parameters.get("radius").and_then(Value::as_f64),
+                    ) else { continue };
+                    if !radius.is_finite() || radius <= 0.0 { continue; }
+                    let point = camera.map(at);
+                    let offset = radius.max(2.0);
+                    let anchor = [point[0] + offset, point[1] + offset];
+                    candidates.push(DrawingAnnotationCandidate {
+                        feature_index,
+                        feature_family: feature.family.clone(),
+                        view: *view,
+                        kind: DrawingAnnotationKind::FilletRadius,
+                        text: format!("R{}", format_mm(radius)),
+                        anchor,
+                        geometry: vec![point, anchor],
+                        source,
+                    });
+                }
+                "chamfers" | "oriented_chamfers" | "internal_bevels" => {
+                    let (Some(at), Some(leg1), Some(leg2), Some(angle)) = (
+                        json_vec3(feature.parameters.get("at")),
+                        feature.parameters.get("leg1").and_then(Value::as_f64),
+                        feature.parameters.get("leg2").and_then(Value::as_f64),
+                        feature.parameters.get("angle").and_then(Value::as_f64),
+                    ) else { continue };
+                    if !leg1.is_finite() || !leg2.is_finite() || !angle.is_finite()
+                        || leg1 <= 0.0 || leg2 <= 0.0 { continue; }
+                    let point = camera.map(at);
+                    let offset = leg1.max(leg2).max(2.0);
+                    let anchor = [point[0] + offset, point[1] + offset];
+                    candidates.push(DrawingAnnotationCandidate {
+                        feature_index,
+                        feature_family: feature.family.clone(),
+                        view: *view,
+                        kind: DrawingAnnotationKind::ChamferCallout,
+                        text: format!("{}×{} / {}°", format_mm(leg1), format_mm(leg2), format_mm(angle)),
+                        anchor,
+                        geometry: vec![point, anchor],
+                        source,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    candidates
+}
+
 fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary {
     let mut summary = GeometryTopologySummary {
         face_count: brep.faces.len(),
