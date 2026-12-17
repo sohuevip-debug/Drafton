@@ -25,6 +25,30 @@ pub struct VirtualBridge{
     /// Retained for later terminal reconstruction, not converted into arcs.
     pub terminal_contacts:Vec<Contact>,
 }
+/// A multi-host region is a hyperedge-like evidence record, not a
+/// collection of synthetic pairwise edges. All IDs belong to the base AAG.
+#[derive(Clone,Debug)]
+pub struct JunctionEvidence{
+    pub members:Vec<TopologyId>,
+    pub corner_patches:Vec<TopologyId>,
+    pub hosts:Vec<TopologyId>,
+    pub host_contacts:Vec<Contact>,
+    pub internal_seams:Vec<Contact>,
+    pub boundary_edges:Vec<TopologyId>,
+}
+impl JunctionEvidence{
+    pub fn feature(&self)->TopoGeomFeature{
+        let anchor=self.members[0];
+        let related=self.members.iter().copied().filter(|id|*id!=anchor)
+            .chain(self.hosts.iter().copied()).collect();
+        TopoGeomFeature{kind:TopoGeomFeatureKind::TransitionJunctionCandidate,
+            entity_id:anchor,entity_kind:"Face",related_entity_ids:related,
+            detail:format!("三宿主过渡面交汇候选：{} 个面，{} 个角部补片，{} 条内部接缝，{} 条真实闭合边界；源边 {:?}；仅拓扑证据，不抑制原始面、不生成虚拟边",
+                self.members.len(),self.corner_patches.len(),
+                self.internal_seams.iter().map(|c|c.edges.len()).sum::<usize>(),
+                self.boundary_edges.len(),self.boundary_edges.iter().map(|id|id.0).collect::<Vec<_>>())}
+    }
+}
 #[derive(Clone,Copy,Debug)]
 struct Piece{kind:TransitionKind,hosts:[TopologyId;2]}
 #[derive(Clone,Debug)]
@@ -34,6 +58,7 @@ pub struct FoldedAag{
     bridges:BTreeMap<(TopologyId,TopologyId),Vec<VirtualBridge>>,
     virtual_neighbours:BTreeMap<TopologyId,BTreeSet<TopologyId>>,
     rejected:usize,
+    junctions:Vec<JunctionEvidence>,
 }
 /// Deliberately not interchangeable with an actual topological edge.
 #[derive(Debug)]
@@ -60,8 +85,16 @@ fn key(a:TopologyId,b:TopologyId)->(TopologyId,TopologyId){(a.min(b),a.max(b))}
 impl FoldedAag{
     /// Use only native transition candidates before legacy evidence is appended.
     pub fn from_native_transitions(base:Arc<BrepAag>,features:&[TopoGeomFeature])->Self{
+        Self::build(base,features,Vec::new())
+    }
+    pub fn from_native_with_junctions(b:&BRepTopology,base:Arc<BrepAag>,features:&[TopoGeomFeature])->Self{
+        let junctions=junction_evidence(b,&base,features);
+        Self::build(base,features,junctions)
+    }
+    fn build(base:Arc<BrepAag>,features:&[TopoGeomFeature],junctions:Vec<JunctionEvidence>)->Self{
+        let reserved:BTreeSet<_>=junctions.iter().flat_map(|j|j.members.iter().copied()).collect();
         let mut view=Self{base,hidden:BTreeSet::new(),bridges:BTreeMap::new(),
-            virtual_neighbours:BTreeMap::new(),rejected:0};
+            virtual_neighbours:BTreeMap::new(),rejected:0,junctions};
         if view.base.source()!=DihedralSource::Occt{return view;}
         let mut pieces=BTreeMap::<TopologyId,Piece>::new();
         let mut duplicate=BTreeSet::new();
@@ -97,7 +130,7 @@ impl FoldedAag{
             if !membership.contains_key(&id){proposed.push((piece.kind,vec![id]));}
         }
         for (kind,ids) in proposed{
-            if ids.iter().any(|id|duplicate.contains(id)||membership.get(id).copied().unwrap_or(0)>1){
+            if ids.iter().any(|id|reserved.contains(id)||duplicate.contains(id)||membership.get(id).copied().unwrap_or(0)>1){
                 view.rejected+=1;continue;
             }
             let Some(bridge)=verify_bridge(&view.base,kind,&ids,&pieces,&all_candidates)else{
@@ -114,6 +147,7 @@ impl FoldedAag{
         }
         view
     }
+    pub fn junctions(&self)->&[JunctionEvidence]{&self.junctions}
     pub fn hidden(&self)->&BTreeSet<TopologyId>{&self.hidden}
     pub fn bridges(&self)->&BTreeMap<(TopologyId,TopologyId),Vec<VirtualBridge>>{&self.bridges}
     pub fn rejected(&self)->usize{self.rejected}
@@ -343,6 +377,9 @@ fn host_accepts_trim(g:&BrepAag,host:TopologyId,e:TrimEdge)->bool{
 /// Native candidate labels are necessary but not sufficient: verify each
 /// source wire, ownership, internal seams, disk boundary and host chains.
 pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature])->Vec<TopoGeomFeature>{
+    junction_evidence(b,g,features).iter().map(JunctionEvidence::feature).collect()
+}
+pub fn junction_evidence(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature])->Vec<JunctionEvidence>{
     if g.source()!=DihedralSource::Occt{return Vec::new();}
     let mut all=BTreeSet::new();let mut pieces=BTreeMap::<TopologyId,Piece>::new();let mut invalid=BTreeSet::new();
     for f in features{
@@ -355,22 +392,50 @@ pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature
         }
     }
     if all.len()>20_000{return Vec::new();}
+    // Only a triangular planar patch with three native neighbours,
+    // each having a different host pair in the same three-host set.
+    let near:BTreeSet<_>=pieces.keys().filter_map(|id|g.neighbours().get(id))
+        .flat_map(|n|n.keys().copied()).filter(|id|!all.contains(id)).collect();
+    if near.len()>40_000{return Vec::new();}
+    let mut patches=BTreeSet::new();
+    for id in near{
+        if !clean_closed_face(g,id)||g.nodes()[&id].surface!=SurfaceKind::Plane{continue;}
+        let Some(n)=g.neighbours().get(&id)else{continue;};
+        if n.len()!=3||g.face_edges(id).len()!=3{continue;}
+        let mut hosts=BTreeSet::new();let mut pairs=BTreeSet::new();
+        let mut valid=true;
+        for (&other,edges) in n{
+            let Some(p)=pieces.get(&other)else{valid=false;break;};
+            if invalid.contains(&other)||!same_owner(g,id,other)||edges.len()!=1||
+                !matches!(g.pair_kind(id,other),EdgeAdjacencyKind::Smooth|EdgeAdjacencyKind::Convex|EdgeAdjacencyKind::Concave){
+                valid=false;break;
+            }
+            hosts.extend(p.hosts);pairs.insert(p.hosts);
+        }
+        if valid&&hosts.len()==3&&pairs.len()==3{patches.insert(id);}
+    }
+    all.extend(patches.iter().copied());
     let mut out=Vec::new();
     for ids in g.subgraph_components(&all){
         if ids.len()<2||ids.len()>32||ids.iter().any(|id|invalid.contains(id)){continue;}
         let members:BTreeSet<_>=ids.iter().copied().collect();
-        let verify=||->Option<TopoGeomFeature>{
+        let verify=||->Option<JunctionEvidence>{
             let anchor=*ids.first()?;
+            let corner_patches:Vec<_>=ids.iter().copied().filter(|id|patches.contains(id)).collect();
+            if corner_patches.len()>1{return None;}
             let mut hosts=BTreeSet::new();let mut pairs=BTreeSet::new();
             let mut contacts=BTreeMap::<TopologyId,BTreeSet<TopologyId>>::new();
             let mut boundary=BTreeSet::new();let mut seams=BTreeSet::new();
             let mut patch_edges=BTreeSet::new();let mut vertices=BTreeSet::new();
+            let mut host_contacts=Vec::new();let mut internal_seams=Vec::new();
             for &id in &ids{
-                let piece=pieces.get(&id)?;
+                let piece=pieces.get(&id);
                 if !clean_closed_face(g,id)||!same_owner(g,id,anchor){return None;}
                 let node=g.nodes().get(&id)?;
-                if !matches!((piece.kind,node.surface),(TransitionKind::Chamfer,SurfaceKind::Plane)|
-                    (TransitionKind::Fillet,SurfaceKind::Cylinder|SurfaceKind::Torus)){return None;}
+                if let Some(piece)=piece{
+                    if !matches!((piece.kind,node.surface),(TransitionKind::Chamfer,SurfaceKind::Plane)|
+                        (TransitionKind::Fillet,SurfaceKind::Cylinder)){return None;}
+                }else if !patches.contains(&id)||node.surface!=SurfaceKind::Plane{return None;}
                 let face=g.face(b,id)?;
                 if face.wires.len()!=1||face.wire_roles.as_slice()!=[cad_ir::topology::WireRole::Outer]{return None;}
                 let wire=g.wire(b,face.wires[0])?;
@@ -379,6 +444,7 @@ pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature
                     !source_chain(b,g,&es,true)||!valid_patch_trim(b,g,id,&es){return None;}
                 patch_edges.extend(es.iter().copied());
                 for &edge in &es{vertices.extend(g.edge(b,edge)?.vertices.iter().copied());}
+                if let Some(piece)=piece{
                 pairs.insert(piece.hosts);hosts.extend(piece.hosts);
                 let mut sharp=None;
                 for host in piece.hosts{
@@ -395,15 +461,18 @@ pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature
                         if !host_accepts_trim(g,host,trim_edge(b,g,edge)?)||!boundary.insert(edge){return None;}
                         contacts.entry(host).or_default().insert(edge);
                     }
+                    host_contacts.push(Contact{transition:id,neighbor:host,edges:edges.to_vec()});
+                }
                 }
                 for (&other,edges) in g.neighbours().get(&id)?{
-                    if piece.hosts.contains(&other){continue;}
+                    if piece.is_some_and(|p|p.hosts.contains(&other)){continue;}
                     if !members.contains(&other)||!same_owner(g,id,other){return None;}
                     for &edge in edges{
                         if !es.contains(&edge)||g.dihedrals().get(&edge).is_none_or(|k|
                             !matches!(k,EdgeAdjacencyKind::Smooth|EdgeAdjacencyKind::Convex|EdgeAdjacencyKind::Concave)){return None;}
                         seams.insert(edge);
                     }
+                    if id<other{internal_seams.push(Contact{transition:id,neighbor:other,edges:edges.to_vec()});}
                 }
             }
             if hosts.len()!=3||pairs.len()<2||seams.is_empty()||!boundary.is_disjoint(&seams)||
@@ -411,14 +480,8 @@ pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature
                 vertices.len()+ids.len()!=patch_edges.len()+1||
                 !source_chain(b,g,&boundary,true)||
                 contacts.values().any(|edges|!source_chain(b,g,edges,false)){return None;}
-            // Keep source face IDs for highlighting. Edge IDs remain
-            // explicit evidence, not synthetic adjacency identifiers.
-            let mut related:Vec<_>=members.iter().copied().filter(|id|*id!=anchor).collect();
-            related.extend(hosts);
-            Some(TopoGeomFeature{kind:TopoGeomFeatureKind::TransitionJunctionCandidate,
-                entity_id:anchor,entity_kind:"Face",related_entity_ids:related,
-                detail:format!("三宿主过渡面交汇候选：{} 个面，{} 条内部接缝，{} 条真实闭合边界；源边 {:?}；仅拓扑证据，不抑制原始面、不生成虚拟边",
-                    ids.len(),seams.len(),boundary.len(),boundary.iter().map(|id|id.0).collect::<Vec<_>>())})
+            Some(JunctionEvidence{members:ids.clone(),corner_patches,hosts:hosts.into_iter().collect(),
+                host_contacts,internal_seams,boundary_edges:boundary.into_iter().collect()})
         };
         if let Some(hit)=verify(){out.push(hit);}
     }

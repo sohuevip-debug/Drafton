@@ -2545,11 +2545,10 @@ impl MyCadApp {
                             // Keep native virtual suppression separate from legacy evidence
                             // and from the original graph used by exact feature rules.
                             let folded_aag=if graph.source()==brep_aag::DihedralSource::Occt{
-                                Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
+                                Some(Arc::new(aag_fold::FoldedAag::from_native_with_junctions(brep,graph.clone(),&topo_features)))
                             }else{None};
                             if let Some(fold)=folded_aag.as_ref(){
-                                let junctions=aag_fold::junction_candidates(brep,&graph,&topo_features);
-                                topo_features.extend(junctions);
+                                topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
                                 topo_features.extend(planar_recess::folded_candidates(brep,&graph,fold,unit_scale));
                             }
                             topo_features.extend(recess_candidates.iter().cloned());
@@ -2606,11 +2605,10 @@ impl MyCadApp {
                             // Keep native virtual suppression separate from legacy evidence
                             // and from the original graph used by exact feature rules.
                             let folded_aag=if graph.source()==brep_aag::DihedralSource::Occt{
-                                Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
+                                Some(Arc::new(aag_fold::FoldedAag::from_native_with_junctions(brep,graph.clone(),&topo_features)))
                             }else{None};
                             if let Some(fold)=folded_aag.as_ref(){
-                                let junctions=aag_fold::junction_candidates(brep,&graph,&topo_features);
-                                topo_features.extend(junctions);
+                                topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
                                 topo_features.extend(planar_recess::folded_candidates(brep,&graph,fold,unit_scale));
                             }
                             topo_features.extend(recess_candidates.iter().cloned());
