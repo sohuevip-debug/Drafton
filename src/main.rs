@@ -2348,6 +2348,23 @@ impl MyCadApp {
             .collect()
     }
 
+    fn resolve_highlight_edge_ids(
+        &self,
+        model_index: usize,
+        geometry_id: Option<cad_ir::GeometryId>,
+        source_edge_ids: impl IntoIterator<Item = cad_ir::topology::TopologyId>,
+    ) -> std::collections::HashSet<u64> {
+        let Some(geometry_id) = geometry_id else { return std::collections::HashSet::new() };
+        let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
+            exact.geometry_id == geometry_id
+                && exact.viewport_model_index == Some(model_index)
+                && !exact.occt_edge_ids.is_empty()
+        }) else { return std::collections::HashSet::new() };
+        source_edge_ids.into_iter()
+            .filter_map(|source_id| exact.occt_edge_ids.get(&source_id).copied())
+            .collect()
+    }
+
     fn select_feature_result(&mut self, index: usize) {
         let Some(item) = self.feature_results.get(index).cloned() else { return };
         let model_index = item.model_index;
@@ -2363,6 +2380,7 @@ impl MyCadApp {
         self.active_feature_category = Some(item.feature.category);
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
         if face_ids.is_empty() {
             self.feature_highlight_models.insert(model_index);
         } else {
@@ -2395,37 +2413,48 @@ impl MyCadApp {
             .map(|model| model.name.clone())
             .unwrap_or_else(|| format!("构件 {}", model_index + 1));
 
+        let edge_ids = if feature.entity_kind == "Edge" {
+            self.resolve_highlight_edge_ids(model_index, geometry_id, std::iter::once(feature.entity_id))
+        } else {
+            std::collections::HashSet::new()
+        };
         let source_faces = match feature.entity_kind {
             "Face" => std::iter::once(feature.entity_id)
                 .chain(feature.related_entity_ids.iter().copied()).collect::<Vec<_>>(),
             "Edge" | "Loop" => feature.related_entity_ids.clone(),
             _ => feature.related_entity_ids.clone(),
         };
-        let face_ids = self.resolve_highlight_face_ids(model_index, geometry_id, source_faces);
+        let face_ids = if edge_ids.is_empty() {
+            self.resolve_highlight_face_ids(model_index, geometry_id, source_faces)
+        } else {
+            std::collections::HashSet::new()
+        };
         self.selected_model = Some(model_index);
         self.selected_face = None;
         self.selected_edge = None;
         self.active_feature_category = None;
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
-        if face_ids.is_empty() {
+        self.feature_highlight_edge_ids.clear();
+        if edge_ids.is_empty() && face_ids.is_empty() {
             self.feature_highlight_models.insert(model_index);
         } else {
-            self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+            if !face_ids.is_empty() {
+                self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+            }
+            if !edge_ids.is_empty() {
+                self.feature_highlight_edge_ids.insert(model_index, edge_ids.clone());
+            }
         }
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
-        self.status = if face_ids.is_empty() {
-            format!(
-                "已定位 {}：{} #{}；精确拓扑到显示 Face 的映射不可用，暂以构件高亮代替",
-                model_name, feature.kind.label(), feature.entity_id.0,
-            )
+        self.status = if !edge_ids.is_empty() {
+            format!("已精确高亮 {}：{} #{}（{} 条 OCCT Edge）", model_name, feature.kind.label(), feature.entity_id.0, edge_ids.len())
+        } else if !face_ids.is_empty() {
+            format!("已精确高亮 {}：{} #{}（{} 个 Face）", model_name, feature.kind.label(), feature.entity_id.0, face_ids.len())
         } else {
-            format!(
-                "已精确高亮 {}：{} #{}（{} 个 Face）",
-                model_name, feature.kind.label(), feature.entity_id.0, face_ids.len(),
-            )
+            format!("已定位 {}：{} #{}；精确拓扑到显示实体的映射不可用，暂以构件高亮代替", model_name, feature.kind.label(), feature.entity_id.0)
         };
     }
 
