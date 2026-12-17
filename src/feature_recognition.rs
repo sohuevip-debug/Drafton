@@ -1729,8 +1729,21 @@ fn feature_geometry_tolerance_mm(
 }
 
 fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, String> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err("B-Rep 长度单位换算比例必须是有限正数。".into());
+    }
     if brep.faces.is_empty() || brep.edges.is_empty() {
         return Err("CAD-IR B-Rep 缺少 Face 或 Edge，不能建立 Quiddity 识别输入。".into());
+    }
+    if let Err(errors) = brep.validate() {
+        let examples = errors.iter().take(8).map(|error| format!("{error:?}"))
+            .collect::<Vec<_>>().join("；");
+        return Err(format!(
+            "CAD-IR B-Rep 拓扑校验失败：{} 项错误。{}{}",
+            errors.len(),
+            examples,
+            if errors.len() > 8 { "；其余错误已省略" } else { "" },
+        ));
     }
 
     let vertex_indices: HashMap<_, _> = brep.vertices.iter().enumerate()
