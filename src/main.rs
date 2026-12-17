@@ -1313,6 +1313,8 @@ struct MyCadApp {
     /// Per-model OCCT TShape face IDs to highlight; populated only through
     /// the consumer's unambiguous CAD-IR TopologyId mapping.
     feature_highlight_face_ids: std::collections::HashMap<usize, std::collections::HashSet<u64>>,
+    /// Exact OCCT TShape edge IDs highlighted as overlaid 3D polylines.
+    feature_highlight_edge_ids: std::collections::HashMap<usize, std::collections::HashSet<u64>>,
     active_feature_category: Option<FeatureCategory>,
     dirty_models: Vec<bool>,
     gpu_dirty_models: Vec<bool>,
@@ -1393,6 +1395,7 @@ impl MyCadApp {
             feature_receiver: None,
             feature_highlight_models: std::collections::HashSet::new(),
             feature_highlight_face_ids: std::collections::HashMap::new(),
+            feature_highlight_edge_ids: std::collections::HashMap::new(),
             active_feature_category: None,
             dirty_models: Vec::new(),
             gpu_dirty_models: Vec::new(),
@@ -1978,6 +1981,7 @@ impl MyCadApp {
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
         self.feature_status = "尚未执行 B-Rep 特征识别".into();
     }
