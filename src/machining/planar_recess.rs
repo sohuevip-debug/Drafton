@@ -406,6 +406,53 @@ fn folded_contact_pair(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fol
     Some((ordered_contact(p,origin,axis,t)?,ordered_contact(q,origin,axis,t)?,ids))
 }
 
+#[derive(Debug)]
+struct MouthSide{
+    host:TopologyId,
+    transitions:Vec<TopologyId>,
+    depth:f64,
+}
+// Verify the local straight upper boundary only, not a closed mouth loop.
+// Distinct floor and mouth transition groups may share the visible wall,
+// but must never reuse a suppressed face.
+fn folded_mouth_side(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
+    floor:TopologyId,wall:TopologyId,f:Plane,x:[f64;3],y:[f64;3],wall_x:f64,other_x:f64,
+    span:[f64;2],sign:f64,bottom_height:f64,bottom_ids:&[TopologyId],t:f64,work:&mut usize)->Option<MouthSide>{
+    let height=|p:[f64;3]|dot(sub(p,f.origin),f.normal)*sign;
+    let mut maximum=0_f64;
+    for &edge in g.face_edges(wall){
+        for &v in &g.edge(b,edge)?.vertices{
+            let z=height(g.vertex(b,v)?.point.0);
+            if !z.is_finite(){return None;}maximum=maximum.max(z);
+        }
+    }
+    let mut result=None;
+    for host in fold.neighbours(wall,true){
+        if *work>=500_000{return None;}*work+=1;
+        if host==floor||!clean(g,host,floor)||g.nodes()[&host].tolerance>t{continue;}
+        let Some(h)=plane(g,host)else{continue;};
+        if !parallel(h.normal,f.normal){continue;}
+        let depth=height(h.origin);
+        if !depth.is_finite()||depth<=bottom_height+200.*t{continue;}
+        let Some((p,q,ids))=folded_contact_pair(b,g,fold,wall,host,f.origin,y,t,EdgeAdjacencyKind::Convex)else{continue;};
+        if ids.iter().any(|id|bottom_ids.contains(id)){continue;}
+        if (0..2).any(|i|!near(dot(sub(p[i].1,f.origin),y),span[i],t)||
+            !near(dot(sub(q[i].1,f.origin),y),span[i],t)||
+            !near(dot(sub(p[i].1,f.origin),x),wall_x,t)||
+            !near(height(p[i].1),maximum,t)||!near(height(q[i].1),depth,t)){continue;}
+        if maximum<=bottom_height+200.*t{continue;}
+        // A mouth blend must move outward from the channel and upward from
+        // the wall contact; a direct sharp edge has neither offset.
+        let outward=(wall_x-other_x).signum();
+        let good=if ids.is_empty(){near(depth,maximum,t)&&q.iter().all(|v|near(dot(sub(v.1,f.origin),x),wall_x,t))}
+            else{depth>maximum+t&&q.iter().all(|v|(dot(sub(v.1,f.origin),x)-wall_x)*outward>t)};
+        if !good{continue;}
+        if result.is_some(){return None;} // Ambiguous competing upper hosts.
+        result=Some(MouthSide{host,transitions:ids,depth});
+    }
+    result
+}
+
 // The folded graph supplies adjacency only. Physical contact edges on both
 // hosts must still support the same straight longitudinal interval.
 pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,scale:f64)
@@ -432,7 +479,7 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 if !width.is_finite()||!t.is_finite()||width<=200.*t{continue;}
                 // A supported wall connection returns its longitudinal interval,
                 // source transition IDs and the sign of wall elevation.
-                let support=|wall:TopologyId,wall_x:f64|->Option<([f64;2],Vec<TopologyId>,f64,f64)>{
+                let support=|wall:TopologyId,wall_x:f64|->Option<([f64;2],Vec<TopologyId>,f64,f64,f64)>{
                     let (p,q,ids)=folded_contact_pair(b,g,fold,floor,wall,f.origin,y,t,Concave)?;
                     let mut span=p.map(|(_,p)|dot(sub(p,f.origin),y));span.sort_by(f64::total_cmp);
                     let mut ws=q.map(|(_,p)|dot(sub(p,f.origin),y));ws.sort_by(f64::total_cmp);
@@ -456,10 +503,12 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                     }
                     let sign=if lo>=-t&&hi>200.*t{1.}else if hi<=t&&lo< -200.*t{-1.}else{return None;};
                     if !ids.is_empty()&&q.iter().any(|(_,p)|dot(sub(*p,f.origin),f.normal)*sign<=t){return None;}
-                    Some((span,ids,sign,fx))
+                    let bottom=dot(sub(q[0].1,f.origin),f.normal)*sign;
+                    if !near(bottom,dot(sub(q[1].1,f.origin),f.normal)*sign,t){return None;}
+                    Some((span,ids,sign,fx,bottom))
                 };
-                let Some((sa,mut ta,za,fa))=support(a,x0)else{continue;};
-                let Some((sc,tc,zc,fc))=support(c,x1)else{continue;};
+                let Some((sa,mut ta,za,fa,ba))=support(a,x0)else{continue;};
+                let Some((sc,tc,zc,fc,bc))=support(c,x1)else{continue;};
                 // The two floor contacts must preserve the ordering of the
                 // theoretical walls and leave a nondegenerate physical floor.
                 if (fa-fc)*(x0-x1)<=0.||(fa-fc).abs()<=200.*t||za!=zc||!near(sa[0],sc[0],t)||!near(sa[1],sc[1],t)||ta.is_empty()&&tc.is_empty(){continue;}
@@ -467,9 +516,23 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 let w=width*scale;let len=(sa[1]-sa[0])*scale;
                 if !w.is_finite()||!len.is_finite()||w<=0.||len<=0.{continue;}
                 let mut related=vec![a,c];related.extend(ta.iter().copied());
+                let ma=folded_mouth_side(b,g,fold,floor,a,f,x,y,x0,x1,sa,za,ba,&ta,t,&mut work);
+                let mc=folded_mouth_side(b,g,fold,floor,c,f,x,y,x1,x0,sc,zc,bc,&ta,t,&mut work);
+                if work>=500_000{return Vec::new();}
+                let mut mouth_detail="槽口及深度未验证".to_string();
+                if let (Some(ma),Some(mc))=(ma,mc){
+                    let depth=ma.depth*scale;
+                    if depth.is_finite()&&depth>0.&&near(ma.depth,mc.depth,t)&&
+                        !ma.transitions.iter().any(|id|mc.transitions.contains(id)){
+                        let extra:BTreeSet<_>=[ma.host,mc.host].into_iter().chain(ma.transitions.iter().copied())
+                            .chain(mc.transitions.iter().copied()).collect();
+                        related.extend(extra.into_iter().filter(|id|*id!=floor&&*id!=a&&*id!=c&&!ta.contains(id)));
+                        mouth_detail=format!("双侧直段槽口共面，局部支撑深度 {:.6} mm，槽口过渡面 {} 个",depth,ma.transitions.len()+mc.transitions.len());
+                    }
+                }
                 out.push(TopoGeomFeature{kind:TopoGeomFeatureKind::ParallelWallRecessCandidate,entity_id:floor,
                     entity_kind:"Face",related_entity_ids:related,
-                    detail:format!("虚拟折叠 AAG 凹区边界候选：过渡面 {} 个；理论壁间距 {:.6} mm，实际接触公共直段 {:.6} mm；圆角凹凸、槽端、深度及入口未验证，不用于自动标注",ta.len(),w,len)});
+                    detail:format!("虚拟折叠 AAG 凹区边界候选：底部过渡面 {} 个；理论壁间距 {:.6} mm，实际接触公共直段 {:.6} mm；{}；圆角凹凸、槽端及完整入口未验证，不用于自动标注",ta.len(),w,len,mouth_detail)});
                 if out.len()>20_000{return Vec::new();}
             }
         }
@@ -801,8 +864,9 @@ mod tests{
         assert_eq!(fold.hidden().len(),4);
         let result=folded_candidates(&b,&g,&fold,1.);
         let hit=result.iter().find(|f|f.entity_id==TopologyId(15)).expect("missing split-chamfer floor candidate");
-        let expected:BTreeSet<_>=[13,17,14,24,16,26].into_iter().map(TopologyId).collect();
+        let expected:BTreeSet<_>=[13,17,14,24,16,26,12,18].into_iter().map(TopologyId).collect();
         assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),expected);
+        assert!(hit.detail.contains("局部支撑深度 3.000000 mm"));
         let seam=g.shared_edges(TopologyId(14),TopologyId(24))[0];
         let mut bad=labels;bad.insert(seam,Convex);g.set_dihedrals(&bad,DihedralSource::Occt);
         let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
