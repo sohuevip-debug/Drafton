@@ -367,9 +367,16 @@ struct ModelRecognizedFeature {
     feature: RecognizedFeature,
 }
 
+#[derive(Clone, Debug)]
+struct ModelGeometryTopology {
+    model_index: usize,
+    summary: feature_recognition::GeometryTopologySummary,
+}
+
 enum FeatureRecognitionMessage {
     Completed {
         results: Vec<ModelRecognizedFeature>,
+        topology_results: Vec<ModelGeometryTopology>,
         diagnostics: Vec<String>,
         elapsed: Duration,
     },
@@ -1290,6 +1297,7 @@ struct MyCadApp {
     /// Exact topology itself remains in ir_document and is resolved by GeometryId.
     ir_exact_geometries: Vec<ConsumedExactGeometry>,
     feature_results: Vec<ModelRecognizedFeature>,
+    geometry_topology_results: Vec<ModelGeometryTopology>,
     feature_diagnostics: Vec<String>,
     feature_status: String,
     feature_running: bool,
@@ -1368,6 +1376,7 @@ impl MyCadApp {
             ir_solids_by_geometry: std::collections::HashMap::new(),
             ir_exact_geometries: Vec::new(),
             feature_results: Vec::new(),
+            geometry_topology_results: Vec::new(),
             feature_diagnostics: Vec::new(),
             feature_status: "尚未执行 B-Rep 特征识别".into(),
             feature_running: false,
@@ -1954,6 +1963,7 @@ impl MyCadApp {
         self.feature_receiver = None;
         self.feature_running = false;
         self.feature_results.clear();
+        self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
         self.active_feature_category = None;
@@ -1965,9 +1975,7 @@ impl MyCadApp {
             return;
         }
         let Some(document) = self.ir_document.clone() else {
-            self.feature_status = "当前打开方式没有保留 CAD-IR B-Rep。请使用“导入”打开具有精确 B-Rep 的模型；Mesh-only 文件不会参与识别。".into();
-            self.status = self.feature_status.clone();
-            self.log(self.feature_status.clone());
+            self.start_step_feature_recognition();
             return;
         };
 
@@ -1996,6 +2004,7 @@ impl MyCadApp {
         jobs.sort_by_key(|(geometry_id, _, _)| geometry_id.0);
 
         self.feature_results.clear();
+        self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
         self.active_feature_category = None;
@@ -2011,6 +2020,7 @@ impl MyCadApp {
             .spawn(move || {
                 let started = Instant::now();
                 let mut results = Vec::new();
+                let mut topology_results = Vec::new();
                 let mut diagnostics = Vec::new();
                 for (geometry_id, model_indices, unit_scale) in jobs {
                     let Some(geometry) = document.geometries.get(&geometry_id) else {
@@ -2037,10 +2047,14 @@ impl MyCadApp {
                     };
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
-                            diagnostics.extend(recognition.diagnostics.into_iter().map(|message| {
+                            diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
                             }));
                             for model_index in model_indices {
+                                topology_results.push(ModelGeometryTopology {
+                                    model_index,
+                                    summary: recognition.topology.clone(),
+                                });
                                 for feature in &recognition.features {
                                     results.push(ModelRecognizedFeature {
                                         model_index,
@@ -2054,6 +2068,7 @@ impl MyCadApp {
                 }
                 let _ = sender.send(FeatureRecognitionMessage::Completed {
                     results,
+                    topology_results,
                     diagnostics,
                     elapsed: started.elapsed(),
                 });
@@ -2074,10 +2089,11 @@ impl MyCadApp {
             None => return,
         };
         match received {
-            Ok(FeatureRecognitionMessage::Completed { results, diagnostics, elapsed }) => {
+            Ok(FeatureRecognitionMessage::Completed { results, topology_results, diagnostics, elapsed }) => {
                 self.feature_receiver = None;
                 self.feature_running = false;
                 self.feature_results = results;
+                self.geometry_topology_results = topology_results;
                 self.feature_diagnostics = diagnostics;
                 self.active_feature_category = None;
                 self.feature_highlight_models = self.feature_results.iter()
