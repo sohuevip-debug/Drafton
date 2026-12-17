@@ -1,7 +1,7 @@
 //! Drafton drawing engine: deterministic post-processing and boundary reconstruction
-//! for exact B-Rep HLR output. The HLR provider is kept behind this module so an
-//! OCCT-backed provider can replace the current Haecceity/Draftwright-compatible
-//! provider without changing drawing documents or downstream geometry identity.
+//! for exact OCCT HLR output. Production drawings enter through
+//! project_occt_views_with_source; the Haecceity/Draftwright-compatible path below
+//! remains only as a reference implementation for parity comparisons.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -365,8 +365,9 @@ pub fn project_occt_views_with_source(
     Ok(output)
 }
 
-/// Convert a source B-Rep into all four engineering views. Source units must be
-/// known; no unit guessing or mesh fallback is permitted.
+/// Reference-only Haecceity projection retained for parity comparisons.
+/// Production CAD-IR drawings must use project_occt_views_with_source instead.
+#[deprecated(note = "Use project_occt_views_with_source for production OCCT B-Rep drawings.")]
 pub fn project_sheet(
     brep: &BRepTopology,
     unit_scale_to_mm: f64,
