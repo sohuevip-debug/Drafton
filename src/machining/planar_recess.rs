@@ -484,12 +484,92 @@ fn keyseat(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<(Topology
         floor_height+depth>radius+t{return None;}
     Some((host,top,radius,depth))
 }
+
+// Verify a flat axial end cap independently. A curved or split end is
+// deliberately unresolved. An end cap must connect the two side walls,
+// the floor and the cylindrical host by four distinct physical edges.
+fn keyseat_flat_ends(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate,host:TopologyId,
+    top:[TopologyId;2])->Vec<TopologyId>{
+    use EdgeAdjacencyKind::{Concave,Convex};
+    let check=||->Option<Vec<TopologyId>>{
+        let f=plane(g,c.floor)?;let a=plane(g,c.walls[0])?;
+        let y=unit(cross(f.normal,a.normal))?;
+        let AnalyticSurface::Cylinder{origin,axis,radius}=g.nodes().get(&host)?.analytic? else{return None;};
+        let mut t=1e-8_f64;
+        for id in [c.floor,c.walls[0],c.walls[1],host]{
+            let n=g.nodes().get(&id)?;
+            if !n.tolerance.is_finite()||n.tolerance<0.{return None;}t=t.max(n.tolerance);
+            if id==host{continue;}
+            for &e in g.face_edges(id){
+                let edge=g.edge(b,e)?;
+                if !edge.tolerance.is_finite()||edge.tolerance<0.{return None;}t=t.max(edge.tolerance);
+                for &v in &edge.vertices{let tol=g.vertex(b,v)?.tolerance;if !tol.is_finite()||tol<0.{return None;}t=t.max(tol);}
+            }
+        }
+        t*=4.;
+        if !t.is_finite()||c.width.min(c.common_length)<=200.*t{return None;}
+        let floor=rectangle(b,g,c.floor,f.origin,[a.normal,y],t)?;
+        if floor.edges[..2].iter().copied().collect::<BTreeSet<_>>()!=c.rims.into_iter().collect(){return None;}
+        let mut out=Vec::new();
+        for e in 0..2{
+            let rim=floor.edges[2+e];
+            let Some(end)=neighbour(g,c.floor,rim,Concave)else{continue;};
+            let Some(p)=plane(g,end)else{continue;};
+            if !clean(g,end,c.floor)||g.nodes()[&end].tolerance>t||!parallel(p.normal,y)||
+                !near(dot(sub(p.origin,f.origin),y),floor.bounds[1][e],t){continue;}
+            let Some(face)=g.face(b,end)else{continue;};
+            if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{continue;}
+            let Some(w)=g.wire(b,face.wires[0])else{continue;};
+            let es:BTreeSet<_>=w.edges.iter().copied().collect();
+            if !w.is_closed||w.edges.len()!=4||es.len()!=4||
+                es!=g.face_edges(end).iter().copied().collect()||!es.contains(&rim){continue;}
+            let mut corners=Vec::new();let mut lower=Vec::new();let mut upper=Vec::new();
+            let mut valid=true;
+            for i in 0..2{
+                let r=g.shared_edges(end,c.walls[i]);
+                if r.len()!=1||!es.contains(&r[0])||neighbour(g,end,r[0],Concave)!=Some(c.walls[i]){
+                    valid=false;break;
+                }
+                let Some(pts)=edge_points(b,g,r[0],t)else{valid=false;break;};
+                let Some(bot)=edge_points(b,g,c.rims[i],t)else{valid=false;break;};
+                let Some(mouth)=edge_points(b,g,top[i],t)else{valid=false;break;};
+                let Some(l)=pts.iter().find(|p|bot.iter().any(|q|p.0==q.0))else{valid=false;break;};
+                let Some(u)=pts.iter().find(|p|mouth.iter().any(|q|p.0==q.0))else{valid=false;break;};
+                if l.0==u.0||pts.iter().any(|(_,pt)|!near(dot(sub(*pt,f.origin),y),floor.bounds[1][e],t)){
+                    valid=false;break;
+                }
+                lower.push(l.0);upper.push(u.0);corners.push(r[0]);
+            }
+            if !valid||corners.len()!=2||corners[0]==corners[1]{continue;}
+            let Some(bottom)=edge_points(b,g,rim,t)else{continue;};
+            if bottom.iter().map(|p|p.0).collect::<BTreeSet<_>>()!=lower.into_iter().collect(){continue;}
+            let Some(mouth)=es.iter().copied().find(|id|*id!=rim&&!corners.contains(id))else{continue;};
+            if neighbour(g,end,mouth,Convex)!=Some(host){continue;}
+            let Some(arc)=g.edge(b,mouth)else{continue;};
+            let CurveGeometry::Circle{center,axis:ca,radius:cr}=&arc.curve else{continue;};
+            let Some(ca)=unit(ca.0)else{continue;};
+            if !parallel(ca,axis)||!near(*cr,radius,t)||norm(cross(sub(center.0,origin),axis))>t||
+                !near(dot(sub(center.0,f.origin),y),floor.bounds[1][e],t)||
+                arc.is_closed||arc.vertices.len()!=2||arc.vertices.iter().copied().collect::<BTreeSet<_>>()!=upper.into_iter().collect()||
+                !arc.tolerance.is_finite()||arc.tolerance<0.||arc.tolerance>t{continue;}
+            // Carrier and angular magnitude agree. CAD-IR still lacks the
+            // oriented arc frame: do not claim which of the two sweeps is used.
+            let expected=2.*(c.width/(2.*radius)).clamp(0.,1.).asin();
+            if !near(arc.range.end-arc.range.start,expected,1e-6){continue;}
+            out.push(end);
+        }
+        out.sort_unstable();out.dedup();Some(out)
+    };
+    check().unwrap_or_default()
+}
+
 fn keyseat_candidates(b:&BRepTopology,g:&BrepAag,seeds:&[RecessFloorCandidate],scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     let mut out=Vec::new();let mut seen=BTreeSet::new();
     for c in seeds{
         let Some((host,top,radius,depth))=keyseat(b,g,c)else{continue;};
         let mut walls=c.walls;walls.sort_unstable();
         if !seen.insert((c.floor,walls,host)){continue;}
+        let ends=keyseat_flat_ends(b,g,c,host,top);
         let dims=[c.width*scale,c.common_length*scale,radius*scale,depth*scale];
         if dims.iter().any(|x|!x.is_finite()||*x<=0.){continue;}
         let Some(d)=g.face_index(c.floor)else{continue;};let Some(h)=g.face_index(host)else{continue;};
@@ -500,7 +580,8 @@ fn keyseat_candidates(b:&BRepTopology,g:&BrepAag,seeds:&[RecessFloorCandidate],s
                 "host_radius_mm":dims[2],"wall_height_mm":dims[3],
                 "mouth_rim_ids":top.map(|id|id.0),"floor_rim_ids":c.rims.map(|id|id.0),
                 "external_material_verified":false,"end_shape_verified":false,
-                "scope":"centered axial recess on a shared cylindrical carrier; end shape, external material side and keyway function not established"}),
+                "flat_end_contact_face_ids":ends.iter().map(|id|id.0).collect::<Vec<_>>(),"flat_end_contact_count":ends.len(),
+                "scope":"centered axial recess on a shared cylindrical carrier; flat end contacts may be verified independently; oriented arc sweep, external material side and keyway function not established"}),
             defining_face_indices:vec![d],constituent_face_indices:p,host_face_indices:vec![h],
             instance_face_group_indices:Vec::new(),defining_faces:vec![c.floor],constituent_faces:walls.to_vec(),
             host_faces:vec![host],instance_face_groups:Vec::new()});
