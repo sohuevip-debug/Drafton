@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::feature_recognition::{
-    project_brep_views_with_source, BRepProjectedCurve, ProjectionSource, ProjectionView,
+    project_brep_views_with_source, BRepProjectedCurve, ProjectionCurveClass, ProjectionCurveId, ProjectionSource, ProjectionView,
 };
 use cad_ir::topology::{BRepTopology, TopologyId};
 
@@ -239,6 +239,120 @@ fn source_ids(source: ProjectionSource) -> Vec<TopologyId> {
     match source {
         ProjectionSource::Edge(id) | ProjectionSource::Face(id) => vec![id],
     }
+}
+
+/// Run the native OCCT HLR algorithm on the exact OCCT solids retained by the
+/// CAD-IR consumer. The source-index order is checked against the consumer's
+/// unambiguous CAD-IR TopologyId -> OCCT TShape identity maps before any curve
+/// is accepted; missing/ambiguous identities fail closed instead of guessing.
+pub fn project_occt_views_with_source(
+    solids: &[cadrum::Solid],
+    occt_edge_ids: &HashMap<TopologyId, u64>,
+    occt_face_ids: &HashMap<TopologyId, u64>,
+    unit_scale_to_mm: f64,
+    views: &[ProjectionView],
+) -> Result<Vec<(ProjectionView, Vec<BRepProjectedCurve>)>, String> {
+    use std::collections::{HashMap as Map, HashSet};
+
+    if solids.is_empty() {
+        return Err("CAD-IR geometry has no restored OCCT solids; native HLR cannot run.".into());
+    }
+    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
+        return Err("Native OCCT HLR requires a known positive CAD-IR unit scale.".into());
+    }
+
+    fn reverse_identity_map(
+        map: &HashMap<TopologyId, u64>,
+        kind: &str,
+    ) -> Result<Map<u64, TopologyId>, String> {
+        let mut reverse = Map::with_capacity(map.len());
+        for (&topology_id, &tshape_id) in map {
+            if let Some(previous) = reverse.insert(tshape_id, topology_id) {
+                return Err(format!(
+                    "Ambiguous CAD-IR {kind} identity: OCCT TShape {tshape_id} maps to both {} and {}.",
+                    previous.0, topology_id.0
+                ));
+            }
+        }
+        Ok(reverse)
+    }
+
+    let edge_reverse = reverse_identity_map(occt_edge_ids, "Edge")?;
+    let face_reverse = reverse_identity_map(occt_face_ids, "Face")?;
+
+    // These traversal orders intentionally mirror Cadrum's OCCT bridge:
+    // edges use TopExp::MapShapes/IndexedMap; faces use TopExp_Explorer.
+    let mut edge_sources = Vec::<TopologyId>::new();
+    let mut seen_edges = HashSet::<u64>::new();
+    let mut face_sources = Vec::<TopologyId>::new();
+    for solid in solids {
+        for edge in solid.iter_edge() {
+            let tshape_id = edge.id();
+            if !seen_edges.insert(tshape_id) { continue; }
+            let source = edge_reverse.get(&tshape_id).copied().ok_or_else(|| {
+                format!("OCCT Edge TShape {tshape_id} has no unambiguous CAD-IR TopologyId mapping.")
+            })?;
+            edge_sources.push(source);
+        }
+        for face in solid.iter_face() {
+            let tshape_id = face.id();
+            let source = face_reverse.get(&tshape_id).copied().ok_or_else(|| {
+                format!("OCCT Face TShape {tshape_id} has no unambiguous CAD-IR TopologyId mapping.")
+            })?;
+            face_sources.push(source);
+        }
+    }
+    if edge_sources.is_empty() || face_sources.is_empty() {
+        return Err("Native OCCT HLR requires mapped source Edges and Faces.".into());
+    }
+
+    let mut brep_payload = Vec::new();
+    cadrum::Solid::write_brep(solids.iter(), &mut brep_payload)
+        .map_err(|error| format!("Could not serialize exact OCCT B-Rep for HLR: {error:?}"))?;
+
+    let mut output = Vec::with_capacity(views.len());
+    for &view in views {
+        let (direction, up) = view.camera();
+        let native = occt_hlr::project(
+            &brep_payload,
+            direction,
+            up,
+            0.02 / unit_scale_to_mm,
+            0.08,
+        ).map_err(|error| format!("{} native OCCT HLR failed: {error}", view.label()))?;
+        let mut segment_counts = BTreeMap::<ProjectionSource, usize>::new();
+        let mut curves = Vec::with_capacity(native.len());
+        for curve in native {
+            let source = match curve.source_kind {
+                occt_hlr::SourceKind::Edge => ProjectionSource::Edge(*edge_sources.get(curve.source_index)
+                    .ok_or_else(|| format!("OCCT HLR returned out-of-range Edge source index {}.", curve.source_index))?),
+                occt_hlr::SourceKind::Face => ProjectionSource::Face(*face_sources.get(curve.source_index)
+                    .ok_or_else(|| format!("OCCT HLR returned out-of-range Face source index {}.", curve.source_index))?),
+            };
+            let (visible, class) = match curve.class {
+                occt_hlr::CurveClass::VisibleSharp => (true, ProjectionCurveClass::Sharp),
+                occt_hlr::CurveClass::HiddenSharp => (false, ProjectionCurveClass::Sharp),
+                occt_hlr::CurveClass::VisibleSmooth => (true, ProjectionCurveClass::Smooth),
+                occt_hlr::CurveClass::VisibleOutline => (true, ProjectionCurveClass::Outline),
+                occt_hlr::CurveClass::HiddenOutline => (false, ProjectionCurveClass::Outline),
+            };
+            let segment_index = segment_counts.entry(source).or_default();
+            curves.push(BRepProjectedCurve {
+                id: ProjectionCurveId { view, source, segment_index: *segment_index },
+                source,
+                segment_index: *segment_index,
+                visible,
+                class,
+                points: curve.points.into_iter()
+                    .map(|point| [point[0] * unit_scale_to_mm, point[1] * unit_scale_to_mm])
+                    .collect(),
+                exact: None,
+            });
+            *segment_index += 1;
+        }
+        output.push((view, curves));
+    }
+    Ok(output)
 }
 
 /// Convert a source B-Rep into all four engineering views. Source units must be
