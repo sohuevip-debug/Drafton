@@ -305,6 +305,36 @@ mod tests {
     }
 
     #[test]
+    fn enclosed_cylindrical_void_is_not_an_accessible_hole() {
+        let block = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(20.0));
+        let cutter = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 8.0)
+            .translate(cadrum::DVec3::new(10.0, 10.0, 6.0));
+        let part = (&block - &cutter).build().expect("enclosed void fixture");
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&part], &mut payload).unwrap();
+        let (_,segments)=recognize_cylindrical_segments(&payload).unwrap();
+        assert_eq!(segments.len(),1,"{segments:?}");
+        assert_eq!(segments[0].kind,CylindricalKind::BoreWall);
+        assert_eq!(segments[0].bore_kind(),BoreKind::Unresolved);
+    }
+
+    #[test]
+    fn counterbore_segments_are_not_independent_simple_holes() {
+        let block = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(20.0));
+        let drill = cadrum::Solid::cylinder(2.0, cadrum::DVec3::Z * 24.0)
+            .translate(cadrum::DVec3::new(10.0, 10.0, -2.0));
+        let counterbore = cadrum::Solid::cylinder(4.0, cadrum::DVec3::Z * 6.0)
+            .translate(cadrum::DVec3::new(10.0, 10.0, 16.0));
+        let drilled=(&block - &drill).build().expect("drill fixture");
+        let part=(&drilled - &counterbore).build().expect("counterbore fixture");
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&part], &mut payload).unwrap();
+        let (_,segments)=recognize_cylindrical_segments(&payload).unwrap();
+        assert_eq!(segments.len(),2,"{segments:?}");
+        assert!(segments.iter().all(|s|s.bore_kind()==BoreKind::Unresolved),"{segments:?}");
+    }
+
+    #[test]
     fn native_cylinder_rejects_edge_open_partial_bore() {
         let block = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(20.0));
         let cutter = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 24.0)

@@ -210,6 +210,38 @@ static int cylindrical_end_kind(
         return classifier.State()==TopAbs_OUT ? 2 : 0;
     }
     if(!is_outer && cap.State()==TopAbs_OUT) {
+        // A concentric annular shoulder can look like a mouth of a small
+        // through hole. If its outer rim joins another inward cylindrical
+        // wall, this is a step, not an independent simple-hole opening.
+        for(TopExp_Explorer ex(outer,TopAbs_EDGE);ex.More();ex.Next()) {
+            const TopoDS_Edge outer_edge=TopoDS::Edge(ex.Current());
+            BRepAdaptor_Curve curve(outer_edge);
+            if(curve.GetType()!=GeomAbs_Circle) continue;
+            const gp_Circ circle=curve.Circle();
+            if(circle.Radius()<=radius+tol*8.0 ||
+               circle.Location().Distance(center)>tol*4.0 ||
+               std::abs(gp_Vec(circle.Axis().Direction()).Dot(outward))<1.0-1.0e-8) continue;
+            for(const auto& adjacent:faces) {
+                if(adjacent.IsSame(neighbor)||adjacent.IsSame(wall)) continue;
+                bool shares=false;
+                for(TopExp_Explorer ax(adjacent,TopAbs_EDGE);ax.More();ax.Next())
+                    if(ax.Current().IsSame(outer_edge)) { shares=true; break; }
+                if(!shares) continue;
+                BRepAdaptor_Surface other(adjacent);
+                if(other.GetType()!=GeomAbs_Cylinder) continue;
+                const gp_Cylinder cyl=other.Cylinder();
+                if(std::abs(cyl.Radius()-circle.Radius())>tol*4.0 ||
+                   std::abs(gp_Vec(cyl.Axis().Direction()).Dot(outward))<1.0-1.0e-8) continue;
+                const gp_Vec radial(circle.Position().XDirection());
+                const gp_Pnt side=center.Translated(outward*probe+radial*circle.Radius());
+                classifier.Perform(side.Translated(radial*(-probe)),tol);
+                const TopAbs_State inner_state=classifier.State();
+                classifier.Perform(side.Translated(radial*probe),tol);
+                if(inner_state==TopAbs_OUT && classifier.State()==TopAbs_IN) return 0;
+                if(inner_state==TopAbs_ON||inner_state==TopAbs_UNKNOWN||
+                   classifier.State()==TopAbs_ON||classifier.State()==TopAbs_UNKNOWN) return 0;
+            }
+        }
         classifier.Perform(center.Translated(outward*probe),tol);
         if(classifier.State()!=TopAbs_OUT) return 0;
         classifier.Perform(center.Translated(outward*(-probe)),tol);
@@ -230,8 +262,23 @@ static bool axial_escape(
 {
     const double start=std::max(tol*16.0,radius*1.0e-5);
     if(!std::isfinite(length)||length<=start) return false;
-    intersector.Perform(gp_Lin(center,gp_Dir(direction)),start,length);
-    return intersector.IsDone() && intersector.NbPnt()==0;
+    const gp_Ax2 frame(center,gp_Dir(direction));
+    const gp_Vec x(frame.XDirection()),y(frame.YDirection());
+    auto clear_ray=[&](const gp_Pnt& p) {
+        intersector.Perform(gp_Lin(p,gp_Dir(direction)),start,length);
+        return intersector.IsDone() && intersector.NbPnt()==0;
+    };
+    if(!clear_ray(center)) return false;
+    // Probe more than the axis: reject common annular obstructions and off-axis
+    // intersections. This is sampled evidence, not a swept-volume proof.
+    for(double r : {0.45,0.85}) {
+        for(int i=0;i<8;++i) {
+            const double a=2.0*std::acos(-1.0)*static_cast<double>(i)/8.0;
+            const gp_Pnt p=center.Translated((x*std::cos(a)+y*std::sin(a))*(radius*r));
+            if(!clear_ray(p)) return false;
+        }
+    }
+    return true;
 }
 
 static bool append_cylindrical_segment(
@@ -314,6 +361,11 @@ static bool append_cylindrical_segment(
             end_high=cylindrical_end_kind(high_rim,face,faces,b,axis,radius,local_tol,classifier);
             if(end_low==1 && !axial_escape(intersector,a,axis*(-1.0),radius,local_tol,escape_length)) end_low=0;
             if(end_high==1 && !axial_escape(intersector,b,axis,radius,local_tol,escape_length)) end_high=0;
+            // The cylinder interior must also be unobstructed along its span.
+            // Starting just inside avoids counting the intended mouth/cap.
+            if(!axial_escape(intersector,a,axis,radius,local_tol,axial_length-probe)) {
+                end_low=0; end_high=0;
+            }
         }
         // Record = face ordinal, kind, radius, axial span, axis, center, tolerance, end codes.
         const double record[]={static_cast<double>(source_index),static_cast<double>(consensus),
