@@ -69,8 +69,9 @@ fn draw_projection_preview(ui: &mut egui::Ui, projection: &ModelProjectionView) 
     );
     for curve in &projection.drawing.curves {
         let color = match curve.line_class {
-            DrawingLineClass::VisibleOutline => Color32::from_gray(35),
-            DrawingLineClass::VisibleSmooth => Color32::from_gray(85),
+            DrawingLineClass::VisibleOutline => Color32::from_gray(25),
+            DrawingLineClass::VisibleSharp => Color32::from_gray(55),
+            DrawingLineClass::VisibleSmooth => Color32::from_gray(95),
             DrawingLineClass::VisibleOther => Color32::from_gray(65),
             DrawingLineClass::Hidden => Color32::from_gray(175),
         };
@@ -2986,6 +2987,8 @@ impl MyCadApp {
                                             let visible_count = projection.curves.iter().filter(|curve| curve.visible).count();
                                             let outline_count = projection.drawing.curves.iter()
                                                 .filter(|curve| curve.line_class == DrawingLineClass::VisibleOutline).count();
+                                            let sharp_count = projection.drawing.curves.iter()
+                                                .filter(|curve| curve.line_class == DrawingLineClass::VisibleSharp).count();
                                             let smooth_count = projection.drawing.curves.iter()
                                                 .filter(|curve| curve.line_class == DrawingLineClass::VisibleSmooth).count();
                                             let hidden_count = projection.drawing.curves.iter()
@@ -3002,8 +3005,8 @@ impl MyCadApp {
                                             ), |ui| {
                                                 draw_projection_preview(ui, projection);
                                                 ui.label(egui::RichText::new(format!(
-                                                    "轮廓 {} · 光顺 {} · 隐藏 {} · 闭环 {} · 开放链 {} · 分叉节点 {} · 去重 {} · 退化清除 {} · 端点对齐 {}",
-                                                    outline_count, smooth_count, hidden_count,
+                                                    "轮廓 {} · 锐边 {} · 光顺 {} · 隐藏 {} · 闭环 {} · 开放链 {} · 分叉节点 {} · 去重 {} · 退化清除 {} · 端点对齐 {}",
+                                                    outline_count, sharp_count, smooth_count, hidden_count,
                                                     projection.drawing.diagnostics.closed_loops,
                                                     projection.drawing.diagnostics.open_chains,
                                                     projection.drawing.diagnostics.branched_nodes,
