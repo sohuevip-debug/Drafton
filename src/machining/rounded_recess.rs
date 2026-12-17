@@ -175,6 +175,126 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Candidate>
     let mut lower=rim_edges;lower.sort_unstable();upper.sort_unstable();
     Some(Candidate{floor,walls,host,ends:curved.into_iter().flatten().collect(),opening,lower,upper,width,straight,depth})
 }
+
+#[derive(Debug)]
+struct Through {
+    sides:[TopologyId;2],ends:[TopologyId;2],hosts:[TopologyId;2],
+    rims:[Vec<TopologyId>;2],width:f64,straight:f64,thickness:f64,
+}
+// A through opening has no floor. Both mouths must be complete inner
+// wires on distinct parallel host faces, sharing the same four wall faces.
+fn through(b:&BRepTopology,g:&BrepAag,a:TopologyId)->Option<Through>{
+    use EdgeAdjacencyKind::{Smooth,Convex};
+    let pa=plane(g,a)?;
+    if !clean(g,a,a){return None;}
+    let edges=four_edges(b,g,a)?;
+    let mut ends=Vec::new();let mut hosts=Vec::new();
+    for e in edges{
+        if let Some(id)=neighbour(g,a,e,Smooth){
+            let AnalyticSurface::Cylinder{..}=g.nodes().get(&id)?.analytic? else{return None;};
+            ends.push(id);
+        }else{
+            let id=neighbour(g,a,e,Convex)?;plane(g,id)?;hosts.push(id);
+        }
+    }
+    if ends.len()!=2||hosts.len()!=2||ends[0]==ends[1]||hosts[0]==hosts[1]{return None;}
+    let AnalyticSurface::Cylinder{axis:z,..}=g.nodes().get(&ends[0])?.analytic? else{return None;};
+    let ph=plane(g,hosts[0])?;let ph1=plane(g,hosts[1])?;
+    if !parallel(ph.normal,z)||!parallel(ph1.normal,z)||dot(pa.normal,z).abs()>1e-6{return None;}
+    let y=unit(cross(z,pa.normal))?;
+    let mut other=None;
+    for &id in g.neighbours().get(&ends[0])?.keys(){
+        if id==a||hosts.contains(&id)||ends.contains(&id){continue;}
+        if g.pair_kind(ends[0],id)==Smooth&&g.pair_kind(ends[1],id)==Smooth{
+            if other.replace(id).is_some(){return None;}
+        }
+    }
+    let c=other?;
+    if a>=c{return None;} // canonical side pair
+    let pc=plane(g,c)?;
+    if !parallel(pa.normal,pc.normal){return None;}
+    let width=dot(sub(pc.origin,pa.origin),pa.normal).abs();
+    let mut t=1e-8_f64;
+    for id in [a,c,ends[0],ends[1],hosts[0],hosts[1]]{
+        if !clean(g,id,a){return None;}
+        t=t.max(g.nodes()[&id].tolerance);
+        // Include only the local wall boundaries; host exterior size is irrelevant.
+        if hosts.contains(&id){continue;}
+        for &e in g.face_edges(id){
+            let edge=g.edge(b,e)?;
+            if !edge.tolerance.is_finite()||edge.tolerance<0.{return None;}t=t.max(edge.tolerance);
+            for &v in &edge.vertices{let tol=g.vertex(b,v)?.tolerance;if !tol.is_finite()||tol<0.{return None;}t=t.max(tol);}
+        }
+    }
+    t*=4.;
+    if !width.is_finite()||!t.is_finite()||width<=200.*t{return None;}
+    let ra=rectangle(b,g,a,pa.origin,[y,z],t)?;
+    let rc=rectangle(b,g,c,pa.origin,[y,z],t)?;
+    if (0..2).any(|i|(0..2).any(|j|!near(ra.bounds[i][j],rc.bounds[i][j],t))){return None;}
+    let straight=ra.bounds[0][1]-ra.bounds[0][0];let thickness=ra.bounds[1][1]-ra.bounds[1][0];
+    if straight<=200.*t||thickness<=200.*t{return None;}
+    let ends=[neighbour(g,a,ra.edges[0],Smooth)?,neighbour(g,a,ra.edges[1],Smooth)?];
+    let hosts=[neighbour(g,a,ra.edges[2],Convex)?,neighbour(g,a,ra.edges[3],Convex)?];
+    if ends[0]==ends[1]||hosts[0]==hosts[1]{return None;}
+    let mut rims=[Vec::new(),Vec::new()];
+    for i in 0..2{
+        if neighbour(g,c,rc.edges[i],Smooth)!=Some(ends[i])||
+            neighbour(g,c,rc.edges[2+i],Convex)!=Some(hosts[i]){return None;}
+        let hp=plane(g,hosts[i])?;
+        if !parallel(hp.normal,z)||!near(dot(sub(hp.origin,pa.origin),z),ra.bounds[1][i],t)||
+            !g.nodes()[&hosts[i]].trim.has_one_closed_outer(){return None;}
+        rims[i].extend([ra.edges[2+i],rc.edges[2+i]]);
+    }
+    for i in 0..2{
+        let end=ends[i];
+        let AnalyticSurface::Cylinder{origin,axis,radius}=g.nodes().get(&end)?.analytic? else{return None;};
+        if !parallel(axis,z)||!near(radius,width*0.5,t){return None;}
+        let es=four_edges(b,g,end)?;
+        let vertical=[ra.edges[i],rc.edges[i]];
+        if !vertical.iter().all(|e|es.contains(e)){return None;}
+        let mut centers=[[0.;3];2];
+        for j in 0..2{
+            let arc_edge=es.iter().copied().find(|e|!vertical.contains(e)&&neighbour(g,end,*e,Convex)==Some(hosts[j]))?;
+            let arc=half_circle(b,g,arc_edge,z,t)?;
+            let vs=[at_end(b,g,vertical[0],pa.origin,z,ra.bounds[1][j],t)?,
+                at_end(b,g,vertical[1],pa.origin,z,ra.bounds[1][j],t)?];
+            if !same_vertices(vs,arc.vertices)||!near(arc.radius,radius,t)||
+                norm(cross(sub(arc.center,origin),axis))>t||
+                !near(dot(sub(arc.center,pa.origin),y),ra.bounds[0][i],t)||
+                !near(dot(sub(arc.center,pa.origin),z),ra.bounds[1][j],t){return None;}
+            centers[j]=arc.center;rims[j].push(arc_edge);
+        }
+        if norm(sub(sub(centers[1],centers[0]),mul(z,thickness)))>t{return None;}
+    }
+    for i in 0..2{
+        if rims[i].iter().copied().collect::<BTreeSet<_>>().len()!=4||!exact_inner(b,g,hosts[i],&rims[i]){return None;}
+        rims[i].sort_unstable();
+    }
+    let all:BTreeSet<_>=[a,c,ends[0],ends[1],hosts[0],hosts[1]].into_iter().collect();
+    if all.len()!=6{return None;}
+    Some(Through{sides:[a,c],ends,hosts,rims,width,straight,thickness})
+}
+fn through_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
+    let mut out=Vec::new();
+    for &id in g.nodes().keys(){
+        let Some(v)=through(b,g,id)else{continue;};
+        let dims=[v.width*scale,v.straight*scale,v.thickness*scale];
+        if dims.iter().any(|x|!x.is_finite()||*x<=0.){continue;}
+        let def=v.sides.to_vec();let parts=v.ends.to_vec();let hosts=v.hosts.to_vec();
+        let indices=|ids:&[TopologyId]|ids.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>();
+        let (Some(d),Some(p),Some(h))=(indices(&def),indices(&parts),indices(&hosts))else{continue;};
+        out.push(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+            family:"native_rounded_through_slot_candidate".into(),record:serde_json::json!({
+                "backend":"OCCT/CAD-IR","width_mm":dims[0],"straight_length_mm":dims[1],"thickness_mm":dims[2],
+                "end_radius_mm":dims[0]*0.5,"mouth_count":2,"has_floor":false,"arc_sweep_verified":false,
+                "mouth_rim_ids":v.rims.map(|r|r.iter().map(|id|id.0).collect::<Vec<_>>()),
+                "scope":"two complete mouths and four continuous wall faces; outward half-circle sweep not established"}),
+            defining_face_indices:d,constituent_face_indices:p,host_face_indices:h,instance_face_group_indices:Vec::new(),
+            defining_faces:def,constituent_faces:parts,host_faces:hosts,instance_face_groups:Vec::new()});
+    }
+    out
+}
+
 pub fn records(b:&BRepTopology,g:&BrepAag,seeds:&[RecessFloorCandidate],scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.{return Vec::new();}
     let mut candidates=BTreeMap::<TopologyId,Option<Candidate>>::new();
@@ -205,6 +325,7 @@ pub fn records(b:&BRepTopology,g:&BrepAag,seeds:&[RecessFloorCandidate],scale:f6
             defining_faces:vec![c.floor],constituent_faces:c.walls,host_faces:hosts,instance_face_groups:Vec::new()});
         *count+=1;
     }
+    let through=through_records(b,g,scale,offset+out.len());out.extend(through);
     out
 }
 
@@ -254,6 +375,43 @@ mod tests {
         let c=RecessFloorCandidate{floor:TopologyId(1),walls:[TopologyId(2),TopologyId(3)],
             rims:[g.shared_edges(TopologyId(1),TopologyId(2))[0],g.shared_edges(TopologyId(1),TopologyId(3))[0]],width:4.,common_length:8.};
         (brep,g,c)
+    }
+    fn through_fixture()->(BRepTopology,BrepAag){
+        let mut b=Builder::new();let n=[0.,0.,1.];let x=[1.,0.,0.];let y=[0.,1.,0.];
+        b.face(2,x,&[yz(0,0,8,0,3)]);b.face(3,x,&[yz(4,0,8,0,3)]);
+        b.face(4,y,&[xz(0,0,4,0,3)]);b.face(5,y,&[xz(8,0,4,0,3)]);
+        b.face(6,n,&[xy(-2,6,-4,12,3),xy(0,4,0,8,3)]);
+        b.face(14,n,&[xy(-2,6,-4,12,0),xy(0,4,0,8,0)]);
+        b.face(10,x,&[yz(-2,-4,12,0,3)]);b.face(11,x,&[yz(6,-4,12,0,3)]);
+        b.face(12,y,&[xz(-4,-2,6,0,3)]);b.face(13,y,&[xz(12,-2,6,0,3)]);
+        for (face,end) in [(4,0),(5,8)]{
+            b.b.faces.iter_mut().find(|f|f.id==TopologyId(face)).unwrap().surface=
+                SurfaceGeometry::Cylinder{origin:Point3([2.,f64::from(end),0.]),axis:Direction3(n),radius:2.};
+            for z in [0,3]{
+                let id=b.edge([0,end,z],[4,end,z]);
+                let e=b.b.edges.iter_mut().find(|e|e.id==id).unwrap();
+                e.curve=CurveGeometry::Circle{center:Point3([2.,f64::from(end),f64::from(z)]),axis:Direction3(n),radius:2.};
+                e.range=ParameterRange{start:0.,end:std::f64::consts::PI};
+            }
+        }
+        let b=b.finish();let mut g=BrepAag::index(&b).unwrap();
+        let labels=g.edges().iter().map(|(&id,e)|(id,if e.faces.iter().all(|f|(2..=5).contains(&f.0)){
+            EdgeAdjacencyKind::Smooth}else{EdgeAdjacencyKind::Convex})).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        (b,g)
+    }
+    #[test]
+    fn through_requires_two_complete_mouths_and_no_floor(){
+        let (mut b,g)=through_fixture();
+        let r=records(&b,&g,&[],2.,7);
+        assert_eq!(r.len(),1);
+        assert_eq!(r[0].family,"native_rounded_through_slot_candidate");
+        assert_eq!(r[0].record["thickness_mm"].as_f64(),Some(6.));
+        assert_eq!(r[0].record["has_floor"].as_bool(),Some(false));
+        assert_eq!(r[0].evidence_index,7);
+        b.faces.iter_mut().find(|f|f.id==TopologyId(14)).unwrap().wire_roles[1]=WireRole::Outer;
+        let mut bad=BrepAag::index(&b).unwrap();bad.set_dihedrals(g.dihedrals(),DihedralSource::Occt);
+        assert!(records(&b,&bad,&[],1.,0).is_empty());
     }
     #[test]
     fn single_round_end_requires_convex_opening_and_outer_mouth(){
