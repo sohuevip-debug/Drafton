@@ -2012,7 +2012,7 @@ impl MyCadApp {
         self.feature_highlight_models.clear();
         self.active_feature_category = None;
         self.feature_running = true;
-        self.feature_status = format!("正在后台识别 {} 个唯一 B-Rep 定义…", jobs.len());
+        self.feature_status = format!("正在检查 {} 个唯一几何定义（仅对 B-Rep 执行识别）…", jobs.len());
         self.status = self.feature_status.clone();
         self.log(self.feature_status.clone());
 
