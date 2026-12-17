@@ -21,6 +21,7 @@ resolver = "3"
 [workspace.dependencies]
 cadrum = { version = "0.9.3", git = "https://github.com/sohuevip-debug/cadrum", rev = "b789c27bb4915f8f4379d97d9cd8342d34d09512", features = ["source"] }
 cad-ir = { path = "../cad-IR" } # local centralized format adapters + canonical IR (all 10 parsers inlined, no nwdc-rs git dep)
+occt-hlr = { path = "occt-hlr" }
 
 [dependencies]
 eframe = { version = "0.38", features = ["wgpu", "default_fonts"] }
