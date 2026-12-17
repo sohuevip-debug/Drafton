@@ -2366,6 +2366,29 @@ impl MyCadApp {
                                     topology.rejected_candidate_count,
                                     topology.recognizer_failure_count,
                                 );
+                                if !topology.topo_features.is_empty() {
+                                    ui.separator();
+                                    ui.label(egui::RichText::new(format!("可溯源拓扑几何实体：{} 项", topology.topo_features.len())).strong());
+                                    for group in ["曲面类型", "曲线类型", "边界与轮廓", "拓扑连接"] {
+                                        let items: Vec<_> = topology.topo_features.iter()
+                                            .filter(|feature| feature.kind.group() == group)
+                                            .collect();
+                                        if items.is_empty() { continue; }
+                                        ui.collapsing(format!("{}（{}）", group, items.len()), |ui| {
+                                            for feature in items {
+                                                ui.label(format!(
+                                                    "{}  {} #{}",
+                                                    feature.kind.label(),
+                                                    feature.entity_kind,
+                                                    feature.entity_id.0,
+                                                ));
+                                                ui.label(egui::RichText::new(&feature.detail).small().weak());
+                                            }
+                                        });
+                                    }
+                                } else {
+                                    ui.label(egui::RichText::new("当前输入路径尚未提供可溯源的 CAD-IR 拓扑实体明细。").weak().small());
+                                }
                             });
                         } else {
                             ui.label(egui::RichText::new("当前构件没有可用的精确 B-Rep 拓扑；Mesh-only 几何已跳过。").weak());
