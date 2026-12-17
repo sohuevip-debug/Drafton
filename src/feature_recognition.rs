@@ -200,17 +200,17 @@ pub fn classify_brep_adjacencies(
         return Err("单位未确认，不能运行依赖几何公差的凸凹/相切判定。".into());
     }
     let built = build_haecceity_part(brep, unit_scale_to_mm)?;
-    let edge_faces = built.part.edge_faces();
+    let face_indices: HashMap<_, _> = brep.faces.iter().enumerate()
+        .map(|(index, face)| (face.id, index)).collect();
     let mut result = BTreeMap::new();
-    for (edge_index, adjacent) in edge_faces.iter().enumerate() {
-        let Some(source_edge) = brep.edges.get(edge_index) else { continue };
-        let unique = adjacent.iter().copied().collect::<BTreeSet<_>>();
-        if unique.len() != 2 {
+    for incidence in brep.edge_incidence() {
+        if incidence.faces.len() != 2 {
             continue;
         }
-        let mut pair = unique.into_iter();
-        let Some(a) = pair.next() else { continue };
-        let Some(b) = pair.next() else { continue };
+        let (Some(&a), Some(&b)) = (
+            face_indices.get(&incidence.faces[0]),
+            face_indices.get(&incidence.faces[1]),
+        ) else { continue };
         let kind = match built.part.arc(a, b) {
             Some(BrepArc::Convex) => EdgeAdjacencyKind::Convex,
             Some(BrepArc::Concave) => EdgeAdjacencyKind::Concave,
@@ -218,7 +218,7 @@ pub fn classify_brep_adjacencies(
             Some(BrepArc::Unknown) | None => EdgeAdjacencyKind::Unknown,
             _ => EdgeAdjacencyKind::Unknown,
         };
-        result.insert(source_edge.id, kind);
+        result.insert(incidence.edge, kind);
     }
     Ok(result)
 }
