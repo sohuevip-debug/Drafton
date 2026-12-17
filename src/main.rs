@@ -3472,9 +3472,11 @@ impl MyCadApp {
                                         ui.horizontal_wrapped(|ui|{
                                             for (family,count) in counts{ui.label(format!("{}：{}",family.label(),count));}
                                         });
+                                        let grades=feature_instances::evidence_grades(inventory);
                                         for (index,v) in inventory.instances.iter().enumerate().take(128){
                                             ui.collapsing(format!("#{} {} · Solid {}{}",index+1,v.key.family.label(),v.key.solid.0,
                                                 if v.inconsistent_duplicate{" · 参数冲突"}else{""}),|ui|{
+                                                ui.label(format!("证据分级：{}（不代表加工意图或自动标注许可）",grades[index].label()));
                                                 for (label,faces) in [("定义面",&v.key.defining),("组成面",&v.key.constituent),
                                                     ("支撑面",&v.key.hosts),("底面证据",&v.key.bottom)]{
                                                     ui.horizontal_wrapped(|ui|{

@@ -96,6 +96,30 @@ pub struct Inventory{
     pub bore_recess_contacts:Vec<super::bore_links::BoreRecessContact>,
     pub bore_recess_contacts_complete:bool,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub enum EvidenceGrade{Conflict,SearchIncomplete,Partial,GeometricCandidate}
+impl EvidenceGrade{
+    pub fn label(self)->&'static str{match self{
+        Self::Conflict=>"证据冲突",Self::SearchIncomplete=>"搜索未完整",
+        Self::Partial=>"局部证据",Self::GeometricCandidate=>"几何候选",
+    }}
+}
+pub fn evidence_grades(inv:&Inventory)->Vec<EvidenceGrade>{
+    let complete=inv.relations_complete&&inv.contacts_complete&&inv.bore_links_complete&&
+        inv.bore_groups_complete&&inv.bore_recess_contacts_complete;
+    let mut grades:Vec<_>=inv.instances.iter().map(|v|{
+        if v.inconsistent_duplicate{EvidenceGrade::Conflict}
+        else if !complete{EvidenceGrade::SearchIncomplete}
+        else if matches!(v.key.family,Family::PartialBoreWallCandidate|Family::ParallelWallRecess)||
+            v.key.family==Family::BoreWall&&v.parameters.get("bore_kind").and_then(|v|v.as_str()).is_none_or(|s|s=="unresolved"){
+            EvidenceGrade::Partial
+        }else{EvidenceGrade::GeometricCandidate}
+    }).collect();
+    for r in inv.relations.iter().filter(|r|r.kind==RelationKind::UnresolvedOverlap){
+        for i in [r.a,r.b]{if let Some(g)=grades.get_mut(i){*g=EvidenceGrade::Conflict;}}
+    }
+    grades
+}
 fn sorted_unique(ids:&[TopologyId])->Vec<TopologyId>{
     let mut v=ids.to_vec();v.sort_unstable();v.dedup();v
 }
@@ -611,6 +635,21 @@ mod tests{
         g.set_dihedrals(&labels,DihedralSource::Legacy);
         assert!(boundary_contacts(&g,&rows,&owned,100).unwrap().is_empty());
     }
+    #[test]
+    fn evidence_grades_distinguish_overlap_partial_and_incomplete_search(){
+        let mut inv=Inventory{instances:vec![
+            instance(Family::PartialBoreWallCandidate,&[1],&[],&[]),
+            instance(Family::RectangularPocket,&[2],&[],&[]),
+            instance(Family::RectangularPocket,&[3],&[],&[])],
+            relations_complete:true,contacts_complete:true,bore_links_complete:true,
+            bore_groups_complete:true,bore_recess_contacts_complete:true,..Inventory::default()};
+        assert_eq!(evidence_grades(&inv),vec![EvidenceGrade::Partial,EvidenceGrade::GeometricCandidate,EvidenceGrade::GeometricCandidate]);
+        inv.relations.push(Relation{a:1,b:2,kind:RelationKind::UnresolvedOverlap,shared:vec![TopologyId(9)]});
+        assert_eq!(evidence_grades(&inv),vec![EvidenceGrade::Partial,EvidenceGrade::Conflict,EvidenceGrade::Conflict]);
+        inv.contacts_complete=false;
+        assert_eq!(evidence_grades(&inv),vec![EvidenceGrade::SearchIncomplete,EvidenceGrade::Conflict,EvidenceGrade::Conflict]);
+    }
+
     #[test]
     fn known_parent_contains_component_but_not_unrelated_overlap(){
         let p=instance(Family::SteppedShaft,&[1,2,3],&[4,5],&[]);

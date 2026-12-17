@@ -2944,6 +2944,65 @@ mod tests{
         }
     }
     #[test]
+    fn perforated_pocket_retains_outer_boundary_and_rejects_unverified_hole_end(){
+        use crate::machining::feature_instances::{build,Family};
+        use EdgeAdjacencyKind::{Concave,Convex};
+        let mut builder=Builder::new();
+        let ring=|z|vec![[7,5,z],[5,7,z],[3,5,z],[5,3,z]];
+        builder.face(1,[0.,0.,1.],&[xy(0,10,0,10,0),ring(0)]);
+        builder.face(2,[1.,0.,0.],&[yz(0,0,10,0,4)]);
+        builder.face(3,[1.,0.,0.],&[yz(10,0,10,0,4)]);
+        builder.face(4,[0.,1.,0.],&[xz(0,0,10,0,4)]);
+        builder.face(5,[0.,1.,0.],&[xz(10,0,10,0,4)]);
+        builder.face(6,[0.,0.,1.],&[xy(-2,12,-2,12,4),xy(0,10,0,10,4)]);
+        builder.face(10,[1.,0.,0.],&[yz(-2,-2,12,-3,4)]);
+        builder.face(11,[1.,0.,0.],&[yz(12,-2,12,-3,4)]);
+        builder.face(12,[0.,1.,0.],&[xz(-2,-2,12,-3,4)]);
+        builder.face(13,[0.,1.,0.],&[xz(12,-2,12,-3,4)]);
+        builder.face(14,[0.,0.,1.],&[xy(-2,12,-2,12,-3),ring(-3)]);
+        builder.face(20,[1.,0.,0.],&[vec![[7,5,0],[5,7,0],[5,7,-3],[7,5,-3]]]);
+        let mut b=builder.finish();
+        let mut rims=Vec::new();
+        for (id,z) in [(1,0.),(14,-3.)]{
+            let wid=b.faces.iter().find(|f|f.id==TopologyId(id)).unwrap().wires[1];
+            let wire=b.wires.iter_mut().find(|w|w.id==wid).unwrap();
+            let edge=wire.edges[0];wire.edges=vec![edge];rims.push(edge);
+            let edge=b.edges.iter_mut().find(|e|e.id==edge).unwrap();
+            edge.vertices.truncate(1);edge.is_closed=true;
+            edge.curve=CurveGeometry::Circle{center:Point3([5.,5.,z]),axis:Direction3([0.,0.,1.]),radius:2.};
+            edge.range=ParameterRange{start:0.,end:std::f64::consts::TAU};
+        }
+        let cylinder=b.faces.iter_mut().find(|f|f.id==TopologyId(20)).unwrap();
+        cylinder.surface=SurfaceGeometry::Cylinder{origin:Point3([5.,5.,0.]),axis:Direction3([0.,0.,1.]),radius:2.};
+        b.wires.iter_mut().find(|w|w.id==cylinder.wires[0]).unwrap().edges=rims.clone();
+        let mut g=BrepAag::index(&b).unwrap();
+        let labels:BTreeMap<_,_>=g.edges().iter().map(|(&id,e)|(id,
+            if (e.faces.contains(&TopologyId(1))&&!rims.contains(&id))||e.faces.iter().all(|f|(2..=5).contains(&f.0)){Concave}else{Convex})).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let bore=SupportingEvidenceRecord{evidence_index:0,family_record_index:0,family:"native_bore_wall".into(),
+            record:serde_json::json!({"diameter_mm":4.,"axial_span_mm":3.,"axis":[0.,0.,1.],
+                "center_mm":[5.,5.,-1.5],"end_conditions":["open","open"],"interior_clear_sampled":true}),
+            defining_face_indices:vec![g.face_index(TopologyId(20)).unwrap()],defining_faces:vec![TopologyId(20)],
+            constituent_face_indices:Vec::new(),host_face_indices:Vec::new(),constituent_faces:Vec::new(),host_faces:Vec::new(),
+            instance_face_group_indices:Vec::new(),instance_face_groups:Vec::new()};
+        let records=perforated_pocket_records(&b,&g,&[bore.clone()],1.,1);
+        assert_eq!(records.len(),1);
+        let r=&records[0];assert_eq!(r.record["opening_count"].as_u64(),Some(1));
+        assert!((r.record["floor_area_mm2"].as_f64().unwrap()-(100.-4.*std::f64::consts::PI)).abs()<1e-6);
+        let inv=build(&g,&records,&[],1.,100);
+        assert_eq!(inv.instances.len(),1);
+        assert_eq!(inv.instances[0].key.family,Family::PerforatedPocketCandidate);
+        assert_eq!(inv.instances[0].key.bottom,vec![TopologyId(1)]);
+        let mut bad=r.clone();bad.record["openings"][0]["rim_edge_id"]=serde_json::json!(999);
+        assert!(build(&g,&[bad],&[],1.,100).instances.is_empty());
+        let mut bad=bore.clone();bad.record["end_conditions"][1]=serde_json::json!("flat_cap");
+        assert!(perforated_pocket_records(&b,&g,&[bad],1.,0).is_empty());
+        assert!(perforated_pocket_records(&b,&g,&[],1.,0).is_empty());
+        let mut bad=labels.clone();bad.insert(rims[0],Concave);
+        g.set_dihedrals(&bad,DihedralSource::Occt);
+        assert!(perforated_pocket_records(&b,&g,&[bore],1.,0).is_empty());
+    }
+    #[test]
     fn island_pocket_owns_every_inner_loop_and_contains_its_bosses(){
         use crate::machining::feature_instances::{build,Family,RelationKind};
         use EdgeAdjacencyKind::{Concave,Convex};
