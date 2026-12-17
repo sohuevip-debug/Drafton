@@ -960,7 +960,7 @@ mod tests {
         let (top_x, top_y, top_scale) = transform_after("俯视图");
         let (front_x, front_y, front_scale) = transform_after("主视图");
         let (right_x, right_y, right_scale) = transform_after("右视图");
-        let (iso_x, iso_y, iso_scale) = transform_after("等轴测");
+        let (_iso_x, iso_y, iso_scale) = transform_after("等轴测");
 
         assert_eq!(top_x, front_x, "Top and Front must share the X-axis origin");
         assert_eq!(front_y, right_y, "Front and Right must share the Z-axis origin");
