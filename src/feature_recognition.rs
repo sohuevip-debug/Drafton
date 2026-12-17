@@ -2402,6 +2402,32 @@ mod tests {
     }
 
     #[test]
+    fn pinned_quiddity_physical_family_registry_is_fully_classified() {
+        const FAMILIES: &[&str] = &[
+            "countersinks", "holes", "double_d_bores", "bosses", "polygonal_bosses",
+            "polygonal_stock", "channels", "slots", "rectangular_blind_slots",
+            "round_bottom_blind_slots", "grooves", "flats", "pockets",
+            "prismatic_pockets", "edge_open_circular_pockets",
+            "edge_open_prismatic_recesses", "section_recesses", "pads",
+            "repeating_radial_profiles", "circular_face_patterns", "turned_steps",
+            "step_levels", "risers", "chamfers", "oriented_chamfers", "angled_steps",
+            "paired_ramp_steps", "gusset_ribs", "through_steps", "internal_bevels",
+            "local_steps", "oblique_through_steps", "polygonal_oblique_through_steps",
+            "circular_blind_steps", "passages", "oriented_slots", "blends", "fillets",
+            "plates", "turned_bodies", "thin_wall_bodies", "interior_voids",
+            "freeform_surfaces", "sheet_metal_bodies", "modelled_threads", "helical_springs",
+        ];
+        for family in FAMILIES {
+            let role = quiddity_record_role(family, &serde_json::json!({}));
+            assert_ne!(role, QuiddityRecordRole::Unknown, "unclassified Quiddity family: {family}");
+            assert_ne!(family_label(family), *family, "missing UI label for family: {family}");
+        }
+        for family in ["step_levels", "risers", "repeating_radial_profiles"] {
+            assert_eq!(quiddity_record_role(family, &serde_json::json!({})), QuiddityRecordRole::SupportingEvidence);
+        }
+    }
+
+    #[test]
     fn composition_members_keep_their_actual_semantic_kind() {
         assert_eq!(member_relation_kind("hole_patterns"), Some(FeatureRelationKind::PatternMember));
         assert_eq!(member_relation_kind("fillet_chains"), Some(FeatureRelationKind::FilletChainMember));
