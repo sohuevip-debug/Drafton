@@ -541,6 +541,79 @@ fn folded_open_end(b:&BRepTopology,g:&BrepAag,floor:TopologyId,roles:&[Vec<Topol
     Some(host)
 }
 
+// A closed terminal is a real inner wall, not the absence of an open
+// terminal. Initially support direct sharp top rims and bottom blends
+// that terminate against a planar end wall.
+#[derive(Clone,Copy,Debug)]
+struct ClosedEnd{face:TopologyId,rim:TopologyId}
+fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
+    floor:TopologyId,roles:&[Vec<TopologyId>],a:&MouthSide,c:&MouthSide,
+    origin:[f64;3],axis:[f64;3],end:usize,station:f64,t:f64)->Option<ClosedEnd>{
+    use EdgeAdjacencyKind::{Concave,Convex};
+    if a.host!=c.host||!a.transitions.is_empty()||!c.transitions.is_empty(){return None;}
+    let on_end=|p:&ContactEnds|p.iter().all(|v|near(dot(sub(v.1,origin),axis),station,t));
+    let mut candidates=BTreeSet::new();
+    for &edge in g.face_edges(floor){
+        let Some(p)=edge_points(b,g,edge,t)else{continue;};
+        if !on_end(&p){continue;}
+        let Some(id)=neighbour(g,floor,edge,Concave)else{continue;};
+        if fold.is_visible(id)&&clean(g,id,floor)&&g.nodes()[&id].tolerance<=t&&
+            plane(g,id).is_some_and(|p|parallel(p.normal,axis)&&near(dot(sub(p.origin,origin),axis),station,t)){
+            candidates.insert(id);
+        }
+    }
+    if candidates.len()!=1{return None;}
+    let host=*candidates.iter().next()?;
+    if host==a.host||roles.iter().flatten().any(|&id|id==host){return None;}
+    let face=g.face(b,host)?;
+    if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+    let w=g.wire(b,face.wires[0])?;
+    if !w.is_closed||!source_wire_cycle(b,g,&w.edges){return None;}
+    let outer:BTreeSet<_>=w.edges.iter().copied().collect();
+    if outer!=g.face_edges(host).iter().copied().collect(){return None;}
+    let start=a.host_ends[end].0;let finish=c.host_ends[end].0;
+    if start==finish{return None;}
+    let mut current=start;let mut visited=BTreeSet::from([start]);let mut used=BTreeSet::new();
+    for group in roles{
+        if group.is_empty(){continue;}
+        let mut selected=None;
+        for &id in group{
+            for &edge in g.shared_edges(id,host){
+                if !outer.contains(&edge)||neighbour(g,id,edge,Concave)!=Some(host){continue;}
+                let Some(p)=edge_points(b,g,edge,t)else{continue;};
+                if !on_end(&p){continue;}
+                if selected.replace((edge,p)).is_some(){return None;}
+            }
+        }
+        let (edge,p)=selected?;
+        if !used.insert(edge){return None;}
+        current=if p[0].0==current{p[1].0}else if p[1].0==current{p[0].0}else{return None;};
+        if !visited.insert(current){return None;}
+    }
+    if current!=finish{return None;}
+    let mut rim=None;
+    for &edge in g.shared_edges(host,a.host){
+        if !outer.contains(&edge)||neighbour(g,host,edge,Convex)!=Some(a.host){continue;}
+        let Some(p)=edge_points(b,g,edge,t)else{continue;};
+        if !on_end(&p)||!p.iter().any(|v|v.0==start)||!p.iter().any(|v|v.0==finish){continue;}
+        if rim.replace(edge).is_some(){return None;}
+    }
+    let rim=rim?;
+    if !used.insert(rim)||used!=outer{return None;}
+    Some(ClosedEnd{face:host,rim})
+}
+
+// Closed pocket entrance: four actual sharp rim edges in the same physical
+// inner wire. No synthetic edge or merely coincident position closes it.
+fn folded_closed_mouth(b:&BRepTopology,g:&BrepAag,wall_a:TopologyId,wall_c:TopologyId,
+    a:&MouthSide,c:&MouthSide,ends:[ClosedEnd;2])->bool{
+    if a.host!=c.host||ends[0].face==ends[1].face||!a.transitions.is_empty()||!c.transitions.is_empty(){return false;}
+    let ea=g.shared_edges(wall_a,a.host);let ec=g.shared_edges(wall_c,c.host);
+    if ea.len()!=1||ec.len()!=1{return false;}
+    let edges=[ea[0],ec[0],ends[0].rim,ends[1].rim];
+    exact_inner(b,g,a.host,&edges)&&source_wire_cycle(b,g,&edges)
+}
+
 // The folded graph supplies adjacency only. Physical contact edges on both
 // hosts must still support the same straight longitudinal interval.
 pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,scale:f64)
@@ -624,9 +697,26 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                         // Keep an individual verified end as evidence, but
                         // never infer a closed opposite end from its absence.
                         if ends[0].is_some()&&ends[0]==ends[1]{ends=[None;2];}
+                        let mut closed=[None;2];
+                        for end in 0..2{
+                            if ends[end].is_none(){
+                                closed[end]=folded_closed_end(b,g,fold,floor,&roles,&ma,&mc,f.origin,y,end,sa[end],t);
+                            }
+                        }
+                        if matches!((closed[0],closed[1]),(Some(a),Some(c)) if a.face==c.face){closed=[None;2];}
                         let end_faces:BTreeSet<_>=ends.into_iter().flatten().collect();
                         mouth_detail.push_str(&format!("；真实开放端外环接触链验证 {}/2",end_faces.len()));
                         for id in end_faces{if !related.contains(&id){related.push(id);}}
+                        let closed_count=closed.iter().flatten().count();
+                        if closed_count>0{
+                            mouth_detail.push_str(&format!("；真实封闭端壁验证 {}/2",closed_count));
+                            for v in closed.iter().flatten(){if !related.contains(&v.face){related.push(v.face);}}
+                        }
+                        if let [Some(e0),Some(e1)]=closed{
+                            if folded_closed_mouth(b,g,a,c,&ma,&mc,[e0,e1]){
+                                mouth_detail.push_str("；同一入口面完整真实内环已验证");
+                            }
+                        }
                     }
                 }
                 out.push(TopoGeomFeature{kind:TopoGeomFeatureKind::ParallelWallRecessCandidate,entity_id:floor,
