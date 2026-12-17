@@ -558,6 +558,27 @@ fn recognize_part(
         &quiddity::RecognitionOptions::default(),
     )
     .map_err(|error| format!("Quiddity B-Rep 识别失败：{error}"))?;
+    // Match Draftwright's native bridge: an incomplete run is not a complete feature
+    // inventory. Do not publish a plausible-looking subset as authoritative.
+    if evidence.complete == Some(false) || !evidence.failures.is_empty() {
+        let failures = evidence.failures.iter().take(8).map(|failure| format!(
+            "{} / {}：{}{}",
+            failure.family,
+            failure.stage,
+            failure.message.as_deref().unwrap_or("未提供原因"),
+            if failure.blocked_by.is_empty() {
+                String::new()
+            } else {
+                format!("（依赖失败：{}）", failure.blocked_by.join(", "))
+            },
+        )).collect::<Vec<_>>().join("；");
+        return Err(format!(
+            "Quiddity 识别未完整完成（complete={:?}，失败记录={}）；按 Draftwright 的 fail-closed 规则拒绝发布部分加工特征。{}",
+            evidence.complete,
+            evidence.failures.len(),
+            failures,
+        ));
+    }
     if evidence.schema_version != "quiddity-rust/evidence/1" || evidence.coordinate_space != "file" {
         return Err(format!(
             "不支持的 Quiddity Evidence 契约：schema={} coordinate_space={}；当前只接受 quiddity-rust/evidence/1 的 file 坐标。",
@@ -656,11 +677,10 @@ fn recognize_part(
                 continue;
             }
             QuiddityRecordRole::Unknown => {
-                result.diagnostics.push(format!(
-                    "Quiddity 返回未知 family '{}'（记录 {}）；拒绝静默归入 Other。",
+                return Err(format!(
+                    "Quiddity Evidence 返回未登记 family '{}'（记录 {}）；为避免静默漏识别或错误分类，拒绝发布本次加工特征清单。",
                     record.family, record.index,
                 ));
-                continue;
             }
             QuiddityRecordRole::Feature => {}
         }
@@ -693,28 +713,15 @@ fn recognize_part(
             } else {
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new())
             };
-        let defining_edge_indices = match record.record.get("edges") {
-            Some(Value::Array(values)) => {
-                let mut indices = Vec::with_capacity(values.len());
-                for value in values {
-                    match value.as_u64().and_then(|index| usize::try_from(index).ok()) {
-                        Some(index) => indices.push(index),
-                        None => result.diagnostics.push(format!(
-                            "Quiddity {}[{}] 含无效 Edge 索引，相关边高亮将被省略。",
-                            record.family, record.index,
-                        )),
-                    }
-                }
-                indices
-            }
-            Some(_) => {
+        let defining_edge_indices = match parse_edge_indices(&record.record) {
+            Ok(indices) => indices,
+            Err(error) => {
                 result.diagnostics.push(format!(
-                    "Quiddity {}[{}] 的 edges 字段不是索引数组，相关边高亮将被省略。",
+                    "Quiddity {}[{}] 的 Edge 来源字段无效：{error}；为避免部分错误高亮，本特征不关联任何 Edge。",
                     record.family, record.index,
                 ));
                 Vec::new()
             }
-            None => Vec::new(),
         };
         let defining_edges = if let Some(ids) = edge_ids.as_deref() {
             match map_edge_indices(&defining_edge_indices, ids) {
@@ -885,6 +892,17 @@ fn recognize_part(
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
     }
     Ok(result)
+}
+
+fn parse_edge_indices(record: &Value) -> Result<Vec<usize>, String> {
+    let Some(value) = record.get("edges") else { return Ok(Vec::new()) };
+    let values = value.as_array()
+        .ok_or_else(|| "edges 字段不是索引数组".to_string())?;
+    values.iter().enumerate().map(|(position, value)| {
+        value.as_u64()
+            .and_then(|index| usize::try_from(index).ok())
+            .ok_or_else(|| format!("edges[{position}] 不是有效的非负整数索引"))
+    }).collect()
 }
 
 fn map_edge_indices(indices: &[usize], edge_ids: &[TopologyId]) -> Result<Vec<TopologyId>, String> {
@@ -2705,6 +2723,18 @@ mod tests {
         let a = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
         let b = ([0.0, 0.0, 0.0], vector_unit([5.0e-4, 0.0, 1.0]).unwrap());
         assert!(!same_axis_line(a, b, 1.0e-3));
+    }
+
+    #[test]
+    fn edge_index_parsing_is_atomic_and_rejects_invalid_members() {
+        assert_eq!(
+            parse_edge_indices(&serde_json::json!({"edges": [0, 2]})).unwrap(),
+            vec![0, 2],
+        );
+        assert!(parse_edge_indices(&serde_json::json!({"edges": [0, -1, 2]})).is_err());
+        assert!(parse_edge_indices(&serde_json::json!({"edges": [0, "1"]})).is_err());
+        assert!(parse_edge_indices(&serde_json::json!({"edges": "0,1"})).is_err());
+        assert!(parse_edge_indices(&serde_json::json!({})).unwrap().is_empty());
     }
 
     #[test]
