@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 use cad_ir::{Document, PropertyValue, UnitSystem};
 mod feature_recognition;
 mod topology_features;
+mod drawing_engine;
 use feature_recognition::{
     BRepProjectedCurve, DrawingAnnotationCandidate, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
 };
+use drawing_engine::{DrawingLineClass, DrawingTolerance, DrawingView};
 use cad_ir_consumer::{
     consume as consume_ir_document, ConsumedExactGeometry, ConsumedModelRef, ConsumedScene,
 };
@@ -65,9 +67,16 @@ fn draw_projection_preview(ui: &mut egui::Ui, projection: &ModelProjectionView) 
         egui::FontId::proportional(12.0),
         Color32::DARK_GRAY,
     );
-    for curve in &projection.curves {
-        let color = if curve.visible { Color32::from_gray(55) } else { Color32::from_gray(175) };
-        for pair in curve.points.windows(2) {
+    for curve in &projection.drawing.curves {
+        let color = match curve.line_class {
+            DrawingLineClass::VisibleOutline => Color32::from_gray(35),
+            DrawingLineClass::VisibleSmooth => Color32::from_gray(85),
+            DrawingLineClass::VisibleOther => Color32::from_gray(65),
+            DrawingLineClass::Hidden => Color32::from_gray(175),
+        };
+        let dash = curve.line_class == DrawingLineClass::Hidden;
+        for (segment_index, pair) in curve.points.windows(2).enumerate() {
+            if dash && segment_index % 2 == 1 { continue; }
             painter.line_segment([map(pair[0]), map(pair[1])], egui::Stroke::new(1.0, color));
         }
     }
@@ -101,7 +110,38 @@ fn project_geometry_views(
     };
     match feature_recognition::project_brep_views_with_source(brep, unit_scale_to_mm, &views) {
         Ok(projected) => projected.into_iter()
-            .map(|(view, curves)| ModelProjectionView { view, curves, annotations: Vec::new() })
+            .map(|(view, curves)| {
+                let (cleaned, mut drawing_diagnostics) = match drawing_engine::clean_curves(
+                    curves.clone(), view, DrawingTolerance::default(),
+                ) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        diagnostics.push(format!("Geometry {} / {}：出图曲线清理失败：{error}", geometry_id.0, view.label()));
+                        (Vec::new(), drawing_engine::DrawingDiagnostics::default())
+                    }
+                };
+                let (closed_loops, open_chains, branched_nodes) =
+                    match drawing_engine::find_closed_loops(&cleaned, DrawingTolerance::default().endpoint_mm) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            diagnostics.push(format!("Geometry {} / {}：EdgeWalker 失败：{error}", geometry_id.0, view.label()));
+                            (Vec::new(), 0, 0)
+                        }
+                    };
+                drawing_diagnostics.closed_loops = closed_loops.len();
+                drawing_diagnostics.open_chains = open_chains;
+                drawing_diagnostics.branched_nodes = branched_nodes;
+                if branched_nodes > 0 {
+                    drawing_diagnostics.messages.push(format!("存在 {branched_nodes} 个分叉节点；未强制闭合。"));
+                }
+                let drawing = DrawingView {
+                    view: Some(view),
+                    curves: cleaned,
+                    closed_loops,
+                    diagnostics: drawing_diagnostics,
+                };
+                ModelProjectionView { view, curves, drawing, annotations: Vec::new() }
+            })
             .collect(),
         Err(error) => {
             diagnostics.push(format!("Geometry {}：投影溯源未完成：{error}", geometry_id.0));
@@ -462,7 +502,10 @@ struct ModelRecognizedFeature {
 #[derive(Clone, Debug)]
 struct ModelProjectionView {
     view: ProjectionView,
+    /// Original HLR curves retained for topology-origin annotation generation.
     curves: Vec<BRepProjectedCurve>,
+    /// Drawing-ready curves after tolerance cleanup and EdgeWalker analysis.
+    drawing: DrawingView,
     annotations: Vec<DrawingAnnotationCandidate>,
 }
 
