@@ -2492,6 +2492,8 @@ impl MyCadApp {
                     }).unwrap_or_default();
                     let planar_records=planar_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
                     native_evidence.extend(planar_records);
+                    let rounded_records=machining::rounded_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
+                    native_evidence.extend(rounded_records);
                     let native_instances=Arc::new(feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000));
                     let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
                     if !hole_patterns.complete{
@@ -3639,7 +3641,9 @@ impl MyCadApp {
                                                 });
                                                 if let (Some(w),Some(l),Some(d))=(evidence.record.get("width_mm").and_then(|v|v.as_f64()),
                                                     evidence.record.get("axial_span_mm").and_then(|v|v.as_f64()),evidence.record.get("depth_mm").and_then(|v|v.as_f64())){
-                                                    ui.label(format!("宽 {w:.4} × 长 {l:.4} × 深 {d:.4} mm"));
+                                                    if let Some(radius)=evidence.record.get("end_radius_mm").and_then(|v|v.as_f64()){
+                                                        ui.label(format!("宽 {w:.4} × 直段长 {l:.4} × 深 {d:.4} mm；圆端 R{radius:.4}（方向待复核）"));
+                                                    }else{ui.label(format!("宽 {w:.4} × 长 {l:.4} × 深 {d:.4} mm"));}
                                                     if let Some(n)=evidence.record.get("open_end_count").and_then(|v|v.as_u64()){ui.label(format!("开放端：{n}"));}
                                                 }
                                                 if let (Some(d), Some(l)) = (evidence.record.get("diameter_mm").and_then(|v| v.as_f64()),

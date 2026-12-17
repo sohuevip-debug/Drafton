@@ -14,32 +14,32 @@ impl Kind{
     fn opening_count(self)->usize{match self{Self::ThroughSlot=>2,Self::BlindEndSlot=>1,Self::Pocket=>0}}
 }
 #[derive(Clone,Copy)]
-struct Plane{origin:[f64;3],normal:[f64;3]}
+pub(super) struct Plane{pub(super) origin:[f64;3],pub(super) normal:[f64;3]}
 #[derive(Clone,Copy)]
-struct Rect{bounds:[[f64;2];2],edges:[TopologyId;4]}
+pub(super) struct Rect{pub(super) bounds:[[f64;2];2],pub(super) edges:[TopologyId;4]}
 #[derive(Clone,Debug)]
 struct Verified{
     kind:Kind,floor:TopologyId,walls:Vec<TopologyId>,hosts:Vec<TopologyId>,
     opening_faces:Vec<TopologyId>,floor_rims:Vec<TopologyId>,top_rims:Vec<TopologyId>,
     width:f64,length:f64,depth:f64,
 }
-fn sub(a:[f64;3],b:[f64;3])->[f64;3]{std::array::from_fn(|i|a[i]-b[i])}
-fn dot(a:[f64;3],b:[f64;3])->f64{a.iter().zip(b).map(|(x,y)|x*y).sum()}
-fn cross(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
-fn norm(a:[f64;3])->f64{a[0].hypot(a[1]).hypot(a[2])}
-fn unit(a:[f64;3])->Option<[f64;3]>{let n=norm(a);(n.is_finite()&&n>1e-14).then(||a.map(|v|v/n))}
-fn parallel(a:[f64;3],b:[f64;3])->bool{norm(cross(a,b))<=1e-6}
-fn near(a:f64,b:f64,t:f64)->bool{a.is_finite()&&b.is_finite()&&(a-b).abs()<=t}
-fn plane(g:&BrepAag,id:TopologyId)->Option<Plane>{
+pub(super) fn sub(a:[f64;3],b:[f64;3])->[f64;3]{std::array::from_fn(|i|a[i]-b[i])}
+pub(super) fn dot(a:[f64;3],b:[f64;3])->f64{a.iter().zip(b).map(|(x,y)|x*y).sum()}
+pub(super) fn cross(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+pub(super) fn norm(a:[f64;3])->f64{a[0].hypot(a[1]).hypot(a[2])}
+pub(super) fn unit(a:[f64;3])->Option<[f64;3]>{let n=norm(a);(n.is_finite()&&n>1e-14).then(||a.map(|v|v/n))}
+pub(super) fn parallel(a:[f64;3],b:[f64;3])->bool{norm(cross(a,b))<=1e-6}
+pub(super) fn near(a:f64,b:f64,t:f64)->bool{a.is_finite()&&b.is_finite()&&(a-b).abs()<=t}
+pub(super) fn plane(g:&BrepAag,id:TopologyId)->Option<Plane>{
     match g.nodes().get(&id)?.analytic?{AnalyticSurface::Plane{origin,normal}=>Some(Plane{origin,normal}),_=>None}
 }
-fn clean(g:&BrepAag,id:TopologyId,anchor:TopologyId)->bool{
+pub(super) fn clean(g:&BrepAag,id:TopologyId,anchor:TopologyId)->bool{
     let (Some(n),Some(a))=(g.nodes().get(&id),g.nodes().get(&anchor))else{return false;};
     n.closed_solid&&n.solids.len()==1&&n.shells.len()==1&&n.solids==a.solids&&n.shells==a.shells&&
         n.tolerance.is_finite()&&n.tolerance>=0.0&&!g.face_edges(id).is_empty()&&
         g.face_edges(id).iter().all(|e|g.edges()[e].topology==EdgeTopology::Manifold)
 }
-fn edge_points(b:&BRepTopology,g:&BrepAag,id:TopologyId,t:f64)->Option<[(TopologyId,[f64;3]);2]>{
+pub(super) fn edge_points(b:&BRepTopology,g:&BrepAag,id:TopologyId,t:f64)->Option<[(TopologyId,[f64;3]);2]>{
     let e=g.edge(b,id)?;
     let CurveGeometry::Line{origin,direction}=&e.curve else{return None;};
     if e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]||
@@ -60,13 +60,13 @@ fn wire_contains(b:&BRepTopology,g:&BrepAag,face:TopologyId,edge:TopologyId,role
     f.wires.iter().enumerate().any(|(i,id)|f.wire_roles.get(i)==Some(&role)&&
         g.wire(b,*id).is_some_and(|w|w.is_closed&&w.edges.contains(&edge)))
 }
-fn exact_inner(b:&BRepTopology,g:&BrepAag,face:TopologyId,edges:&[TopologyId])->bool{
+pub(super) fn exact_inner(b:&BRepTopology,g:&BrepAag,face:TopologyId,edges:&[TopologyId])->bool{
     let Some(f)=g.face(b,face)else{return false;};
     let wanted:BTreeSet<_>=edges.iter().copied().collect();
     f.wires.iter().enumerate().any(|(i,id)|f.wire_roles.get(i)==Some(&WireRole::Inner)&&
         g.wire(b,*id).is_some_and(|w|w.is_closed&&w.edges.len()==edges.len()&&w.edges.iter().copied().collect::<BTreeSet<_>>()==wanted))
 }
-fn rectangle(b:&BRepTopology,g:&BrepAag,id:TopologyId,origin:[f64;3],axes:[[f64;3];2],t:f64)->Option<Rect>{
+pub(super) fn rectangle(b:&BRepTopology,g:&BrepAag,id:TopologyId,origin:[f64;3],axes:[[f64;3];2],t:f64)->Option<Rect>{
     let p=plane(g,id)?;
     if dot(p.normal,axes[0]).abs()>1e-6||dot(p.normal,axes[1]).abs()>1e-6||
         dot(axes[0],axes[1]).abs()>1e-6{return None;}
@@ -108,7 +108,7 @@ fn rectangle(b:&BRepTopology,g:&BrepAag,id:TopologyId,origin:[f64;3],axes:[[f64;
     }
     Some(Rect{bounds,edges:[edges[0]?,edges[1]?,edges[2]?,edges[3]?]})
 }
-fn neighbour(g:&BrepAag,face:TopologyId,edge:TopologyId,kind:EdgeAdjacencyKind)->Option<TopologyId>{
+pub(super) fn neighbour(g:&BrepAag,face:TopologyId,edge:TopologyId,kind:EdgeAdjacencyKind)->Option<TopologyId>{
     let a=g.edges().get(&edge)?;
     if a.topology!=EdgeTopology::Manifold||a.faces.len()!=2||!a.faces.contains(&face)||
         g.dihedrals().get(&edge)!=Some(&kind){return None;}

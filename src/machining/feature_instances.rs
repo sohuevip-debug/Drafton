@@ -10,7 +10,7 @@ use crate::machining::recess_seed::RecessFloorCandidate;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub enum Family{
     BoreWall,ShaftWall,ConicalBlind,Countersink,CompoundBlind,Counterbore,SteppedBore,
-    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,
+    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,
 }
 impl Family{
     fn parse(s:&str)->Option<Self>{
@@ -23,7 +23,7 @@ impl Family{
             "native_v_annular_recess"=>Self::VRecess,"native_round_annular_recess"=>Self::RoundRecess,
             "native_internal_round_recess"=>Self::InternalRoundRecess,
             "native_mixed_external_profile"=>Self::MixedExternalProfile,"native_mixed_internal_profile"=>Self::MixedInternalProfile,
-            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,_=>return None
+            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,_=>return None
         })
     }
     pub fn label(self)->&'static str{
@@ -34,7 +34,7 @@ impl Family{
             Self::RectangularRing=>"矩形环槽",Self::VRecess=>"V 形环槽",Self::RoundRecess=>"外圆底环槽",
             Self::InternalRoundRecess=>"内圆底环槽",Self::ParallelWallRecess=>"平行双壁凹区候选",
             Self::MixedExternalProfile=>"混合外回转轮廓",Self::MixedInternalProfile=>"混合内回转轮廓",
-            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",
+            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",
         }
     }
 }
@@ -134,6 +134,10 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
                 r.record.get("open_end_count").and_then(|v|v.as_u64())==Some(open as u64)&&
                 ["width_mm","axial_span_mm","depth_mm"].iter().all(|k|r.record.get(*k).and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.0))
         }
+        Family::RoundedPocketCandidate=>d.len()==1&&p.len()==4&&h.len()==1&&types(d,SurfaceKind::Plane)&&types(h,SurfaceKind::Plane)&&
+            p.iter().filter(|id|g.nodes().get(id).is_some_and(|n|n.surface==SurfaceKind::Plane)).count()==2&&
+            p.iter().filter(|id|g.nodes().get(id).is_some_and(|n|n.surface==SurfaceKind::Cylinder)).count()==2&&
+            ["width_mm","straight_length_mm","depth_mm","end_radius_mm"].iter().all(|k|r.record.get(*k).and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.0)),
         Family::ParallelWallRecess=>false,
     };
     if !valid||!r.record.is_object(){return None;}
@@ -146,10 +150,10 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     let bottom=match family{
         Family::ConicalBlind if r.defining_faces.len()==2=>vec![r.defining_faces[1]],
         Family::CompoundBlind if r.defining_faces.len()==3=>vec![r.defining_faces[2]],
-        Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket=>vec![r.defining_faces[0]],
+        Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate=>vec![r.defining_faces[0]],
         _=>Vec::new(),
     };
-    let bottom_type=if matches!(family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket){SurfaceKind::Plane}else{SurfaceKind::Cone};
+    let bottom_type=if matches!(family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate){SurfaceKind::Plane}else{SurfaceKind::Cone};
     if bottom.iter().any(|id|g.nodes().get(id).map(|n|n.surface)!=Some(bottom_type)){return None;}
     let key=key(g,family,&r.defining_faces,&r.constituent_faces,&r.host_faces,&bottom)?;
     Some(Instance{key,parameters:r.record.clone(),evidence:vec![r.evidence_index],inconsistent_duplicate:false})
@@ -175,7 +179,7 @@ fn insert(map:&mut BTreeMap<InstanceKey,Instance>,v:Instance,duplicates:&mut usi
 }
 fn contains(parent:&Instance,child:&Instance,p:&BTreeSet<TopologyId>,c:&BTreeSet<TopologyId>)->bool{
     use Family::*;
-    let refined=matches!(parent.key.family,OpenStraightSlot|BlindEndSlot|RectangularPocket)&&child.key.family==ParallelWallRecess&&parent.key.defining==child.key.defining;
+    let refined=matches!(parent.key.family,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate)&&child.key.family==ParallelWallRecess&&parent.key.defining==child.key.defining;
     if parent.key.solid!=child.key.solid||parent.inconsistent_duplicate||child.inconsistent_duplicate||(!refined&&p.len()<=c.len())||
         !c.is_subset(p)||!child.key.hosts.iter().all(|id|p.contains(id)||parent.key.hosts.contains(id)){return false;}
     refined||matches!((parent.key.family,child.key.family),
