@@ -473,7 +473,7 @@ pub fn clean_curves(
     // A cluster is accepted only while every member remains within tolerance of
     // its current centroid, preventing transitive chaining from closing gaps.
     let mut endpoint_clusters = Vec::<([f64; 2], Vec<(usize, bool, [f64; 2])>)>::new();
-    let mut endpoint_grid = HashMap::<PointKey, Vec<usize>>::new();
+    let mut endpoint_grid = HashMap::<(bool, PointKey), Vec<usize>>::new();
     for (index, curve) in output.iter().enumerate() {
         for (is_start, point) in [
             (true, curve.points.first().copied()),
@@ -481,11 +481,15 @@ pub fn clean_curves(
         ] {
             let Some(point) = point else { continue };
             let key = point_key(point, tolerance.endpoint_mm)?;
+            // Hidden and visible geometry must never move one another's
+            // endpoints: hidden fragments can be occluded and are not valid
+            // evidence for closing a visible contour.
+            let hidden_group = curve.line_class == DrawingLineClass::Hidden;
             let mut candidates = BTreeSet::new();
             for dx in -1i64..=1 {
                 for dy in -1i64..=1 {
                     let neighbour = PointKey(key.0.saturating_add(dx), key.1.saturating_add(dy));
-                    if let Some(indices) = endpoint_grid.get(&neighbour) {
+                    if let Some(indices) = endpoint_grid.get(&(hidden_group, neighbour)) {
                         candidates.extend(indices.iter().copied());
                     }
                 }
@@ -517,7 +521,7 @@ pub fn clean_curves(
                 endpoint_clusters.push((point, vec![(index, is_start, point)]));
                 cluster_index
             };
-            endpoint_grid.entry(key).or_default().push(cluster_index);
+            endpoint_grid.entry((hidden_group, key)).or_default().push(cluster_index);
         }
     }
     for (target, members) in endpoint_clusters {
@@ -673,6 +677,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hidden_line_endpoints_do_not_shift_visible_contours() {
+        let visible = curve(&[[0.0, 0.0], [1.0, 0.0]]);
+        let mut hidden = curve(&[[0.0008, 0.0], [1.0, 1.0]]);
+        hidden.line_class = DrawingLineClass::Hidden;
+        let (cleaned, _) = clean_curves(
+            vec![
+                BRepProjectedCurve {
+                    id: ProjectionCurveId { view: ProjectionView::Front, source: visible.source, segment_index: 0 },
+                    source: visible.source,
+                    segment_index: 0,
+                    visible: true,
+                    class: ProjectionCurveClass::Sharp,
+                    points: visible.points,
+                    exact: None,
+                },
+                BRepProjectedCurve {
+                    id: ProjectionCurveId { view: ProjectionView::Front, source: hidden.source, segment_index: 0 },
+                    source: hidden.source,
+                    segment_index: 0,
+                    visible: false,
+                    class: ProjectionCurveClass::Sharp,
+                    points: hidden.points,
+                    exact: None,
+                },
+            ],
+            ProjectionView::Front,
+            DrawingTolerance::default(),
+        ).unwrap();
+        let visible_curve = cleaned.iter().find(|curve| curve.line_class != DrawingLineClass::Hidden).unwrap();
+        assert_eq!(visible_curve.points[0], [0.0, 0.0]);
     }
 
     #[test]
