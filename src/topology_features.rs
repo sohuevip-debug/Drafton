@@ -469,7 +469,7 @@ pub fn recognize_topology_features(
             SurfaceGeometry::Plane { normal, .. } => {
                 let adjacent_planes: Vec<_> = neighbours.iter()
                     .filter_map(|other| surface_plane(&other.surface)).collect();
-                if adjacent_planes.len() >= 2 {
+                if neighbours.len() == 2 && adjacent_planes.len() == 2 {
                     let n = normalized(normal.0);
                     let non_parallel = n.is_some_and(|n| adjacent_planes.iter().any(|p| !parallel(n, p.normal, 1.0e-5)));
                     let distinct_directions = adjacent_planes.iter().enumerate().any(|(i, a)| {
