@@ -2839,7 +2839,7 @@ impl MyCadApp {
                                 }
                                 if !topology.projection_views.is_empty() {
                                     ui.separator();
-                                    ui.collapsing(format!("Draftwright HLR 投影溯源（{} 个视图）", topology.projection_views.len()), |ui| {
+                                    ui.collapsing(format!("Draftwright 同源 HLR 投影溯源（{} 个视图）", topology.projection_views.len()), |ui| {
                                         for projection in topology.projection_views.iter() {
                                             let edge_count = projection.curves.iter()
                                                 .filter(|curve| matches!(curve.source, ProjectionSource::Edge(_))).count();
