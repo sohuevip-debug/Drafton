@@ -493,7 +493,7 @@ pub fn recognize_brep(
                 face_count: brep.faces.len(),
                 candidate_count: 0,
                 rejected_candidate_count: 0,
-                recognizer_failure_count: 0,
+                recognizer_failure_count: 1,
                 edge_adjacencies: BTreeMap::new(),
             });
         }
@@ -3144,6 +3144,7 @@ mod tests {
         let report = recognize_brep(&empty, 1.0).unwrap();
         assert_eq!(report.topology.face_count, 0);
         assert!(report.features.is_empty());
+        assert_eq!(report.recognizer_failure_count, 1);
         assert!(!report.diagnostics.is_empty());
     }
 
