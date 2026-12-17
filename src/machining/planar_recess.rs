@@ -417,6 +417,97 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
     out
 }
 
+
+// Narrow keyseat hypothesis: two straight parallel wall trims meet the
+// same cylindrical carrier along axial generators. Never infer shaft
+// material direction or key fit from a cylinder carrier alone.
+fn keyseat(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<(TopologyId,[TopologyId;2],f64,f64)>{
+    use EdgeAdjacencyKind::{Concave,Convex};
+    if !c.width.is_finite()||!c.common_length.is_finite()||c.width<=0.||c.common_length<=0.{return None;}
+    let f=plane(g,c.floor)?;let a=plane(g,c.walls[0])?;let d=plane(g,c.walls[1])?;
+    if !parallel(a.normal,d.normal)||dot(a.normal,f.normal).abs()>1e-6{return None;}
+    let x=a.normal;let y=unit(cross(f.normal,x))?;
+    let mut t=1e-8_f64;
+    for id in [c.floor,c.walls[0],c.walls[1]]{
+        if !clean(g,id,c.floor){return None;}
+        t=t.max(g.nodes()[&id].tolerance);
+        for &e in g.face_edges(id){
+            let edge=g.edge(b,e)?;
+            if !edge.tolerance.is_finite()||edge.tolerance<0.{return None;}t=t.max(edge.tolerance);
+            for &v in &edge.vertices{let tol=g.vertex(b,v)?.tolerance;if !tol.is_finite()||tol<0.{return None;}t=t.max(tol);}
+        }
+    }
+    t*=4.;
+    if !t.is_finite()||c.width.min(c.common_length)<=200.*t{return None;}
+    let mut top=[TopologyId(0);2];let mut host=None;let mut z=None;let mut depth=0.;
+    let mut span=[0.;2];
+    for i in 0..2{
+        let w=c.walls[i];
+        if neighbour(g,c.floor,c.rims[i],Concave)!=Some(w){return None;}
+        let r=rectangle(b,g,w,f.origin,[y,f.normal],t)?;
+        let (sign,low,high)=if near(r.bounds[1][0],0.,t)&&r.bounds[1][1]>200.*t{(1.,2,3)}
+            else if near(r.bounds[1][1],0.,t)&&r.bounds[1][0]< -200.*t{(-1.,3,2)}else{return None;};
+        if r.edges[low]!=c.rims[i]||!near(r.bounds[0][1]-r.bounds[0][0],c.common_length,t){return None;}
+        let height=r.bounds[1][1]-r.bounds[1][0];
+        if i==0{span=r.bounds[0];depth=height;z=Some(sign);}
+        else if z!=Some(sign)||!near(depth,height,t)||!near(span[0],r.bounds[0][0],t)||!near(span[1],r.bounds[0][1],t){return None;}
+        let h=neighbour(g,w,r.edges[high],Convex)?;
+        if host.is_some_and(|old|old!=h){return None;}
+        host=Some(h);top[i]=r.edges[high];
+    }
+    let host=host?;
+    let h=g.nodes().get(&host)?;let base=g.nodes().get(&c.floor)?;
+    if !h.closed_solid||h.solids!=base.solids||h.shells!=base.shells||h.tolerance>t||
+        !h.tolerance.is_finite()||h.tolerance<0.||g.face_edges(host).iter().any(|e|
+            !matches!(g.edges()[e].topology,EdgeTopology::Manifold|EdgeTopology::Seam)){return None;}
+    let AnalyticSurface::Cylinder{origin,axis,radius}=h.analytic? else{return None;};
+    if !parallel(axis,y)||!radius.is_finite()||radius<=200.*t{return None;}
+    let sign=z?;
+    // A centered keyseat has symmetric generators about its radial plane.
+    // Reject eccentric, internal or straddling configurations where possible;
+    // the carrier orientation/material side remains explicitly unverified.
+    let mut xs=[0.;2];
+    let floor_height=dot(sub(f.origin,origin),f.normal)*sign;
+    if !floor_height.is_finite()||floor_height<=t{return None;}
+    for i in 0..2{
+        let p=edge_points(b,g,top[i],t)?;
+        let mut s=p.map(|(_,p)|dot(sub(p,f.origin),y));s.sort_by(f64::total_cmp);
+        if !near(s[0],span[0],t)||!near(s[1],span[1],t){return None;}
+        xs[i]=dot(sub(p[0].1,origin),x);
+        for (_,pt) in p{
+            let v=sub(pt,origin);
+            if !near(norm(cross(v,axis)),radius,t)||!near(dot(v,x),xs[i],t)||
+                !near(dot(v,f.normal)*sign,floor_height+depth,t){return None;}
+        }
+    }
+    if !near(xs[0]+xs[1],0.,t)||!near((xs[1]-xs[0]).abs(),c.width,t)||
+        floor_height+depth>radius+t{return None;}
+    Some((host,top,radius,depth))
+}
+fn keyseat_candidates(b:&BRepTopology,g:&BrepAag,seeds:&[RecessFloorCandidate],scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
+    let mut out=Vec::new();let mut seen=BTreeSet::new();
+    for c in seeds{
+        let Some((host,top,radius,depth))=keyseat(b,g,c)else{continue;};
+        let mut walls=c.walls;walls.sort_unstable();
+        if !seen.insert((c.floor,walls,host)){continue;}
+        let dims=[c.width*scale,c.common_length*scale,radius*scale,depth*scale];
+        if dims.iter().any(|x|!x.is_finite()||*x<=0.){continue;}
+        let Some(d)=g.face_index(c.floor)else{continue;};let Some(h)=g.face_index(host)else{continue;};
+        let Some(p)=walls.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()else{continue;};
+        out.push(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+            family:"native_axial_keyseat_candidate".into(),record:serde_json::json!({
+                "backend":"OCCT/CAD-IR","width_mm":dims[0],"straight_length_mm":dims[1],
+                "host_radius_mm":dims[2],"wall_height_mm":dims[3],
+                "mouth_rim_ids":top.map(|id|id.0),"floor_rim_ids":c.rims.map(|id|id.0),
+                "external_material_verified":false,"end_shape_verified":false,
+                "scope":"centered axial recess on a shared cylindrical carrier; end shape, external material side and keyway function not established"}),
+            defining_face_indices:vec![d],constituent_face_indices:p,host_face_indices:vec![h],
+            instance_face_group_indices:Vec::new(),defining_faces:vec![c.floor],constituent_faces:walls.to_vec(),
+            host_faces:vec![host],instance_face_groups:Vec::new()});
+    }
+    out
+}
+
 fn same(a:&Verified,b:&Verified)->bool{
     a.kind==b.kind&&a.floor==b.floor&&a.walls==b.walls&&a.hosts==b.hosts&&
         a.floor_rims==b.floor_rims&&a.top_rims==b.top_rims&&
@@ -452,6 +543,7 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
     }
     let polygons=polygon_records(b,g,scale,offset+out.len());
     out.extend(polygons);
+    let keyseats=keyseat_candidates(b,g,candidates,scale,offset+out.len());out.extend(keyseats);
     out
 }
 
@@ -491,6 +583,24 @@ mod tests{
         let c=RecessFloorCandidate{floor:TopologyId(1),walls:[TopologyId(2),TopologyId(3)],
             rims:[g.shared_edges(TopologyId(1),TopologyId(2))[0],g.shared_edges(TopologyId(1),TopologyId(3))[0]],width:4.,common_length:8.};
         (brep,g,c)
+    }
+    #[test]
+    fn centered_axial_keyseat_checks_cylinder_and_radial_symmetry(){
+        let (mut b,g,c)=fixture(Kind::Pocket);
+        assert!(keyseat(&b,&g,&c).is_none());
+        // Synthetic carrier fixture isolates the two generator contacts.
+        // End faces are deliberately not claimed as verified.
+        b.faces.iter_mut().find(|f|f.id==TopologyId(6)).unwrap().surface=
+            SurfaceGeometry::Cylinder{origin:Point3([2.,0.,-1.]),axis:Direction3([0.,1.,0.]),radius:20_f64.sqrt()};
+        let mut native=BrepAag::index(&b).unwrap();native.set_dihedrals(g.dihedrals(),DihedralSource::Occt);
+        let rec=keyseat_candidates(&b,&native,&[c.clone()],1.,0);
+        assert_eq!(rec.len(),1);
+        assert_eq!(rec[0].record["width_mm"].as_f64(),Some(4.));
+        assert_eq!(rec[0].record["external_material_verified"].as_bool(),Some(false));
+        b.faces.iter_mut().find(|f|f.id==TopologyId(6)).unwrap().surface=
+            SurfaceGeometry::Cylinder{origin:Point3([1.,0.,-1.]),axis:Direction3([0.,1.,0.]),radius:20_f64.sqrt()};
+        let mut bad=BrepAag::index(&b).unwrap();bad.set_dihedrals(g.dihedrals(),DihedralSource::Occt);
+        assert!(keyseat_candidates(&b,&bad,&[c],1.,0).is_empty());
     }
     #[test]
     fn triangle_pocket_uses_real_cycle_and_rejects_wrong_corner(){
