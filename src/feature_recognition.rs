@@ -182,8 +182,31 @@ pub fn recognize_brep(
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
         return Err("源长度单位未知或无效，拒绝按猜测单位执行 B-Rep 特征识别".into());
     }
-    let built = build_haecceity_part(brep, unit_scale_to_mm)?;
-    let topology = summarize_cad_ir_topology(brep, &built.part);
+    let mut topology = summarize_raw_cad_ir_topology(brep);
+    let built = match build_haecceity_part(brep, unit_scale_to_mm) {
+        Ok(built) => built,
+        Err(error) => {
+            return Ok(BRepRecognition {
+                features: Vec::new(),
+                topology,
+                diagnostics: vec![format!(
+                    "几何/拓扑分析已完成；Quiddity B-Rep 转换不完整，已跳过加工特征识别：{error}"
+                )],
+                face_count: brep.faces.len(),
+            });
+        }
+    };
+    classify_adjacencies(&built.part, &mut topology);
+    if built.part.solids.is_empty() {
+        let mut diagnostics = built.diagnostics;
+        diagnostics.push("该 B-Rep 没有闭合实体，仅完成几何/拓扑分析；本阶段暂不对开放 Shell/Sheet Body 执行加工特征识别。".into());
+        return Ok(BRepRecognition {
+            features: Vec::new(),
+            topology,
+            diagnostics,
+            face_count: brep.faces.len(),
+        });
+    }
     let mut result = recognize_part(&built.part, Some(brep), built.diagnostics)?;
     result.topology = topology;
     Ok(result)
@@ -195,6 +218,14 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
     let part = quiddity::kernel::read_step_file(path)
         .map_err(|error| format!("STEP B-Rep 读取失败：{error}"))?;
     let topology = summarize_part_topology(&part);
+    if part.solids.is_empty() {
+        return Ok(BRepRecognition {
+            features: Vec::new(),
+            topology,
+            diagnostics: vec!["STEP B-Rep 没有闭合 Solid；仅完成几何/拓扑分析，跳过加工特征识别。".into()],
+            face_count: part.faces.len(),
+        });
+    }
     let mut result = recognize_part(&part, None, Vec::new())?;
     result.topology = topology;
     Ok(result)
@@ -261,7 +292,7 @@ fn recognize_part(
     Ok(result)
 }
 
-fn summarize_cad_ir_topology(brep: &BRepTopology, part: &Part) -> GeometryTopologySummary {
+fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary {
     let mut summary = GeometryTopologySummary {
         face_count: brep.faces.len(),
         edge_count: brep.edges.len(),
@@ -280,7 +311,46 @@ fn summarize_cad_ir_topology(brep: &BRepTopology, part: &Part) -> GeometryTopolo
     for edge in &brep.edges {
         *summary.curve_counts.entry(curve_label(&edge.curve).into()).or_default() += 1;
     }
-    summarize_adjacency(part, &mut summary);
+    let mut adjacency = BTreeMap::<usize, BTreeSet<usize>>::new();
+    let face_indices: HashMap<_, _> = brep.faces.iter().enumerate()
+        .map(|(index, face)| (face.id, index)).collect();
+    let mut pairs = BTreeSet::new();
+    for incidence in brep.edge_incidence() {
+        match incidence.faces.len() {
+            0 => summary.unreferenced_edges += 1,
+            1 => summary.boundary_edges += 1,
+            2 => {
+                if let (Some(a), Some(b)) = (
+                    face_indices.get(&incidence.faces[0]).copied(),
+                    face_indices.get(&incidence.faces[1]).copied(),
+                ) {
+                    let pair = (a.min(b), a.max(b));
+                    pairs.insert(pair);
+                    adjacency.entry(a).or_default().insert(b);
+                    adjacency.entry(b).or_default().insert(a);
+                }
+            }
+            _ => summary.non_manifold_edges += 1,
+        }
+    }
+    summary.adjacency_pairs = pairs.len();
+    let mut visited = vec![false; brep.faces.len()];
+    for start in 0..brep.faces.len() {
+        if visited[start] { continue; }
+        summary.connected_face_regions += 1;
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(face) = stack.pop() {
+            if let Some(neighbours) = adjacency.get(&face) {
+                for neighbour in neighbours {
+                    if *neighbour < visited.len() && !visited[*neighbour] {
+                        visited[*neighbour] = true;
+                        stack.push(*neighbour);
+                    }
+                }
+            }
+        }
+    }
     summary
 }
 
@@ -328,19 +398,13 @@ fn summarize_adjacency(part: &Part, summary: &mut GeometryTopologySummary) {
     let mut pairs = BTreeSet::new();
     for adjacent in edge_faces {
         let unique = adjacent.iter().copied().collect::<BTreeSet<_>>();
-        match unique.len() {
-            0 => summary.unreferenced_edges += 1,
-            1 => summary.boundary_edges += 1,
-            2 => {
-                let mut pair = unique.into_iter();
-                if let (Some(a), Some(b)) = (pair.next(), pair.next()) {
-                    pairs.insert((a.min(b), a.max(b)));
-                }
+        if unique.len() == 2 {
+            let mut pair = unique.into_iter();
+            if let (Some(a), Some(b)) = (pair.next(), pair.next()) {
+                pairs.insert((a.min(b), a.max(b)));
             }
-            _ => summary.non_manifold_edges += 1,
         }
     }
-    summary.adjacency_pairs = pairs.len();
     for (a, b) in pairs {
         match part.arc(a, b) {
             Some(BrepArc::Convex) => summary.convex_adjacencies += 1,
@@ -348,22 +412,6 @@ fn summarize_adjacency(part: &Part, summary: &mut GeometryTopologySummary) {
             Some(BrepArc::Smooth) => summary.smooth_adjacencies += 1,
             Some(BrepArc::Unknown) | None => summary.unknown_adjacencies += 1,
             _ => summary.unknown_adjacencies += 1,
-        }
-    }
-
-    let mut visited = vec![false; part.faces.len()];
-    for start in 0..part.faces.len() {
-        if visited[start] { continue; }
-        summary.connected_face_regions += 1;
-        let mut stack = vec![start];
-        visited[start] = true;
-        while let Some(face) = stack.pop() {
-            for neighbour in part.neighbours(face) {
-                if neighbour < visited.len() && !visited[neighbour] {
-                    visited[neighbour] = true;
-                    stack.push(neighbour);
-                }
-            }
         }
     }
 }
@@ -564,7 +612,7 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
     }
 
     if solid_face_sets.is_empty() {
-        return Err("B-Rep 没有可确认的闭合 Solid/Region；Quiddity 加工特征识别需要有效实体。".into());
+        diagnostics.push("B-Rep 未提供可确认的闭合 Solid/Region；保留拓扑用于几何/拓扑分析，跳过加工特征识别。".into());
     }
 
     let mut solids = Vec::with_capacity(solid_face_sets.len());
