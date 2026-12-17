@@ -16,7 +16,19 @@ pub enum DrawingLineClass {
     VisibleSharp,
     VisibleSmooth,
     VisibleOther,
-    Hidden,
+    HiddenOutline,
+    HiddenSharp,
+    HiddenSmooth,
+    HiddenOther,
+}
+
+impl DrawingLineClass {
+    pub const fn is_hidden(self) -> bool {
+        matches!(
+            self,
+            Self::HiddenOutline | Self::HiddenSharp | Self::HiddenSmooth | Self::HiddenOther
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -271,7 +283,12 @@ fn canonical_polyline_key(points: &[[f64; 2]], tolerance: f64) -> Result<Vec<Poi
 
 fn classify(curve: &BRepProjectedCurve) -> DrawingLineClass {
     if !curve.visible {
-        return DrawingLineClass::Hidden;
+        return match curve.class {
+            ProjectionCurveClass::Smooth => DrawingLineClass::HiddenSmooth,
+            ProjectionCurveClass::Outline => DrawingLineClass::HiddenOutline,
+            ProjectionCurveClass::Sharp => DrawingLineClass::HiddenSharp,
+            ProjectionCurveClass::Other => DrawingLineClass::HiddenOther,
+        };
     }
     match curve.class {
         crate::feature_recognition::ProjectionCurveClass::Smooth => DrawingLineClass::VisibleSmooth,
@@ -562,7 +579,7 @@ pub fn clean_curves(
             // Hidden and visible geometry must never move one another's
             // endpoints: hidden fragments can be occluded and are not valid
             // evidence for closing a visible contour.
-            let hidden_group = curve.line_class == DrawingLineClass::Hidden;
+            let hidden_group = curve.line_class.is_hidden();
             let mut candidates = BTreeSet::new();
             for dx in -1i64..=1 {
                 for dy in -1i64..=1 {
@@ -632,7 +649,7 @@ pub fn find_closed_loops(
     let mut adjacency = HashMap::<PointKey, Vec<usize>>::new();
     let mut endpoints = vec![None; curves.len()];
     for (index, curve) in curves.iter().enumerate() {
-        if curve.line_class == DrawingLineClass::Hidden {
+        if curve.line_class.is_hidden() {
             continue;
         }
         let (Some(first), Some(last)) = (curve.points.first(), curve.points.last()) else {
@@ -809,7 +826,7 @@ mod tests {
     fn hidden_line_endpoints_do_not_shift_visible_contours() {
         let visible = curve(&[[0.0, 0.0], [1.0, 0.0]]);
         let mut hidden = curve(&[[0.0008, 0.0], [1.0, 1.0]]);
-        hidden.line_class = DrawingLineClass::Hidden;
+        hidden.line_class = DrawingLineClass::HiddenSharp;
         let (cleaned, _) = clean_curves(
             vec![
                 BRepProjectedCurve {
@@ -834,7 +851,7 @@ mod tests {
             ProjectionView::Front,
             DrawingTolerance::default(),
         ).unwrap();
-        let visible_curve = cleaned.iter().find(|curve| curve.line_class != DrawingLineClass::Hidden).unwrap();
+        let visible_curve = cleaned.iter().find(|curve| !curve.line_class.is_hidden()).unwrap();
         assert_eq!(visible_curve.points[0], [0.0, 0.0]);
     }
 
@@ -916,7 +933,7 @@ mod tests {
             curve(&[[1.0, 1.0], [0.0, 1.0]]),
             curve(&[[0.0, 1.0], [0.0, 0.0]]),
         ];
-        for item in &mut curves { item.line_class = DrawingLineClass::Hidden; }
+        for item in &mut curves { item.line_class = DrawingLineClass::HiddenSharp; }
         let (loops, _open, _branches) = find_closed_loops(&curves, 1.0e-6).unwrap();
         assert!(loops.is_empty());
     }
