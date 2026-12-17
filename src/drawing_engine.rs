@@ -916,6 +916,62 @@ mod tests {
     }
 
     #[test]
+    fn svg_export_uses_standard_layout_shared_scale_and_aligned_orthographic_axes() {
+        let mut front = curve(&[[-10.0, 0.0], [10.0, 20.0]]);
+        front.view = ProjectionView::Front;
+        let mut top = curve(&[[-10.0, -5.0], [10.0, 5.0]]);
+        top.view = ProjectionView::Top;
+        let mut right = curve(&[[-5.0, 0.0], [5.0, 20.0]]);
+        right.view = ProjectionView::Right;
+        let mut iso = curve(&[[-15.0, -10.0], [15.0, 10.0]]);
+        iso.view = ProjectionView::Isometric;
+
+        // Deliberately scramble input order: sheet layout must be deterministic.
+        let sheet = DrawingSheet {
+            views: vec![
+                DrawingView { view: Some(ProjectionView::Right), curves: vec![right], ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Front), curves: vec![front], ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Isometric), curves: vec![iso], ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Top), curves: vec![top], ..Default::default() },
+            ],
+        };
+        let svg = sheet.to_svg(1200, 800).unwrap();
+
+        let transform_after = |label: &str| -> (f64, f64, f64) {
+            let label_marker = format!(">{label}</text>");
+            let label_at = svg.find(&label_marker).unwrap();
+            let remainder = &svg[label_at + label_marker.len()..];
+            let transform_at = remainder.find("<g transform=\\"translate(").unwrap();
+            let transform = &remainder[transform_at..];
+            let translate_start = transform.find("translate(").unwrap() + "translate(".len();
+            let translate_end = transform[translate_start..].find(')').unwrap() + translate_start;
+            let mut xy = transform[translate_start..translate_end].split_whitespace();
+            let x = xy.next().unwrap().parse::<f64>().unwrap();
+            let y = xy.next().unwrap().parse::<f64>().unwrap();
+            let scale_start = transform.find("scale(").unwrap() + "scale(".len();
+            let scale_end = transform[scale_start..].find(')').unwrap() + scale_start;
+            let mut scales = transform[scale_start..scale_end].split_whitespace();
+            let scale = scales.next().unwrap().parse::<f64>().unwrap();
+            let inverse_scale = scales.next().unwrap().parse::<f64>().unwrap();
+            assert!((scale + inverse_scale).abs() < 1.0e-9);
+            (x, y, scale)
+        };
+
+        let (top_x, top_y, top_scale) = transform_after("俯视图");
+        let (front_x, front_y, front_scale) = transform_after("主视图");
+        let (right_x, right_y, right_scale) = transform_after("右视图");
+        let (iso_x, iso_y, iso_scale) = transform_after("等轴测");
+
+        assert_eq!(top_x, front_x, "Top and Front must share the X-axis origin");
+        assert_eq!(front_y, right_y, "Front and Right must share the Z-axis origin");
+        assert_eq!(top_scale, front_scale);
+        assert_eq!(front_scale, right_scale);
+        assert_eq!(right_scale, iso_scale, "all four views must use one drawing scale");
+        assert!(top_y < front_y, "Top must be above Front");
+        assert!(iso_x > top_x && iso_y < right_y, "Isometric must occupy the upper-right cell");
+    }
+
+    #[test]
     fn invalid_tolerance_is_rejected() {
         let tolerance = DrawingTolerance { endpoint_mm: 0.0, ..Default::default() };
         assert!(tolerance.validate().is_err());
