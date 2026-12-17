@@ -74,19 +74,32 @@ pub fn project(
     let mut cursor = 3usize;
     while cursor < raw.len() {
         if raw.len() - cursor < 4 { return Err("OCCT HLR returned a truncated curve header".into()); }
-        let kind = raw[cursor] as u8; cursor += 1;
-        let source_index = raw[cursor] as usize; cursor += 1;
-        let class = match raw[cursor] as u8 {
+        let kind_value = raw[cursor]; cursor += 1;
+        let source_index_value = raw[cursor]; cursor += 1;
+        let class_value = raw[cursor]; cursor += 1;
+        let count_value = raw[cursor]; cursor += 1;
+        if !kind_value.is_finite() || kind_value.fract() != 0.0 || !(0.0..=1.0).contains(&kind_value)
+            || !source_index_value.is_finite() || source_index_value < 0.0
+            || source_index_value.fract() != 0.0 || source_index_value > usize::MAX as f64
+            || !count_value.is_finite() || count_value < 2.0
+            || count_value.fract() != 0.0 || count_value > usize::MAX as f64
+        {
+            return Err("OCCT HLR returned invalid source identity or point count".into());
+        }
+        let kind = kind_value as u8;
+        let source_index = source_index_value as usize;
+        let class = match class_value as u8 {
             0 => CurveClass::VisibleSharp,
             1 => CurveClass::HiddenSharp,
             2 => CurveClass::VisibleSmooth,
             3 => CurveClass::VisibleOutline,
             4 => CurveClass::HiddenOutline,
             value => return Err(format!("OCCT HLR returned unknown curve class {value}")),
-        }; cursor += 1;
-        let count = raw[cursor] as usize; cursor += 1;
-        if kind > 1 || count < 2 || raw.len() - cursor < count * 2 {
-            return Err("OCCT HLR returned invalid source identity or point count".into());
+        };
+        let count = count_value as usize;
+        let source_limit = if kind == 0 { source_edge_count } else { source_face_count };
+        if source_index >= source_limit || count > (raw.len() - cursor) / 2 {
+            return Err("OCCT HLR returned out-of-range source index or truncated point data".into());
         }
         let mut points = Vec::with_capacity(count);
         for pair in raw[cursor..cursor + count * 2].chunks_exact(2) {
