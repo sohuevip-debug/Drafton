@@ -2626,6 +2626,7 @@ impl MyCadApp {
             let edge_ids = self.resolve_highlight_edge_ids(*model_index, *geometry_id, source_edges.iter().copied());
             face_count += face_ids.len();
             edge_count += edge_ids.len();
+            let has_exact_ids = !face_ids.is_empty() || !edge_ids.is_empty();
             if !face_ids.is_empty() {
                 self.feature_highlight_face_ids.entry(*model_index).or_default().extend(face_ids);
             }
@@ -2635,7 +2636,7 @@ impl MyCadApp {
                 }
                 self.display_mode = DisplayMode::ShadedWithEdges;
             }
-            if face_ids.is_empty() && edge_ids.is_empty() {
+            if !has_exact_ids {
                 self.feature_highlight_models.insert(*model_index);
             }
         }
