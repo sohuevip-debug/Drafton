@@ -570,16 +570,16 @@ fn edge_use_counts_by_face(
     let mut counts = BTreeMap::new();
     for face in &brep.faces {
         let loops: Vec<_> = brep.loops.iter().filter(|item| item.face == face.id).collect();
-        if !loops.is_empty() {
-            for boundary_loop in loops {
-                for coedge_id in &boundary_loop.coedges {
-                    if let Some(coedge) = brep.coedges.iter().find(|item| item.id == *coedge_id) {
-                        *counts.entry((face.id, coedge.edge)).or_insert(0) += 1;
-                    }
+        let mut used_coedge_data = false;
+        for boundary_loop in loops {
+            for coedge_id in &boundary_loop.coedges {
+                if let Some(coedge) = brep.coedges.iter().find(|item| item.id == *coedge_id) {
+                    *counts.entry((face.id, coedge.edge)).or_insert(0) += 1;
+                    used_coedge_data = true;
                 }
             }
-            continue;
         }
+        if used_coedge_data { continue; }
         for wire_id in &face.wires {
             let Some(wire) = brep.wires.iter().find(|wire| wire.id == *wire_id) else { continue };
             if wire.edge_uses.is_empty() {
