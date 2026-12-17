@@ -2321,7 +2321,10 @@ impl MyCadApp {
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
+        self.selected_feature_result = None;
+        self.selected_topology_entity = None;
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
