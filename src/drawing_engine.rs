@@ -65,6 +65,19 @@ impl DrawingSheet {
         if self.views.is_empty() {
             return Err("没有可导出的工程视图。".into());
         }
+        let required_views = [
+            ProjectionView::Front,
+            ProjectionView::Top,
+            ProjectionView::Right,
+            ProjectionView::Isometric,
+        ];
+        if self.views.len() != required_views.len()
+            || required_views.iter().any(|required| {
+                self.views.iter().filter(|view| view.view == Some(*required)).count() != 1
+            })
+        {
+            return Err("工程图必须且只能包含主视、俯视、右视和等轴测四个视图。".into());
+        }
         let cell_w = width as f64 / 2.0;
         let cell_h = height as f64 / 2.0;
         let mut svg = format!(
