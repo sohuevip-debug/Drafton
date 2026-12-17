@@ -2193,9 +2193,12 @@ impl MyCadApp {
                             let projection_inputs = projection_views.iter()
                                 .map(|projection| (projection.view, projection.curves.clone()))
                                 .collect::<Vec<_>>();
-                            let annotations = feature_recognition::build_drawing_annotation_candidates(
+                            let mut annotations = feature_recognition::build_drawing_annotation_candidates(
                                 &recognition.features, &projection_inputs,
                             );
+                            annotations.extend(feature_recognition::build_overall_dimension_candidates(
+                                brep, unit_scale, &projection_inputs,
+                            ));
                             let mut projection_views = projection_views;
                             for projection in &mut projection_views {
                                 projection.annotations = annotations.iter()
