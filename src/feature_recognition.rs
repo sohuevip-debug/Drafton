@@ -130,6 +130,60 @@ pub fn family_label(family: &str) -> &str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundaryContinuity {
+    Tangent,
+    Corner,
+    Unknown,
+    Branched,
+}
+
+impl BoundaryContinuity {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tangent => "切向连续",
+            Self::Corner => "存在转角",
+            Self::Unknown => "连续性未知",
+            Self::Branched => "边界存在分叉",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransitionBoundaryChain {
+    pub edge_ids: Vec<TopologyId>,
+    pub start_vertex: Option<TopologyId>,
+    pub end_vertex: Option<TopologyId>,
+    pub closed: bool,
+    pub continuity: BoundaryContinuity,
+    pub junction_count: usize,
+    pub unknown_junction_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeatureRelationKind {
+    HolePattern,
+    CoaxialHoleAxis,
+    TurnedStepProfile,
+}
+
+impl FeatureRelationKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::HolePattern => "孔阵列成员",
+            Self::CoaxialHoleAxis => "同轴孔组",
+            Self::TurnedStepProfile => "同轴阶梯轮廓",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeatureRelation {
+    pub kind: FeatureRelationKind,
+    pub related_feature_indices: Vec<usize>,
+    pub detail: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct RecognizedFeature {
     pub family: String,
@@ -139,6 +193,14 @@ pub struct RecognizedFeature {
     pub constituent_face_indices: Vec<usize>,
     pub defining_faces: Vec<TopologyId>,
     pub constituent_faces: Vec<TopologyId>,
+    /// Edge indices in the exact Haecceity/Quiddity edge order, when published by a record.
+    pub defining_edge_indices: Vec<usize>,
+    pub defining_edges: Vec<TopologyId>,
+    /// Edges separating the recognised treatment face set from its support geometry.
+    pub boundary_edges: Vec<TopologyId>,
+    pub boundary_chains: Vec<TransitionBoundaryChain>,
+    /// Cross-record links (pattern membership, common drilling axis, turned profile).
+    pub relations: Vec<FeatureRelation>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -344,27 +406,78 @@ fn recognize_part(
         edge_adjacencies: BTreeMap::new(),
     };
 
-    for record in evidence.features {
+    let edge_ids = source_brep.map(|brep| brep.edges.iter().map(|edge| edge.id).collect::<Vec<_>>());
+    let mut evidence_to_result = HashMap::<usize, usize>::new();
+    let mut pending_members = Vec::<(usize, Vec<usize>)>::new();
+    for (evidence_index, record) in evidence.features.iter().enumerate() {
         // Refusals are diagnostic evidence, not accepted feature detections.
         if record.family.contains("refusal") || record.record.get("reason").is_some() {
             continue;
         }
-        let defining_face_indices = record.defining_faces;
-        let constituent_face_indices = record.constituent_faces;
+        let defining_face_indices = record.defining_faces.clone();
+        let constituent_face_indices = record.constituent_faces.clone();
         let defining_faces = face_ids.as_deref()
             .map(|ids| map_face_indices(&defining_face_indices, ids)).unwrap_or_default();
         let constituent_faces = face_ids.as_deref()
             .map(|ids| map_face_indices(&constituent_face_indices, ids)).unwrap_or_default();
+        let defining_edge_indices = record.record.get("edges")
+            .and_then(Value::as_array)
+            .into_iter().flatten()
+            .filter_map(Value::as_u64)
+            .filter_map(|index| usize::try_from(index).ok())
+            .collect::<Vec<_>>();
+        let defining_edges = edge_ids.as_deref()
+            .map(|ids| map_edge_indices(&defining_edge_indices, ids)).unwrap_or_default();
+        let mut treatment_faces = defining_faces.iter()
+            .chain(constituent_faces.iter()).copied().collect::<BTreeSet<_>>();
+        let is_transition = matches!(
+            record.family,
+            "fillets" | "blends" | "fillet_chains" | "fillet_groups"
+                | "chamfers" | "oriented_chamfers" | "internal_bevels"
+        );
+        let boundary_chains = if is_transition {
+            source_brep.map(|brep| transition_boundary_chains(brep, &treatment_faces))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let boundary_edges = boundary_chains.iter()
+            .flat_map(|chain| chain.edge_ids.iter().copied())
+            .collect::<BTreeSet<_>>().into_iter().collect();
+        let result_index = result.features.len();
+        evidence_to_result.insert(evidence_index, result_index);
+        pending_members.push((result_index, record.members.clone()));
         result.features.push(RecognizedFeature {
             family: record.family.to_string(),
             category: FeatureCategory::from_family(record.family),
-            parameters: record.record,
+            parameters: record.record.clone(),
             defining_face_indices,
             constituent_face_indices,
             defining_faces,
             constituent_faces,
+            defining_edge_indices,
+            defining_edges,
+            boundary_edges,
+            boundary_chains,
+            relations: Vec::new(),
         });
+        treatment_faces.clear();
     }
+    for (result_index, evidence_members) in pending_members {
+        let mut related = evidence_members.iter()
+            .filter_map(|index| evidence_to_result.get(index).copied())
+            .collect::<Vec<_>>();
+        related.sort_unstable();
+        related.dedup();
+        if !related.is_empty() {
+            result.features[result_index].relations.push(FeatureRelation {
+                kind: FeatureRelationKind::HolePattern,
+                related_feature_indices: related,
+                detail: "成员关系来自 Quiddity 的已接受阵列记录，不通过空间邻近猜测。".into(),
+            });
+        }
+    }
+    derive_cross_face_relations(&mut result.features);
 
     if !evidence.rejected_candidates.is_empty() {
         result.diagnostics.push(format!(
@@ -387,6 +500,310 @@ fn recognize_part(
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
     }
     Ok(result)
+}
+
+fn map_edge_indices(indices: &[usize], edge_ids: &[TopologyId]) -> Vec<TopologyId> {
+    let mut ids = indices.iter().filter_map(|index| edge_ids.get(*index).copied()).collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+fn vector_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn vector_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn vector_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn vector_unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = vector_dot(v, v).sqrt();
+    (length.is_finite() && length > 1.0e-12).then(|| v.map(|value| value / length))
+}
+
+fn boundary_tangent_at_vertex(
+    brep: &BRepTopology,
+    edge: &cad_ir::topology::BRepEdge,
+    vertex_id: TopologyId,
+) -> Option<[f64; 3]> {
+    let vertex = brep.vertices.iter().find(|vertex| vertex.id == vertex_id)?;
+    let point = vertex.point.0;
+    let tangent = match &edge.curve {
+        CurveGeometry::Line { direction, .. } => direction.0,
+        CurveGeometry::Circle { center, axis, .. } => {
+            vector_cross(axis.0, vector_sub(point, center.0))
+        }
+        // Ellipse's major direction and B-spline derivatives are not present in this
+        // kernel-neutral edge descriptor. Never infer continuity from control polygons.
+        CurveGeometry::Ellipse { .. }
+        | CurveGeometry::BSpline(_)
+        | CurveGeometry::Other { .. } => return None,
+    };
+    vector_unit(tangent)
+}
+
+fn edge_use_counts_by_face(
+    brep: &BRepTopology,
+) -> BTreeMap<(TopologyId, TopologyId), usize> {
+    let mut counts = BTreeMap::new();
+    for face in &brep.faces {
+        let loops: Vec<_> = brep.loops.iter().filter(|item| item.face == face.id).collect();
+        if !loops.is_empty() {
+            for boundary_loop in loops {
+                for coedge_id in &boundary_loop.coedges {
+                    if let Some(coedge) = brep.coedges.iter().find(|item| item.id == *coedge_id) {
+                        *counts.entry((face.id, coedge.edge)).or_insert(0) += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        for wire_id in &face.wires {
+            let Some(wire) = brep.wires.iter().find(|wire| wire.id == *wire_id) else { continue };
+            if wire.edge_uses.is_empty() {
+                for edge in &wire.edges {
+                    *counts.entry((face.id, *edge)).or_insert(0) += 1;
+                }
+            } else {
+                for edge_use in &wire.edge_uses {
+                    *counts.entry((face.id, edge_use.edge)).or_insert(0) += 1;
+                }
+            }
+        }
+        if face.wires.is_empty() {
+            for edge_curve in &face.edge_curves {
+                *counts.entry((face.id, edge_curve.edge)).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
+fn transition_boundary_chains(
+    brep: &BRepTopology,
+    treatment_faces: &BTreeSet<TopologyId>,
+) -> Vec<TransitionBoundaryChain> {
+    if treatment_faces.is_empty() { return Vec::new(); }
+    let edge_by_id: HashMap<_, _> = brep.edges.iter().map(|edge| (edge.id, edge)).collect();
+    let use_counts = edge_use_counts_by_face(brep);
+    let mut edge_ends = BTreeMap::<TopologyId, (TopologyId, TopologyId)>::new();
+    for incidence in brep.edge_incidence() {
+        if incidence.faces.len() > 2 || incidence.faces.is_empty() { continue; }
+        let feature_faces = incidence.faces.iter()
+            .filter(|face| treatment_faces.contains(face)).copied().collect::<Vec<_>>();
+        if feature_faces.len() != 1 { continue; }
+        let feature_face = feature_faces[0];
+        // A repeated use on one face is normally a periodic seam, not a treatment boundary.
+        if use_counts.get(&(feature_face, incidence.edge)).copied().unwrap_or(1) > 1 {
+            continue;
+        }
+        let Some(edge) = edge_by_id.get(&incidence.edge) else { continue };
+        let [a, b] = edge.vertices.as_slice() else { continue };
+        if a == b { continue; }
+        edge_ends.insert(incidence.edge, (*a, *b));
+    }
+    if edge_ends.is_empty() { return Vec::new(); }
+
+    let mut vertex_edges = BTreeMap::<TopologyId, Vec<TopologyId>>::new();
+    for (edge_id, (a, b)) in &edge_ends {
+        vertex_edges.entry(*a).or_default().push(*edge_id);
+        vertex_edges.entry(*b).or_default().push(*edge_id);
+    }
+    for edges in vertex_edges.values_mut() { edges.sort_unstable(); }
+
+    let mut remaining: BTreeSet<_> = edge_ends.keys().copied().collect();
+    let mut chains = Vec::new();
+    while let Some(seed) = remaining.pop_first() {
+        let mut component = BTreeSet::from([seed]);
+        let mut stack = vec![seed];
+        while let Some(edge_id) = stack.pop() {
+            let Some((a, b)) = edge_ends.get(&edge_id).copied() else { continue };
+            for vertex in [a, b] {
+                if let Some(adjacent) = vertex_edges.get(&vertex) {
+                    for neighbour in adjacent {
+                        if remaining.remove(neighbour) {
+                            component.insert(*neighbour);
+                            stack.push(*neighbour);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut degree = BTreeMap::<TopologyId, usize>::new();
+        for edge_id in &component {
+            if let Some((a, b)) = edge_ends.get(edge_id) {
+                *degree.entry(*a).or_default() += 1;
+                *degree.entry(*b).or_default() += 1;
+            }
+        }
+        let branched = degree.values().any(|degree| *degree > 2);
+        let closed = !branched && !degree.is_empty() && degree.values().all(|degree| *degree == 2);
+        let start = degree.iter().find_map(|(vertex, degree)| (*degree == 1).then_some(*vertex))
+            .or_else(|| degree.keys().next().copied());
+        let mut ordered_edges = Vec::with_capacity(component.len());
+        let mut current = start;
+        let mut used = BTreeSet::new();
+        while let Some(vertex) = current {
+            let next = vertex_edges.get(&vertex).into_iter().flatten()
+                .filter(|edge| component.contains(edge) && !used.contains(edge))
+                .copied().min();
+            let Some(edge_id) = next else { break };
+            used.insert(edge_id);
+            ordered_edges.push(edge_id);
+            let (a, b) = edge_ends[&edge_id];
+            current = Some(if a == vertex { b } else { a });
+        }
+        if ordered_edges.len() != component.len() {
+            ordered_edges.extend(component.iter().filter(|edge| !used.contains(edge)).copied());
+        }
+        let end = current;
+        let mut corner = false;
+        let mut unknown = 0usize;
+        let mut junctions = Vec::new();
+        for pair in ordered_edges.windows(2) {
+            let (a0, a1) = edge_ends[&pair[0]];
+            let (b0, b1) = edge_ends[&pair[1]];
+            let shared = [a0, a1].into_iter().find(|vertex| *vertex == b0 || *vertex == b1);
+            let Some(vertex) = shared else { unknown += 1; continue };
+            junctions.push(vertex);
+            let (Some(first_edge), Some(second_edge)) = (edge_by_id.get(&pair[0]), edge_by_id.get(&pair[1])) else {
+                unknown += 1; continue;
+            };
+            let (Some(first_tangent), Some(second_tangent)) = (
+                boundary_tangent_at_vertex(brep, first_edge, vertex),
+                boundary_tangent_at_vertex(brep, second_edge, vertex),
+            ) else { unknown += 1; continue };
+            if 1.0 - vector_dot(first_tangent, second_tangent).abs() > 1.0e-5 {
+                corner = true;
+            }
+        }
+        if closed && ordered_edges.len() > 2 {
+            let first = ordered_edges[0];
+            let last = *ordered_edges.last().unwrap();
+            let (a0, a1) = edge_ends[&first];
+            let (b0, b1) = edge_ends[&last];
+            if let Some(vertex) = [a0, a1].into_iter().find(|vertex| *vertex == b0 || *vertex == b1) {
+                junctions.push(vertex);
+                let tangents = (
+                    boundary_tangent_at_vertex(brep, edge_by_id[&first], vertex),
+                    boundary_tangent_at_vertex(brep, edge_by_id[&last], vertex),
+                );
+                match tangents {
+                    (Some(a), Some(b)) if 1.0 - vector_dot(a, b).abs() <= 1.0e-5 => {},
+                    (Some(_), Some(_)) => corner = true,
+                    _ => unknown += 1,
+                }
+            } else {
+                unknown += 1;
+            }
+        }
+        let continuity = if branched {
+            BoundaryContinuity::Branched
+        } else if corner {
+            BoundaryContinuity::Corner
+        } else if unknown > 0 {
+            BoundaryContinuity::Unknown
+        } else if !junctions.is_empty() {
+            BoundaryContinuity::Tangent
+        } else {
+            BoundaryContinuity::Unknown
+        };
+        chains.push(TransitionBoundaryChain {
+            edge_ids: ordered_edges,
+            start_vertex: start,
+            end_vertex: if closed { start } else { end },
+            closed,
+            continuity,
+            junction_count: junctions.len(),
+            unknown_junction_count: unknown,
+        });
+    }
+    chains.sort_by(|a, b| b.edge_ids.len().cmp(&a.edge_ids.len())
+        .then(a.edge_ids.first().cmp(&b.edge_ids.first())));
+    chains
+}
+
+fn json_vec3(value: Option<&Value>) -> Option<[f64; 3]> {
+    let values = value?.as_array()?;
+    let point = [
+        values.first()?.as_f64()?,
+        values.get(1)?.as_f64()?,
+        values.get(2)?.as_f64()?,
+    ];
+    point.iter().all(|value| value.is_finite()).then_some(point)
+}
+
+fn hole_axis_line(feature: &RecognizedFeature) -> Option<([f64; 3], [f64; 3])> {
+    let mut direction = vector_unit(json_vec3(feature.parameters.get("axis"))?)?;
+    let location = json_vec3(feature.parameters.get("location"))?;
+    if let Some(component) = direction.iter().find(|component| component.abs() > 1.0e-9) {
+        if *component < 0.0 { direction = direction.map(|value| -value); }
+    }
+    Some((location, direction))
+}
+
+fn same_axis_line(
+    a: ([f64; 3], [f64; 3]),
+    b: ([f64; 3], [f64; 3]),
+) -> bool {
+    vector_dot(a.1, b.1).abs() >= 1.0 - 1.0e-6
+        && vector_dot(vector_cross(vector_sub(b.0, a.0), a.1),
+            vector_cross(vector_sub(b.0, a.0), a.1)).sqrt() <= 1.0e-3
+}
+
+fn derive_cross_face_relations(features: &mut [RecognizedFeature]) {
+    // Coaxial holes are grouped by their complete axis line, not by parallel direction alone.
+    let holes: Vec<_> = features.iter().enumerate()
+        .filter(|(_, feature)| feature.family == "holes")
+        .filter_map(|(index, feature)| hole_axis_line(feature).map(|line| (index, line)))
+        .collect();
+    let mut ungrouped: BTreeSet<_> = holes.iter().map(|(index, _)| *index).collect();
+    while let Some(first) = ungrouped.pop_first() {
+        let Some((_, first_line)) = holes.iter().find(|(index, _)| *index == first) else { continue };
+        let members = holes.iter().filter_map(|(index, line)| {
+            (*index == first || (ungrouped.contains(index) && same_axis_line(*first_line, *line)))
+                .then_some(*index)
+        }).collect::<Vec<_>>();
+        if members.len() < 2 { continue; }
+        for index in &members { ungrouped.remove(index); }
+        for index in &members {
+            let related = members.iter().filter(|other| *other != index).copied().collect();
+            features[*index].relations.push(FeatureRelation {
+                kind: FeatureRelationKind::CoaxialHoleAxis,
+                related_feature_indices: related,
+                detail: format!("{} 个已接受孔特征的轴线重合；线距容差 0.001 mm。", members.len()),
+            });
+        }
+    }
+
+    // A turned profile key is Quiddity's proof that the axial steps belong to one profile.
+    let mut profiles = HashMap::<String, Vec<usize>>::new();
+    for (index, feature) in features.iter().enumerate() {
+        if feature.family != "turned_steps" { continue; }
+        let Some(profile) = feature.parameters.get("profile").filter(|value| !value.is_null()) else { continue };
+        if let Ok(key) = serde_json::to_string(profile) {
+            profiles.entry(key).or_default().push(index);
+        }
+    }
+    for members in profiles.into_values().filter(|members| members.len() > 1) {
+        for index in &members {
+            features[*index].relations.push(FeatureRelation {
+                kind: FeatureRelationKind::TurnedStepProfile,
+                related_feature_indices: members.iter().filter(|other| *other != index).copied().collect(),
+                detail: format!("{} 个阶梯段共享 Quiddity 的同一回转轮廓证据。", members.len()),
+            });
+        }
+    }
 }
 
 fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary {
