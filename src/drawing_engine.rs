@@ -1,0 +1,367 @@
+//! Drafton drawing engine: deterministic post-processing and boundary reconstruction
+//! for exact B-Rep HLR output. The HLR provider is kept behind this module so an
+//! OCCT-backed provider can replace the current Haecceity/Draftwright-compatible
+//! provider without changing drawing documents or downstream geometry identity.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::feature_recognition::{
+    project_brep_views_with_source, BRepProjectedCurve, ProjectionSource, ProjectionView,
+};
+use cad_ir::topology::{BRepTopology, TopologyId};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DrawingLineClass {
+    VisibleOutline,
+    VisibleSmooth,
+    VisibleOther,
+    Hidden,
+}
+
+#[derive(Clone, Debug)]
+pub struct DrawingCurve {
+    pub source: ProjectionSource,
+    pub source_topology_ids: Vec<TopologyId>,
+    pub view: ProjectionView,
+    pub line_class: DrawingLineClass,
+    pub points: Vec<[f64; 2]>,
+    pub original_segment_count: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DrawingDiagnostics {
+    pub input_curves: usize,
+    pub output_curves: usize,
+    pub removed_duplicates: usize,
+    pub removed_degenerate: usize,
+    pub snapped_endpoints: usize,
+    pub closed_loops: usize,
+    pub open_chains: usize,
+    pub branched_nodes: usize,
+    pub messages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DrawingView {
+    pub view: Option<ProjectionView>,
+    pub curves: Vec<DrawingCurve>,
+    pub closed_loops: Vec<Vec<usize>>,
+    pub diagnostics: DrawingDiagnostics,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DrawingSheet {
+    pub views: Vec<DrawingView>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DrawingTolerance {
+    /// Linear tolerance in millimetres. This is a drawing/topology joining
+    /// tolerance, not a licence to alter the source B-Rep.
+    pub endpoint_mm: f64,
+    /// Segments shorter than this are discarded as projection noise.
+    pub minimum_segment_mm: f64,
+    /// Quantisation tolerance used only for deterministic duplicate detection.
+    pub duplicate_mm: f64,
+}
+
+impl Default for DrawingTolerance {
+    fn default() -> Self {
+        Self {
+            endpoint_mm: 1.0e-3,
+            minimum_segment_mm: 1.0e-5,
+            duplicate_mm: 1.0e-5,
+        }
+    }
+}
+
+impl DrawingTolerance {
+    pub fn validate(self) -> Result<Self, String> {
+        for (name, value) in [
+            ("endpoint_mm", self.endpoint_mm),
+            ("minimum_segment_mm", self.minimum_segment_mm),
+            ("duplicate_mm", self.duplicate_mm),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("绘图容差 {name} 必须是有限正数。"));
+            }
+        }
+        if self.minimum_segment_mm > self.endpoint_mm {
+            return Err("最短线段阈值不能大于端点合并容差。".into());
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct PointKey(i64, i64);
+
+fn point_key(point: [f64; 2], tolerance: f64) -> Result<PointKey, String> {
+    if !point[0].is_finite() || !point[1].is_finite() {
+        return Err("投影曲线包含非有限坐标。".into());
+    }
+    let x = (point[0] / tolerance).round();
+    let y = (point[1] / tolerance).round();
+    if x < i64::MIN as f64 || x > i64::MAX as f64
+        || y < i64::MIN as f64 || y > i64::MAX as f64
+    {
+        return Err("投影坐标超出绘图量化索引范围。".into());
+    }
+    Ok(PointKey(x as i64, y as i64))
+}
+
+fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn canonical_polyline_key(points: &[[f64; 2]], tolerance: f64) -> Result<Vec<PointKey>, String> {
+    let forward = points.iter().map(|p| point_key(*p, tolerance)).collect::<Result<Vec<_>, _>>()?;
+    let reverse = forward.iter().rev().copied().collect::<Vec<_>>();
+    Ok(if reverse < forward { reverse } else { forward })
+}
+
+fn classify(curve: &BRepProjectedCurve) -> DrawingLineClass {
+    if !curve.visible {
+        return DrawingLineClass::Hidden;
+    }
+    // Haecceity exposes the HLR category as a typed enum. Keep the provider's
+    // category in the diagnostic spelling rather than assuming variant names
+    // across compatible Haecceity releases.
+    let class = format!("{:?}", curve.class).to_ascii_lowercase();
+    if class.contains("smooth") || class.contains("tangent") || class.contains("rg1") {
+        DrawingLineClass::VisibleSmooth
+    } else if class.contains("silhouette") || class.contains("outline") || class.contains("sharp") {
+        DrawingLineClass::VisibleOutline
+    } else {
+        DrawingLineClass::VisibleOther
+    }
+}
+
+fn source_ids(source: ProjectionSource) -> Vec<TopologyId> {
+    match source {
+        ProjectionSource::Edge(id) | ProjectionSource::Face(id) => vec![id],
+    }
+}
+
+/// Convert a source B-Rep into all four engineering views. Source units must be
+/// known; no unit guessing or mesh fallback is permitted.
+pub fn project_sheet(
+    brep: &BRepTopology,
+    unit_scale_to_mm: f64,
+    tolerance: DrawingTolerance,
+) -> Result<DrawingSheet, String> {
+    let tolerance = tolerance.validate()?;
+    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
+        return Err("工程投影要求已确认的长度单位，拒绝猜测比例。".into());
+    }
+    let projected = project_brep_views_with_source(
+        brep,
+        unit_scale_to_mm,
+        &ProjectionView::ALL,
+    )?;
+    let mut sheet = DrawingSheet::default();
+    for (view, curves) in projected {
+        let (curves, diagnostics) = clean_curves(curves, view, tolerance)?;
+        let (closed_loops, open_chains, branched_nodes) =
+            find_closed_loops(&curves, tolerance.endpoint_mm)?;
+        let mut diagnostics = diagnostics;
+        diagnostics.closed_loops = closed_loops.len();
+        diagnostics.open_chains = open_chains;
+        diagnostics.branched_nodes = branched_nodes;
+        if branched_nodes > 0 {
+            diagnostics.messages.push(format!(
+                "{} 存在 {branched_nodes} 个分叉节点；这些区域不会被强行拼成闭环。",
+                view.label()
+            ));
+        }
+        sheet.views.push(DrawingView {
+            view: Some(view),
+            curves,
+            closed_loops,
+            diagnostics,
+        });
+    }
+    Ok(sheet)
+}
+
+/// Remove zero-length fragments and duplicate projected polylines while preserving
+/// visibility class and source topology. Reversed duplicates are treated as equal.
+pub fn clean_curves(
+    input: Vec<BRepProjectedCurve>,
+    view: ProjectionView,
+    tolerance: DrawingTolerance,
+) -> Result<(Vec<DrawingCurve>, DrawingDiagnostics), String> {
+    let tolerance = tolerance.validate()?;
+    let mut diagnostics = DrawingDiagnostics {
+        input_curves: input.len(),
+        ..Default::default()
+    };
+    let mut seen = BTreeSet::<(DrawingLineClass, Vec<PointKey>)>::new();
+    let mut output = Vec::with_capacity(input.len());
+
+    for curve in input {
+        if curve.points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+            return Err(format!("投影源 {:?} 包含 NaN/Inf 坐标。", curve.source));
+        }
+        let mut points = Vec::with_capacity(curve.points.len());
+        for point in curve.points {
+            if points.last().is_none_or(|last| distance(*last, point) >= tolerance.minimum_segment_mm) {
+                points.push(point);
+            }
+        }
+        if points.len() < 2 || points.windows(2).all(|pair| distance(pair[0], pair[1]) < tolerance.minimum_segment_mm) {
+            diagnostics.removed_degenerate += 1;
+            continue;
+        }
+        let class = classify(&curve);
+        let key = canonical_polyline_key(&points, tolerance.duplicate_mm)?;
+        if !seen.insert((class, key)) {
+            diagnostics.removed_duplicates += 1;
+            continue;
+        }
+        output.push(DrawingCurve {
+            source: curve.source,
+            source_topology_ids: source_ids(curve.source),
+            view,
+            line_class: class,
+            points,
+            original_segment_count: 1,
+        });
+    }
+    diagnostics.output_curves = output.len();
+    Ok((output, diagnostics))
+}
+
+/// EdgeWalker-style boundary reconstruction. Only degree-2 connected components
+/// are accepted as unambiguous closed loops. Open, branched and non-manifold
+/// components are counted and left untouched for diagnostics.
+pub fn find_closed_loops(
+    curves: &[DrawingCurve],
+    endpoint_tolerance_mm: f64,
+) -> Result<(Vec<Vec<usize>>, usize, usize), String> {
+    if !endpoint_tolerance_mm.is_finite() || endpoint_tolerance_mm <= 0.0 {
+        return Err("EdgeWalker 端点容差必须是有限正数。".into());
+    }
+    let mut adjacency = HashMap::<PointKey, Vec<usize>>::new();
+    let mut endpoints = Vec::with_capacity(curves.len());
+    for (index, curve) in curves.iter().enumerate() {
+        let (Some(first), Some(last)) = (curve.points.first(), curve.points.last()) else {
+            continue;
+        };
+        let a = point_key(*first, endpoint_tolerance_mm)?;
+        let b = point_key(*last, endpoint_tolerance_mm)?;
+        endpoints.push((a, b));
+        adjacency.entry(a).or_default().push(index);
+        adjacency.entry(b).or_default().push(index);
+    }
+
+    let mut branched_nodes = adjacency.values().filter(|edges| edges.len() > 2).count();
+    let mut visited = BTreeSet::<usize>::new();
+    let mut loops = Vec::new();
+    let mut open_chains = 0usize;
+
+    for seed in 0..endpoints.len() {
+        if visited.contains(&seed) { continue; }
+        let mut component = Vec::new();
+        let mut stack = vec![seed];
+        let mut component_nodes = BTreeSet::new();
+        while let Some(edge) = stack.pop() {
+            if !visited.insert(edge) { continue; }
+            component.push(edge);
+            let (a, b) = endpoints[edge];
+            for node in [a, b] {
+                component_nodes.insert(node);
+                if let Some(neighbours) = adjacency.get(&node) {
+                    for neighbour in neighbours {
+                        if !visited.contains(neighbour) { stack.push(*neighbour); }
+                    }
+                }
+            }
+        }
+        let has_branch = component_nodes.iter().any(|node| adjacency.get(node).is_some_and(|edges| edges.len() > 2));
+        let all_degree_two = component_nodes.iter().all(|node| adjacency.get(node).is_some_and(|edges| edges.len() == 2));
+        let connected = component.len() >= 2;
+        if has_branch {
+            continue;
+        }
+        if !connected || !all_degree_two {
+            open_chains += 1;
+            continue;
+        }
+        // Confirm a single cycle, not two disjoint cycles joined by duplicate
+        // endpoint keys or malformed incidence.
+        let mut ordered = Vec::with_capacity(component.len());
+        let mut current_edge = component[0];
+        let start_node = endpoints[current_edge].0;
+        let mut current_node = start_node;
+        loop {
+            ordered.push(current_edge);
+            let (a, b) = endpoints[current_edge];
+            current_node = if a == current_node { b } else if b == current_node { a } else { break };
+            if current_node == start_node { break; }
+            let Some(next) = adjacency.get(&current_node).and_then(|edges| edges.iter().copied().find(|edge| *edge != current_edge && !ordered.contains(edge))) else {
+                break;
+            };
+            current_edge = next;
+        }
+        if current_node == start_node && ordered.len() == component.len() {
+            loops.push(ordered);
+        } else {
+            open_chains += 1;
+        }
+    }
+    // Keep the diagnostic count explicit even though branch components are not
+    // considered open chains.
+    branched_nodes = branched_nodes.max(0);
+    Ok((loops, open_chains, branched_nodes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn curve(points: &[[f64; 2]]) -> DrawingCurve {
+        DrawingCurve {
+            source: ProjectionSource::Edge(TopologyId(1)),
+            source_topology_ids: vec![TopologyId(1)],
+            view: ProjectionView::Front,
+            line_class: DrawingLineClass::VisibleOutline,
+            points: points.to_vec(),
+            original_segment_count: 1,
+        }
+    }
+
+    #[test]
+    fn edge_walker_finds_closed_square_and_keeps_open_chain_separate() {
+        let curves = vec![
+            curve(&[[0.0, 0.0], [1.0, 0.0]]),
+            curve(&[[1.0, 0.0], [1.0, 1.0]]),
+            curve(&[[1.0, 1.0], [0.0, 1.0]]),
+            curve(&[[0.0, 1.0], [0.0, 0.0]]),
+            curve(&[[2.0, 0.0], [3.0, 0.0]]),
+        ];
+        let (loops, open, branches) = find_closed_loops(&curves, 1.0e-6).unwrap();
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].len(), 4);
+        assert_eq!(open, 1);
+        assert_eq!(branches, 0);
+    }
+
+    #[test]
+    fn edge_walker_refuses_branched_component() {
+        let curves = vec![
+            curve(&[[0.0, 0.0], [1.0, 0.0]]),
+            curve(&[[1.0, 0.0], [0.0, 1.0]]),
+            curve(&[[1.0, 0.0], [1.0, 1.0]]),
+        ];
+        let (loops, _open, branches) = find_closed_loops(&curves, 1.0e-6).unwrap();
+        assert!(loops.is_empty());
+        assert_eq!(branches, 1);
+    }
+
+    #[test]
+    fn invalid_tolerance_is_rejected() {
+        let tolerance = DrawingTolerance { endpoint_mm: 0.0, ..Default::default() };
+        assert!(tolerance.validate().is_err());
+    }
+}
