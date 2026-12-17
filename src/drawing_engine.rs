@@ -254,7 +254,7 @@ pub fn project_occt_views_with_source(
     unit_scale_to_mm: f64,
     views: &[ProjectionView],
 ) -> Result<Vec<(ProjectionView, Vec<BRepProjectedCurve>)>, String> {
-    use std::collections::{HashMap as Map, HashSet};
+    use std::collections::HashMap as Map;
 
     if solids.is_empty() {
         return Err("CAD-IR geometry has no restored OCCT solids; native HLR cannot run.".into());
@@ -283,14 +283,13 @@ pub fn project_occt_views_with_source(
     let face_reverse = reverse_identity_map(occt_face_ids, "Face")?;
 
     // These traversal orders intentionally mirror Cadrum's OCCT bridge:
-    // edges use TopExp::MapShapes/IndexedMap; faces use TopExp_Explorer.
+    // Each solid is traversed independently, matching Cadrum's solid_edges
+    // IndexedMap and solid_faces TopExp_Explorer implementations exactly.
     let mut edge_sources = Vec::<TopologyId>::new();
-    let mut seen_edges = HashSet::<u64>::new();
     let mut face_sources = Vec::<TopologyId>::new();
     for solid in solids {
         for edge in solid.iter_edge() {
             let tshape_id = edge.id();
-            if !seen_edges.insert(tshape_id) { continue; }
             let source = edge_reverse.get(&tshape_id).copied().ok_or_else(|| {
                 format!("OCCT Edge TShape {tshape_id} has no unambiguous CAD-IR TopologyId mapping.")
             })?;
