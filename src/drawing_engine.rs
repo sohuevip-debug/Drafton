@@ -901,6 +901,39 @@ mod tests {
     }
 
     #[test]
+    fn hidden_hlr_classes_keep_sharp_smooth_and_outline_identity() {
+        let cases = [
+            (ProjectionCurveClass::Sharp, DrawingLineClass::HiddenSharp),
+            (ProjectionCurveClass::Smooth, DrawingLineClass::HiddenSmooth),
+            (ProjectionCurveClass::Outline, DrawingLineClass::HiddenOutline),
+            (ProjectionCurveClass::Other, DrawingLineClass::HiddenOther),
+        ];
+        for (index, (source_class, expected_class)) in cases.into_iter().enumerate() {
+            let source = ProjectionSource::Edge(TopologyId(index as u64 + 1));
+            let input = BRepProjectedCurve {
+                id: ProjectionCurveId {
+                    view: ProjectionView::Front,
+                    source,
+                    segment_index: 0,
+                },
+                source,
+                segment_index: 0,
+                visible: false,
+                class: source_class,
+                points: vec![[index as f64 * 2.0, 0.0], [index as f64 * 2.0 + 1.0, 0.0]],
+                exact: None,
+            };
+            let (cleaned, _) = clean_curves(
+                vec![input],
+                ProjectionView::Front,
+                DrawingTolerance::default(),
+            ).unwrap();
+            assert_eq!(cleaned[0].line_class, expected_class);
+            assert!(cleaned[0].line_class.is_hidden());
+        }
+    }
+
+    #[test]
     fn edge_walker_finds_closed_square_and_keeps_open_chain_separate() {
         let curves = vec![
             curve(&[[0.0, 0.0], [1.0, 0.0]]),
