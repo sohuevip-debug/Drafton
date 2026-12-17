@@ -34,13 +34,19 @@ pub enum CurveClass {
     HiddenOutline,
 }
 
+pub struct Projection {
+    pub source_edge_count: usize,
+    pub source_face_count: usize,
+    pub curves: Vec<Curve>,
+}
+
 pub fn project(
     brep: &[u8],
     direction: [f64; 3],
     up: [f64; 3],
     chord_tolerance: f64,
     angular_tolerance: f64,
-) -> Result<Vec<Curve>, String> {
+) -> Result<Projection, String> {
     if brep.is_empty() { return Err("OCCT HLR received an empty B-Rep payload".into()); }
     if !direction.iter().chain(up.iter()).all(|v| v.is_finite()) {
         return Err("OCCT HLR camera vectors must be finite".into());
@@ -53,8 +59,16 @@ pub fn project(
         brep, direction[0], direction[1], direction[2],
         up[0], up[1], up[2], chord_tolerance, angular_tolerance,
     ).map_err(|e| e.to_string())?;
+    if raw.len() < 3 || raw[0] != -1.0 {
+        return Err("OCCT HLR returned no source-topology count header".into());
+    }
+    let source_edge_count = raw[1] as usize;
+    let source_face_count = raw[2] as usize;
+    if raw[1] < 0.0 || raw[2] < 0.0 || raw[1].fract() != 0.0 || raw[2].fract() != 0.0 {
+        return Err("OCCT HLR returned invalid source-topology counts".into());
+    }
     let mut curves = Vec::new();
-    let mut cursor = 0usize;
+    let mut cursor = 3usize;
     while cursor < raw.len() {
         if raw.len() - cursor < 4 { return Err("OCCT HLR returned a truncated curve header".into()); }
         let kind = raw[cursor] as u8; cursor += 1;
