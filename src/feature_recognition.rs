@@ -8,12 +8,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use cad_ir::topology::{
-    BRepCoedge, BRepFace, BRepLoop, BRepShell, BRepTopology, BRepWire, Curve2D,
-    CurveGeometry, Orientation, Point3, SurfaceGeometry, TopologyId,
+    BRepCoedge, BRepFace, BRepLoop, BRepShell, BRepTopology, BRepWire, CurveGeometry, Orientation, Point3, SurfaceGeometry, TopologyId,
 };
 use serde_json::Value;
 
-use quiddity::kernel::brep::{Arc as BrepArc, Edge, Face, Loop, Part, Pcurve, Solid};
+use quiddity::kernel::brep::{Arc as BrepArc, Edge, Face, Loop, Part, Solid};
 use quiddity::kernel::geom::{self, Curve, Frame, Surface};
 use quiddity::kernel::nurbs::{NurbsCurve, NurbsSurface};
 use quiddity::kernel::sampling::sample_edge;
@@ -619,27 +618,10 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
             _ => return Err(format!("Face {} 使用 Internal/External 方向，拒绝猜测法向。", source.id.0)),
         };
 
-        // P-curves affect UV bounds as a set. Only attach them when every
-        // p-curve on this face can be represented exactly; a partial set could
-        // shrink UV bounds and silently distort recognition.
-        let all_linear_pcurves = source.edge_curves.iter()
-            .all(|edge_curve| matches!(&edge_curve.curve, Curve2D::Line { .. }));
-        if all_linear_pcurves {
-            for edge_curve in &source.edge_curves {
-                if let (Some(edge_index), Curve2D::Line { origin, direction }) =
-                    (edge_indices.get(&edge_curve.edge), &edge_curve.curve)
-                {
-                    face.pcurves.push((*edge_index, Pcurve::Line {
-                        point: (origin.0[0], origin.0[1]),
-                        dir: (direction.0[0], direction.0[1]),
-                    }));
-                } else {
-                    unsupported_pcurves += 1;
-                }
-            }
-        } else {
-            unsupported_pcurves += source.edge_curves.len();
-        }
+        // CAD-IR currently stores the surface axis/origin but not the original
+        // surface parameter frame. Attaching source UV p-curves to a newly chosen
+        // frame would be incorrect, so let Haecceity project exact 3D edge samples.
+        unsupported_pcurves += source.edge_curves.len();
         faces.push(face);
     }
     if unsupported_pcurves > 0 {
