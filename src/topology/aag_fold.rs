@@ -2,8 +2,8 @@
 //! Analysis Situs inspired graph view, NOT an OCCT defeaturing operation.
 //! Synthetic arcs carry provenance, never a guessed dihedral or source edge ID.
 use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
-use cad_ir::topology::TopologyId;
-use crate::topology::brep_aag::{BrepAag,DihedralSource,EdgeTopology,SurfaceKind};
+use cad_ir::topology::{BRepTopology,TopologyId};
+use crate::topology::brep_aag::{BrepAag,DihedralSource,EdgeTopology,SurfaceKind,CurveKind};
 use crate::topology::EdgeAdjacencyKind;
 use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
 
@@ -166,6 +166,126 @@ fn same_owner(g:&BrepAag,a:TopologyId,b:TopologyId)->bool{
 fn all_native(g:&BrepAag,edges:&[TopologyId],kind:EdgeAdjacencyKind)->bool{
     !edges.is_empty()&&kind!=EdgeAdjacencyKind::Unknown&&edges.iter().all(|e|g.dihedrals().get(e)==Some(&kind))
 }
+// Junction evidence is deliberately separate from pair suppression.
+// A physical disk of native transition faces may meet three host faces;
+// it does not imply a virtual clique between those hosts.
+fn source_chain(b:&BRepTopology,g:&BrepAag,edges:&BTreeSet<TopologyId>,closed:bool)->bool{
+    if edges.is_empty()||edges.len()>512{return false;}
+    let mut graph=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
+    for &id in edges{
+        let Some(e)=g.edge(b,id)else{return false;};
+        let Some(attr)=g.edges().get(&id)else{return false;};
+        // First batch: finite, nondegenerate native straight trims only.
+        if attr.topology!=EdgeTopology::Manifold||attr.curve!=CurveKind::Line||!attr.analytic_valid||
+            e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]||
+            !e.tolerance.is_finite()||e.tolerance<0.||
+            !e.range.start.is_finite()||!e.range.end.is_finite()||e.range.end<=e.range.start{return false;}
+        let a=e.vertices[0];let c=e.vertices[1];
+        let (Some(p),Some(q))=(g.vertex(b,a),g.vertex(b,c))else{return false;};
+        if [p,q].iter().any(|v|!v.tolerance.is_finite()||v.tolerance<0.||
+            v.point.0.iter().any(|x|!x.is_finite())){return false;}
+        let d=std::array::from_fn::<_,3,_>(|i|p.point.0[i]-q.point.0[i]);
+        if d[0].hypot(d[1]).hypot(d[2])<=100.*e.tolerance.max(p.tolerance).max(q.tolerance).max(1e-8){return false;}
+        graph.entry(a).or_default().push(c);graph.entry(c).or_default().push(a);
+    }
+    if graph.values().any(|n|n.is_empty()||n.len()>2||n.len()==2&&n[0]==n[1]){return false;}
+    let tips=graph.values().filter(|n|n.len()==1).count();
+    if closed{if edges.len()<3||tips!=0{return false;}}
+    else if tips!=2{return false;}
+    let Some(&start)=graph.keys().next()else{return false;};
+    let mut seen=BTreeSet::new();let mut stack=vec![start];
+    while let Some(v)=stack.pop(){
+        if seen.insert(v){stack.extend(graph[&v].iter().copied());}
+    }
+    seen.len()==graph.len()
+}
+
+/// Report bounded three-host transition junctions without hiding any face.
+/// Native candidate labels are necessary but not sufficient: verify each
+/// source wire, ownership, internal seams, disk boundary and host chains.
+pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature])->Vec<TopoGeomFeature>{
+    if g.source()!=DihedralSource::Occt{return Vec::new();}
+    let mut all=BTreeSet::new();let mut pieces=BTreeMap::<TopologyId,Piece>::new();let mut invalid=BTreeSet::new();
+    for f in features{
+        let Some(kind)=single_kind(f.kind)else{continue;};
+        all.insert(f.entity_id);
+        if f.entity_kind!="Face"||f.related_entity_ids.len()!=2{invalid.insert(f.entity_id);continue;}
+        let mut hosts=[f.related_entity_ids[0],f.related_entity_ids[1]];hosts.sort_unstable();
+        if hosts[0]==hosts[1]||hosts.contains(&f.entity_id)||pieces.insert(f.entity_id,Piece{kind,hosts}).is_some(){
+            invalid.insert(f.entity_id);
+        }
+    }
+    if all.len()>20_000{return Vec::new();}
+    let mut out=Vec::new();
+    for ids in g.subgraph_components(&all){
+        if ids.len()<2||ids.len()>32||ids.iter().any(|id|invalid.contains(id)){continue;}
+        let members:BTreeSet<_>=ids.iter().copied().collect();
+        let verify=||->Option<TopoGeomFeature>{
+            let anchor=*ids.first()?;
+            let mut hosts=BTreeSet::new();let mut pairs=BTreeSet::new();
+            let mut contacts=BTreeMap::<TopologyId,BTreeSet<TopologyId>>::new();
+            let mut boundary=BTreeSet::new();let mut seams=BTreeSet::new();
+            let mut patch_edges=BTreeSet::new();let mut vertices=BTreeSet::new();
+            for &id in &ids{
+                let piece=pieces.get(&id)?;
+                if !clean_closed_face(g,id)||!same_owner(g,id,anchor){return None;}
+                let node=g.nodes().get(&id)?;
+                if !matches!((piece.kind,node.surface),(TransitionKind::Chamfer,SurfaceKind::Plane)|
+                    (TransitionKind::Fillet,SurfaceKind::Cylinder|SurfaceKind::Torus)){return None;}
+                let face=g.face(b,id)?;
+                if face.wires.len()!=1||face.wire_roles.as_slice()!=[cad_ir::topology::WireRole::Outer]{return None;}
+                let wire=g.wire(b,face.wires[0])?;
+                let es:BTreeSet<_>=wire.edges.iter().copied().collect();
+                if !wire.is_closed||es.len()!=wire.edges.len()||es!=g.face_edges(id).iter().copied().collect()||
+                    !source_chain(b,g,&es,true){return None;}
+                patch_edges.extend(es.iter().copied());
+                for &edge in &es{vertices.extend(g.edge(b,edge)?.vertices.iter().copied());}
+                pairs.insert(piece.hosts);hosts.extend(piece.hosts);
+                let mut sharp=None;
+                for host in piece.hosts{
+                    if all.contains(&host)||!clean_closed_face(g,host)||!same_owner(g,id,host){return None;}
+                    let edges=g.shared_edges(id,host);
+                    let kind=g.pair_kind(id,host);
+                    if !all_native(g,edges,kind)||match piece.kind{
+                        TransitionKind::Fillet=>kind!=EdgeAdjacencyKind::Smooth,
+                        TransitionKind::Chamfer=>!matches!(kind,EdgeAdjacencyKind::Convex|EdgeAdjacencyKind::Concave)||
+                            sharp.is_some_and(|k|k!=kind)
+                    }{return None;}
+                    sharp=Some(kind);
+                    for &edge in edges{
+                        if !boundary.insert(edge){return None;}
+                        contacts.entry(host).or_default().insert(edge);
+                    }
+                }
+                for (&other,edges) in g.neighbours().get(&id)?{
+                    if piece.hosts.contains(&other){continue;}
+                    if !members.contains(&other)||!same_owner(g,id,other){return None;}
+                    for &edge in edges{
+                        if !es.contains(&edge)||g.dihedrals().get(&edge).is_none_or(|k|
+                            !matches!(k,EdgeAdjacencyKind::Smooth|EdgeAdjacencyKind::Convex|EdgeAdjacencyKind::Concave)){return None;}
+                        seams.insert(edge);
+                    }
+                }
+            }
+            if hosts.len()!=3||pairs.len()<2||seams.is_empty()||!boundary.is_disjoint(&seams)||
+                patch_edges!=boundary.union(&seams).copied().collect()||
+                vertices.len()+ids.len()!=patch_edges.len()+1||
+                !source_chain(b,g,&boundary,true)||
+                contacts.values().any(|edges|!source_chain(b,g,edges,false)){return None;}
+            // Keep source face IDs for highlighting. Edge IDs remain
+            // explicit evidence, not synthetic adjacency identifiers.
+            let mut related:Vec<_>=members.iter().copied().filter(|id|*id!=anchor).collect();
+            related.extend(hosts);
+            Some(TopoGeomFeature{kind:TopoGeomFeatureKind::TransitionJunctionCandidate,
+                entity_id:anchor,entity_kind:"Face",related_entity_ids:related,
+                detail:format!("三宿主过渡面交汇候选：{} 个面，{} 条内部接缝，{} 条真实闭合边界；源边 {:?}；仅拓扑证据，不抑制原始面、不生成虚拟边",
+                    ids.len(),seams.len(),boundary.len(),boundary.iter().map(|id|id.0).collect::<Vec<_>>())})
+        };
+        if let Some(hit)=verify(){out.push(hit);}
+    }
+    out
+}
+
 fn verify_bridge(g:&BrepAag,kind:TransitionKind,ids:&[TopologyId],
     pieces:&BTreeMap<TopologyId,Piece>,all_candidates:&BTreeSet<TopologyId>)->Option<VirtualBridge>{
     let first=*ids.first()?;

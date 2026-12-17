@@ -56,6 +56,7 @@ pub enum TopoGeomFeatureKind {
     ContinuousFilletGroup,
     ContinuousChamferGroup,
     ParallelWallRecessCandidate,
+    TransitionJunctionCandidate,
 }
 
 impl TopoGeomFeatureKind {
@@ -107,6 +108,7 @@ impl TopoGeomFeatureKind {
             Self::ContinuousFilletGroup => "连续圆角面组候选",
             Self::ContinuousChamferGroup => "连续倒角面组候选",
             Self::ParallelWallRecessCandidate => "平行双壁凹区候选",
+            Self::TransitionJunctionCandidate => "三宿主过渡面交汇候选",
         }
     }
 
@@ -128,7 +130,7 @@ impl TopoGeomFeatureKind {
             | Self::AxisParallelToPlane | Self::AxisNormalToPlane => "几何关系",
             Self::FilletTransitionFace | Self::ChamferTransitionFace
             | Self::VerifiedFilletFace | Self::VerifiedChamferFace
-            | Self::ContinuousFilletGroup | Self::ContinuousChamferGroup => "过渡特征",
+            | Self::ContinuousFilletGroup | Self::ContinuousChamferGroup | Self::TransitionJunctionCandidate => "过渡特征",
             Self::ParallelWallRecessCandidate => "AAG 加工候选",
         }
     }

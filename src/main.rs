@@ -2548,6 +2548,8 @@ impl MyCadApp {
                                 Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
                             }else{None};
                             if let Some(fold)=folded_aag.as_ref(){
+                                let junctions=aag_fold::junction_candidates(brep,&graph,&topo_features);
+                                topo_features.extend(junctions);
                                 topo_features.extend(planar_recess::folded_candidates(brep,&graph,fold,unit_scale));
                             }
                             topo_features.extend(recess_candidates.iter().cloned());
@@ -2607,6 +2609,8 @@ impl MyCadApp {
                                 Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
                             }else{None};
                             if let Some(fold)=folded_aag.as_ref(){
+                                let junctions=aag_fold::junction_candidates(brep,&graph,&topo_features);
+                                topo_features.extend(junctions);
                                 topo_features.extend(planar_recess::folded_candidates(brep,&graph,fold,unit_scale));
                             }
                             topo_features.extend(recess_candidates.iter().cloned());
@@ -5878,6 +5882,7 @@ impl eframe::App for MyCadApp {
                                             topology_features::TopoGeomFeatureKind::ChamferTransitionFace,
                                             topology_features::TopoGeomFeatureKind::ContinuousFilletGroup,
                                             topology_features::TopoGeomFeatureKind::ContinuousChamferGroup,
+                                            topology_features::TopoGeomFeatureKind::TransitionJunctionCandidate,
                                             topology_features::TopoGeomFeatureKind::VerifiedFilletFace,
                                             topology_features::TopoGeomFeatureKind::VerifiedChamferFace,
                                         ]),
