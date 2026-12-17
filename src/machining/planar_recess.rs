@@ -1522,6 +1522,62 @@ mod tests{
         }
         }
     }
+    #[test]
+    fn end_wall_mouth_chamfers_require_full_corner_and_rim_evidence(){
+        use std::sync::Arc;
+        use crate::topology::aag_fold::FoldedAag;
+        use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
+        use EdgeAdjacencyKind::{Concave,Convex};
+        let mut builder=Builder::new();
+        builder.face(1,[0.,0.,1.],&[xy(0,4,0,8,0)]);
+        for (id,x) in [(2,0),(3,4)]{
+            builder.face(id,[1.,0.,0.],&[vec![[x,0,0],[x,8,0],[x,8,3],
+                [x,9,4],[x,-1,4],[x,0,3]]]);
+        }
+        for (id,y) in [(4,0),(5,8)]{
+            builder.face(id,[0.,1.,0.],&[xz(y,0,4,0,3)]);
+        }
+        builder.face(7,[0.,-1.,1.],&[vec![[0,0,3],[4,0,3],[4,-1,4],[0,-1,4]]]);
+        builder.face(8,[0.,1.,1.],&[vec![[0,8,3],[4,8,3],[4,9,4],[0,9,4]]]);
+        builder.face(6,[0.,0.,1.],&[xy(-2,6,-3,11,4),xy(0,4,-1,9,4)]);
+        builder.face(10,[1.,0.,0.],&[yz(-2,-3,11,-2,4)]);
+        builder.face(11,[1.,0.,0.],&[yz(6,-3,11,-2,4)]);
+        builder.face(12,[0.,1.,0.],&[xz(-3,-2,6,-2,4)]);
+        builder.face(13,[0.,1.,0.],&[xz(11,-2,6,-2,4)]);
+        builder.face(14,[0.,0.,1.],&[xy(-2,6,-3,11,-2)]);
+        let b=builder.finish();let mut g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let labels:BTreeMap<_,_>=g.edges().iter().map(|(&id,e)|{
+            let pair=|a,b|e.faces.contains(&TopologyId(a))&&e.faces.contains(&TopologyId(b));
+            let kind=if pair(4,7)||pair(5,8){Convex}
+                else if e.faces.iter().all(|f|[1,2,3,4,5,7,8].contains(&f.0)){Concave}else{Convex};
+            (id,kind)
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let features:Vec<_>=[(7,4),(8,5)].into_iter().map(|(id,wall)|TopoGeomFeature{
+            kind:TopoGeomFeatureKind::ChamferTransitionFace,entity_id:TopologyId(id),entity_kind:"Face",
+            related_entity_ids:vec![TopologyId(wall),TopologyId(6)],detail:String::new()}).collect();
+        let inspect=|g:&BrepAag,features:&[TopoGeomFeature]|{
+            let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),features);
+            folded_candidates(&b,g,&fold,1.).into_iter().find(|f|f.entity_id==TopologyId(1))
+        };
+        let hit=inspect(&g,&features).expect("end-wall chamfer pocket");
+        assert!(hit.detail.contains("局部支撑深度 4.000000 mm"));
+        assert!(hit.detail.contains("端壁槽口倒角验证 2/2"));
+        assert!(hit.detail.contains("同一入口面完整真实内环已验证"));
+        assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),
+            [2,3,4,5,6,7,8].into_iter().map(TopologyId).collect());
+        // Missing one independent transition cannot certify the longer rim.
+        assert!(inspect(&g,&features[..1]).is_none());
+        let corner=g.shared_edges(TopologyId(7),TopologyId(2))[0];
+        let mut wrong=labels.clone();wrong.insert(corner,Convex);
+        g.set_dihedrals(&wrong,DihedralSource::Occt);
+        assert!(inspect(&g,&features).is_none());
+        let rim=g.shared_edges(TopologyId(8),TopologyId(6))[0];
+        let mut wrong=labels;wrong.insert(rim,Concave);
+        g.set_dihedrals(&wrong,DihedralSource::Occt);
+        assert!(inspect(&g,&features).is_none());
+    }
     fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
     fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
         let mut b=Builder::new();
