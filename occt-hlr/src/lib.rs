@@ -51,12 +51,13 @@ pub struct CylindricalSegment {
     pub center: [f64; 3],
     pub tolerance: f64,
     pub ends: [CylinderEnd; 2],
+    pub interior_clear: bool,
 }
 
 impl CylindricalSegment {
     pub fn bore_kind(&self) -> BoreKind {
         use CylinderEnd::*;
-        if self.kind != CylindricalKind::BoreWall { return BoreKind::Unresolved; }
+        if self.kind != CylindricalKind::BoreWall || !self.interior_clear { return BoreKind::Unresolved; }
         match self.ends {
             [Open, Open] => BoreKind::Through,
             [Open, FlatCap] | [FlatCap, Open] => BoreKind::FlatBlind,
@@ -69,13 +70,13 @@ pub fn recognize_cylindrical_segments(payload: &[u8]) -> Result<(usize, Vec<Cyli
     let raw = ffi::recognize_cylindrical_segments(payload).map_err(|e| e.to_string())?;
     let Some((&count, body)) = raw.split_first() else { return Err("Missing OCCT cylinder face count".into()) };
     if !count.is_finite() || count < 0.0 || count.fract() != 0.0 || count >= usize::MAX as f64
-        || body.len() % 13 != 0 {
+        || body.len() % 14 != 0 {
         return Err("Invalid OCCT cylinder record header".into());
     }
     let count = count as usize;
     let mut seen = std::collections::BTreeSet::new();
     let mut records = Vec::new();
-    for r in body.chunks_exact(13) {
+    for r in body.chunks_exact(14) {
         if r.iter().any(|v| !v.is_finite()) || r[0] < 0.0 || r[0].fract() != 0.0
             || r[0] >= count as f64 || r[2] <= 0.0 || r[3] <= 0.0 || r[10] <= 0.0
             || ((r[4]*r[4]+r[5]*r[5]+r[6]*r[6])-1.0).abs() > 1.0e-6
@@ -94,9 +95,14 @@ pub fn recognize_cylindrical_segments(payload: &[u8]) -> Result<(usize, Vec<Cyli
         if kind==CylindricalKind::ShaftWall && ends!=[CylinderEnd::Unknown;2] {
             return Err("Unexpected bore end on shaft wall".into());
         }
+        let interior_clear=match r[13] { 0.0=>false, 1.0=>true, _=>return Err("Invalid OCCT cylinder clearance code".into()) };
+        if (kind==CylindricalKind::ShaftWall && interior_clear) ||
+            (!interior_clear && ends!=[CylinderEnd::Unknown;2]) {
+            return Err("Inconsistent OCCT cylinder clearance and end evidence".into());
+        }
         records.push(CylindricalSegment {
             face_index:r[0] as usize, kind, radius:r[2], length:r[3],
-            axis:[r[4],r[5],r[6]], center:[r[7],r[8],r[9]], tolerance:r[10], ends,
+            axis:[r[4],r[5],r[6]], center:[r[7],r[8],r[9]], tolerance:r[10], ends, interior_clear,
         });
     }
     Ok((count,records))

@@ -355,6 +355,7 @@ static bool append_cylindrical_segment(
         }
         const gp_Pnt center=origin.Translated(axis*((v0+v1)*0.5));
         int end_low=0,end_high=0;
+        bool interior_clear=false;
         if(consensus==1) {
             const gp_Pnt a=origin.Translated(axis*v0), b=origin.Translated(axis*v1);
             end_low=cylindrical_end_kind(low_rim,face,faces,a,axis*(-1.0),radius,local_tol,classifier);
@@ -363,14 +364,15 @@ static bool append_cylindrical_segment(
             if(end_high==1 && !axial_escape(intersector,b,axis,radius,local_tol,escape_length)) end_high=0;
             // The cylinder interior must also be unobstructed along its span.
             // Starting just inside avoids counting the intended mouth/cap.
-            if(!axial_escape(intersector,a,axis,radius,local_tol,axial_length-probe)) {
+            interior_clear=axial_escape(intersector,a,axis,radius,local_tol,axial_length-probe);
+            if(!interior_clear) {
                 end_low=0; end_high=0;
             }
         }
         // Record = face ordinal, kind, radius, axial span, axis, center, tolerance, end codes.
         const double record[]={static_cast<double>(source_index),static_cast<double>(consensus),
             radius,axial_length,axis.X(),axis.Y(),axis.Z(),
-            center.X(),center.Y(),center.Z(),local_tol,static_cast<double>(end_low),static_cast<double>(end_high)};
+            center.X(),center.Y(),center.Z(),local_tol,static_cast<double>(end_low),static_cast<double>(end_high),interior_clear?1.0:0.0};
         for(double value:record) if(!std::isfinite(value)) return false;
         for(double value:record) out.push_back(value);
         return true;

@@ -3449,9 +3449,18 @@ impl MyCadApp {
                                                     let kind = match evidence.record.get("bore_kind").and_then(|v|v.as_str()) {
                                                         Some("through") => "简单通孔证据",
                                                         Some("flat_blind") => "平底盲孔证据",
+                                                        Some("stepped_through") => "阶梯通孔证据",
+                                                        Some("stepped_blind") => "阶梯盲孔证据",
                                                         _ => "端部未定/轴壁",
                                                     };
                                                     ui.label(format!("⌀{d:.4} mm，轴向长度 {l:.4} mm（{kind}）"));
+                                                    if let Some(stages)=evidence.record.get("stages").and_then(|v|v.as_array()) {
+                                                        for (index,stage) in stages.iter().enumerate() {
+                                                            if let (Some(d),Some(l))=(stage.get("diameter_mm").and_then(|v|v.as_f64()),stage.get("length_mm").and_then(|v|v.as_f64())) {
+                                                                ui.label(format!("第 {} 段：⌀{d:.4} × {l:.4} mm",index+1));
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             if native_count > 128 { ui.label(format!("另有 {} 项原生证据未展开。",native_count-128)); }

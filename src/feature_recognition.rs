@@ -98,6 +98,8 @@ impl FeatureCategory {
 pub fn family_label(family: &str) -> &str {
     match family {
         "native_bore_wall" => "OCCT 圆柱孔壁证据",
+        "native_counterbore" => "OCCT 沉孔组合证据",
+        "native_stepped_bore" => "OCCT 阶梯孔组合证据",
         "native_shaft_wall" => "OCCT 圆柱轴壁证据",
         "holes" => "孔",
         "countersinks" => "沉头/锥孔",
