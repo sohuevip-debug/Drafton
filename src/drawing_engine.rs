@@ -626,6 +626,35 @@ mod tests {
     }
 
     #[test]
+    fn native_occt_hlr_maps_projected_curves_back_to_cad_ir_topology_ids() {
+        let solids = vec![cadrum::Solid::cube(
+            cadrum::DVec3::ZERO,
+            cadrum::DVec3::splat(10.0),
+        )];
+        let mut edge_ids = HashMap::new();
+        let mut face_ids = HashMap::new();
+        for (index, edge) in solids[0].iter_edge().enumerate() {
+            edge_ids.insert(TopologyId(index as u64 + 1), edge.id());
+        }
+        for (index, face) in solids[0].iter_face().enumerate() {
+            face_ids.insert(TopologyId(index as u64 + 101), face.id());
+        }
+        let projected = project_occt_views_with_source(
+            &solids, &edge_ids, &face_ids, 1.0, &ProjectionView::ALL,
+        ).expect("native OCCT HLR should succeed on a valid box");
+        assert_eq!(projected.len(), 4);
+        for (view, curves) in projected {
+            assert!(!curves.is_empty(), "{} must contain projected curves", view.label());
+            for curve in curves {
+                match curve.source {
+                    ProjectionSource::Edge(id) => assert!(edge_ids.contains_key(&id)),
+                    ProjectionSource::Face(id) => assert!(face_ids.contains_key(&id)),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn edge_walker_finds_closed_square_and_keeps_open_chain_separate() {
         let curves = vec![
             curve(&[[0.0, 0.0], [1.0, 0.0]]),
