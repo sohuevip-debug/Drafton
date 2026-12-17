@@ -564,6 +564,8 @@ mod tests {
         assert!(svg.contains("右视图"));
         assert!(svg.contains("等轴测"));
         assert!(svg.contains("stroke-dasharray"));
+        assert!(svg.contains("data-source-topology-ids=\"1\""));
+        assert!(svg.contains("data-source-kinds=\"edge\""));
     }
 
     #[test]
