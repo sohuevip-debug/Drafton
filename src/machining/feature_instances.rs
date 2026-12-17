@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap,BTreeSet};
 use cad_ir::topology::TopologyId;
 use crate::topology::brep_aag::{BrepAag,DihedralSource,SurfaceKind,EdgeTopology};
+use crate::topology::EdgeAdjacencyKind;
 use crate::machining::evidence::SupportingEvidenceRecord;
 use crate::machining::recess_seed::RecessFloorCandidate;
 
@@ -68,6 +69,17 @@ pub struct Relation{
     /// from parent to child. Other relations are unordered.
     pub a:usize,pub b:usize,pub kind:RelationKind,pub shared:Vec<TopologyId>,
 }
+// Separate from overlap/containment: adjacency is not evidence of
+// overlapping removed volumes or a manufacturing sequence.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct InstanceContact{
+    pub a:usize,pub b:usize,
+    pub edges:Vec<ContactEdge>,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct ContactEdge{
+    pub edge:TopologyId,pub faces:[TopologyId;2],pub kind:EdgeAdjacencyKind,
+}
 #[derive(Clone,Debug,Default)]
 pub struct Inventory{
     pub instances:Vec<Instance>,
@@ -75,6 +87,8 @@ pub struct Inventory{
     pub rejected:usize,
     pub duplicates:usize,
     pub relations_complete:bool,
+    pub contacts:Vec<InstanceContact>,
+    pub contacts_complete:bool,
 }
 fn sorted_unique(ids:&[TopologyId])->Vec<TopologyId>{
     let mut v=ids.to_vec();v.sort_unstable();v.dedup();v
@@ -349,6 +363,41 @@ fn contains(parent:&Instance,child:&Instance,p:&BTreeSet<TopologyId>,c:&BTreeSet
         (MixedExternalProfile,ShaftWall|ExternalTaper|SteppedShaft|RectangularRing|VRecess|RoundRecess)|
         (MixedInternalProfile,BoreWall|SteppedBore|Counterbore|InternalRoundRecess))
 }
+// Traverse native manifold edges once, join only the two owning-face
+// postings. Shared hosts do not create contact evidence. A pair sharing
+// owned faces remains an overlap/containment case, not an independent
+// boundary-contact case. Budget failure discards the entire contact set.
+fn boundary_contacts(g:&BrepAag,instances:&[Instance],owned:&[BTreeSet<TopologyId>],
+    limit:usize)->Option<Vec<InstanceContact>>{
+    if g.source()!=DihedralSource::Occt{return Some(Vec::new());}
+    let mut postings=BTreeMap::<TopologyId,Vec<usize>>::new();
+    for (i,v) in instances.iter().enumerate(){
+        if v.inconsistent_duplicate{continue;}
+        for &id in &owned[i]{postings.entry(id).or_default().push(i);}
+    }
+    let mut result=BTreeMap::<(usize,usize),Vec<ContactEdge>>::new();
+    let mut work=0usize;
+    for (&edge,attr) in g.edges(){
+        if attr.topology!=EdgeTopology::Manifold||!attr.analytic_valid||attr.faces.len()!=2{continue;}
+        let Some(&kind)=g.dihedrals().get(&edge)else{continue;};
+        if kind==EdgeAdjacencyKind::Unknown{continue;}
+        let [f,c]=[attr.faces[0],attr.faces[1]];
+        let (Some(left),Some(right))=(postings.get(&f),postings.get(&c))else{continue;};
+        for &i in left{
+            for &j in right{
+                if work>=limit{return None;}work+=1;
+                if i==j||instances[i].key.solid!=instances[j].key.solid||
+                    !owned[i].is_disjoint(&owned[j]){continue;}
+                let a=i.min(j);let b=i.max(j);
+                let faces=if i<j{[f,c]}else{[c,f]};
+                // Opposite face ownership is unique for disjoint sets.
+                result.entry((a,b)).or_default().push(ContactEdge{edge,faces,kind});
+            }
+        }
+    }
+    Some(result.into_iter().map(|((a,b),edges)|InstanceContact{a,b,edges}).collect())
+}
+
 pub fn build(g:&BrepAag,records:&[SupportingEvidenceRecord],recesses:&[RecessFloorCandidate],scale:f64,
     pair_limit:usize)->Inventory{
     let mut out=Inventory{relations_complete:true,..Inventory::default()};
@@ -403,6 +452,9 @@ pub fn build(g:&BrepAag,records:&[SupportingEvidenceRecord],recesses:&[RecessFlo
             let shared=xs.intersection(&ys).copied().collect();
             out.relations.push(Relation{a,b,kind:RelationKind::SharedSupport,shared});
         }
+    }
+    if let Some(contacts)=boundary_contacts(g,&out.instances,&owned,pair_limit){
+        out.contacts=contacts;out.contacts_complete=true;
     }
     out
 }
@@ -461,6 +513,35 @@ mod tests{
         let no_relations=build(&g,&[wall,blind],&[],1.0,0);
         assert_eq!(no_relations.instances.len(),2);assert!(!no_relations.relations_complete);
         assert!(no_relations.relations.is_empty());
+    }
+    #[test]
+    fn contacts_require_distinct_owned_faces_native_edges_and_complete_budget(){
+        use EdgeAdjacencyKind::{Concave,Convex,Unknown};
+        let mut g=graph();
+        let labels=BTreeMap::from([(TopologyId(10),Concave),(TopologyId(11),Convex),(TopologyId(12),Unknown)]);
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let a=instance(Family::BoreWall,&[1],&[],&[3]);
+        let b=instance(Family::ConicalBlind,&[2],&[],&[3]);
+        let c=instance(Family::RectangularPocket,&[3],&[],&[]);
+        let rows=vec![a,b,c];
+        let owned:Vec<_>=rows.iter().map(Instance::owned).collect();
+        let hits=boundary_contacts(&g,&rows,&owned,100).unwrap();
+        assert_eq!(hits.len(),2);
+        assert_eq!((hits[0].a,hits[0].b),(0,1));
+        assert_eq!(hits[0].edges,vec![ContactEdge{edge:TopologyId(10),
+            faces:[TopologyId(1),TopologyId(2)],kind:Concave}]);
+        assert_eq!(hits[1].edges[0].edge,TopologyId(11));
+        assert!(boundary_contacts(&g,&rows,&owned,1).is_none());
+        let mut cross=rows.clone();cross[1].key.solid=TopologyId(999);
+        assert_eq!(boundary_contacts(&g,&cross,&owned,100).unwrap().len(),1);
+        let mut overlap=rows.clone();overlap[1].key.constituent.push(TopologyId(1));
+        let owned:Vec<_>=overlap.iter().map(Instance::owned).collect();
+        assert!(boundary_contacts(&g,&overlap,&owned,100).unwrap().iter().all(|r|(r.a,r.b)!=(0,1)));
+        let mut bad=rows.clone();bad[1].inconsistent_duplicate=true;
+        let owned:Vec<_>=bad.iter().map(Instance::owned).collect();
+        assert_eq!(boundary_contacts(&g,&bad,&owned,100).unwrap().len(),1);
+        g.set_dihedrals(&labels,DihedralSource::Legacy);
+        assert!(boundary_contacts(&g,&rows,&owned,100).unwrap().is_empty());
     }
     #[test]
     fn known_parent_contains_component_but_not_unrelated_overlap(){

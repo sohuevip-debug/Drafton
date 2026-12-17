@@ -2513,6 +2513,9 @@ impl MyCadApp {
                     if !native_instances.relations_complete{
                         diagnostics.push(format!("Geometry {}：原生实例关系搜索超限；未发布部分关系，不可用于自动标注。",geometry_id.0));
                     }
+                    if !native_instances.contacts_complete{
+                        diagnostics.push(format!("Geometry {}：原生实例边界接触搜索未完整完成；不发布部分接触证据。",geometry_id.0));
+                    }
                     match legacy_quiddity::recognize_brep_with_aag(brep,&graph,unit_scale,native_adjacency.as_ref()) {
                         Ok(mut recognition) => {
                             let native_faces = native_evidence.iter().flat_map(|record| record.defining_faces.iter().copied())
@@ -3493,6 +3496,27 @@ impl MyCadApp {
                                                 });
                                             }
                                             if inventory.relations.len()>128{ui.label("仅显示前 128 项。");}
+                                        });
+                                        ui.collapsing(format!("原生实例边界接触：{} 组",inventory.contacts.len()),|ui|{
+                                            ui.label("仅真实流形边接触；不代表加工体积相交或加工顺序。");
+                                            if !inventory.contacts_complete{ui.label("接触搜索未完整完成。");}
+                                            for contact in inventory.contacts.iter().take(128){
+                                                ui.label(format!("#{} ↔ #{}：{} 条源边",contact.a+1,contact.b+1,contact.edges.len()));
+                                                ui.horizontal_wrapped(|ui|{
+                                                    for edge in contact.edges.iter().take(16){
+                                                        let kind=match edge.kind{
+                                                            topology::EdgeAdjacencyKind::Concave=>"凹",
+                                                            topology::EdgeAdjacencyKind::Convex=>"凸",
+                                                            topology::EdgeAdjacencyKind::Smooth=>"相切",
+                                                            topology::EdgeAdjacencyKind::Unknown=>"未知",
+                                                        };
+                                                        if ui.small_button(format!("Edge {} ({kind}) · Face {} / {}",edge.edge.0,edge.faces[0].0,edge.faces[1].0)).clicked(){
+                                                            selected_projection_source=Some((topology_index,ProjectionSource::Edge(edge.edge)));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                            if inventory.contacts.len()>128{ui.label("仅显示前 128 组。");}
                                         });
                                     });
                                 }
