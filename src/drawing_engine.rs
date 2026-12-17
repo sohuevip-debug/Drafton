@@ -582,6 +582,23 @@ mod tests {
     }
 
     #[test]
+    fn svg_export_rejects_incomplete_or_duplicate_view_sets() {
+        let incomplete = DrawingSheet {
+            views: vec![DrawingView { view: Some(ProjectionView::Front), ..Default::default() }],
+        };
+        assert!(incomplete.to_svg(1200, 800).is_err());
+        let duplicate = DrawingSheet {
+            views: vec![
+                DrawingView { view: Some(ProjectionView::Front), ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Front), ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Right), ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Isometric), ..Default::default() },
+            ],
+        };
+        assert!(duplicate.to_svg(1200, 800).is_err());
+    }
+
+    #[test]
     fn invalid_tolerance_is_rejected() {
         let tolerance = DrawingTolerance { endpoint_mm: 0.0, ..Default::default() };
         assert!(tolerance.validate().is_err());
