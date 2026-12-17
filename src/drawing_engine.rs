@@ -228,6 +228,40 @@ pub fn clean_curves(
             original_segment_count: 1,
         });
     }
+
+    // Align endpoints only. Interior samples and exact source geometry are never
+    // modified. Each quantised cluster is averaged, then accepted only if every
+    // member is within the declared tolerance of that common point.
+    let mut endpoint_clusters = BTreeMap::<PointKey, Vec<(usize, bool, [f64; 2])>>::new();
+    for (index, curve) in output.iter().enumerate() {
+        if let (Some(first), Some(last)) = (curve.points.first(), curve.points.last()) {
+            endpoint_clusters.entry(point_key(*first, tolerance.endpoint_mm)?)
+                .or_default().push((index, true, *first));
+            endpoint_clusters.entry(point_key(*last, tolerance.endpoint_mm)?)
+                .or_default().push((index, false, *last));
+        }
+    }
+    for members in endpoint_clusters.values() {
+        if members.len() < 2 { continue; }
+        let count = members.len() as f64;
+        let target = [
+            members.iter().map(|(_, _, p)| p[0]).sum::<f64>() / count,
+            members.iter().map(|(_, _, p)| p[1]).sum::<f64>() / count,
+        ];
+        if members.iter().any(|(_, _, p)| distance(*p, target) > tolerance.endpoint_mm) {
+            continue;
+        }
+        for (index, is_start, old) in members {
+            if distance(*old, target) <= f64::EPSILON { continue; }
+            let points = &mut output[*index].points;
+            if *is_start { points[0] = target; } else {
+                let last = points.len() - 1;
+                points[last] = target;
+            }
+            diagnostics.snapped_endpoints += 1;
+        }
+    }
+
     diagnostics.output_curves = output.len();
     Ok((output, diagnostics))
 }
@@ -243,14 +277,14 @@ pub fn find_closed_loops(
         return Err("EdgeWalker 端点容差必须是有限正数。".into());
     }
     let mut adjacency = HashMap::<PointKey, Vec<usize>>::new();
-    let mut endpoints = Vec::with_capacity(curves.len());
+    let mut endpoints = vec![None; curves.len()];
     for (index, curve) in curves.iter().enumerate() {
         let (Some(first), Some(last)) = (curve.points.first(), curve.points.last()) else {
             continue;
         };
         let a = point_key(*first, endpoint_tolerance_mm)?;
         let b = point_key(*last, endpoint_tolerance_mm)?;
-        endpoints.push((a, b));
+        endpoints[index] = Some((a, b));
         adjacency.entry(a).or_default().push(index);
         adjacency.entry(b).or_default().push(index);
     }
@@ -261,14 +295,14 @@ pub fn find_closed_loops(
     let mut open_chains = 0usize;
 
     for seed in 0..endpoints.len() {
-        if visited.contains(&seed) { continue; }
+        if endpoints[seed].is_none() || visited.contains(&seed) { continue; }
         let mut component = Vec::new();
         let mut stack = vec![seed];
         let mut component_nodes = BTreeSet::new();
         while let Some(edge) = stack.pop() {
             if !visited.insert(edge) { continue; }
             component.push(edge);
-            let (a, b) = endpoints[edge];
+            let Some((a, b)) = endpoints[edge] else { continue };
             for node in [a, b] {
                 component_nodes.insert(node);
                 if let Some(neighbours) = adjacency.get(&node) {
@@ -292,11 +326,11 @@ pub fn find_closed_loops(
         // endpoint keys or malformed incidence.
         let mut ordered = Vec::with_capacity(component.len());
         let mut current_edge = component[0];
-        let start_node = endpoints[current_edge].0;
+        let start_node = endpoints[current_edge].expect("component edge has endpoints").0;
         let mut current_node = start_node;
         loop {
             ordered.push(current_edge);
-            let (a, b) = endpoints[current_edge];
+            let Some((a, b)) = endpoints[current_edge] else { break };
             current_node = if a == current_node { b } else if b == current_node { a } else { break };
             if current_node == start_node { break; }
             let Some(next) = adjacency.get(&current_node).and_then(|edges| edges.iter().copied().find(|edge| *edge != current_edge && !ordered.contains(edge))) else {
@@ -310,9 +344,6 @@ pub fn find_closed_loops(
             open_chains += 1;
         }
     }
-    // Keep the diagnostic count explicit even though branch components are not
-    // considered open chains.
-    branched_nodes = branched_nodes.max(0);
     Ok((loops, open_chains, branched_nodes))
 }
 
