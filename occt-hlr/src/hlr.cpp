@@ -122,6 +122,15 @@ rust::Vec<double> project_brep(
     rust::Vec<double> out;
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edge_map;
     TopExp::MapShapes(shape, TopAbs_EDGE, edge_map);
+    size_t source_face_count = 0;
+    for (TopExp_Explorer face_explorer(shape, TopAbs_FACE); face_explorer.More(); face_explorer.Next()) {
+        ++source_face_count;
+    }
+    // A fixed header lets Rust verify its CAD-IR identity-map traversal counts
+    // against the exact deserialized OCCT shape before accepting source indices.
+    out.push_back(-1.0);
+    out.push_back(static_cast<double>(edge_map.Extent()));
+    out.push_back(static_cast<double>(source_face_count));
     for (int i = 1; i <= edge_map.Extent(); ++i) {
         const TopoDS_Shape source = edge_map(i);
         const size_t index = static_cast<size_t>(i - 1);
