@@ -49,7 +49,13 @@ fn wall(g:&BrepAag,v:&Instance,scale:f64)->Option<Wall>{
 fn same_carrier(a:Wall,b:Wall)->bool{
     let t=4.*a.tol.max(b.tol);
     a.solid==b.solid&&a.id!=b.id&&norm(cross(a.axis,b.axis))<=1e-6&&
-        (a.radius-b.radius).abs()<=t&&norm(cross(sub(b.origin,a.origin),a.axis))<=t
+        (a.radius-b.radius).abs()<=t&&[a,b].iter().all(|w|{
+            let other=if w.id==a.id{b}else{a};
+            [-0.5,0.5].into_iter().all(|sign|{
+                let p=std::array::from_fn(|i|w.center[i]+sign*w.span*w.axis[i]);
+                norm(cross(sub(p,other.origin),other.axis))<=t
+            })
+        })
 }
 fn on_wall(w:Wall,p:[f64;3],t:f64)->bool{
     let d=sub(p,w.origin);
@@ -90,7 +96,34 @@ fn contact_edges(b:&BRepTopology,g:&BrepAag,a:Wall,c:Wall,kind:EdgeAdjacencyKind
                 if !v.tolerance.is_finite()||v.tolerance<0.||v.tolerance>t||
                     !on_wall(a,v.point.0,t)||!on_wall(c,v.point.0,t){return None;}
             }
-            if kind==EdgeAdjacencyKind::Smooth&&!attr.analytic_valid{return None;}
+            if kind==EdgeAdjacencyKind::Smooth{
+                if !attr.analytic_valid{return None;}
+                match &e.curve{
+                    CurveGeometry::Line{origin,direction}=>{
+                        let d=unit(direction.0)?;
+                        if e.vertices.len()!=2||e.is_closed||norm(cross(d,a.axis))>1e-6||
+                            norm(cross(d,c.axis))>1e-6{return None;}
+                        let p=g.vertex(b,e.vertices[0])?.point.0;
+                        let q=g.vertex(b,e.vertices[1])?.point.0;
+                        if norm(sub(p,q))<=100.*t||
+                            (norm(sub(p,q))-(e.range.end-e.range.start)).abs()>t||
+                            [p,q].iter().any(|p|norm(cross(sub(*p,origin.0),d))>t){return None;}
+                    }
+                    CurveGeometry::Circle{center,axis,radius}=>{
+                        let d=unit(axis.0)?;
+                        if (radius-a.radius).abs()>t||(radius-c.radius).abs()>t||
+                            norm(cross(d,a.axis))>1e-6||norm(cross(d,c.axis))>1e-6||
+                            norm(cross(sub(center.0,a.origin),a.axis))>t||
+                            norm(cross(sub(center.0,c.origin),c.axis))>t||
+                            e.range.end-e.range.start>std::f64::consts::TAU+1e-6{return None;}
+                        for &v in &e.vertices{
+                            let p=g.vertex(b,v)?.point.0;
+                            if dot(sub(p,center.0),d).abs()>t||(norm(sub(p,center.0))-radius).abs()>t{return None;}
+                        }
+                    }
+                    _=>return None,
+                }
+            }
             if kind!=EdgeAdjacencyKind::Smooth&&
                 !matches!(&e.curve,CurveGeometry::Line{..}|CurveGeometry::Circle{..}|CurveGeometry::Ellipse{..}|CurveGeometry::BSpline(_)){return None;}
         }
@@ -176,6 +209,57 @@ mod tests{
     fn w(id:u64,origin:[f64;3],axis:[f64;3],radius:f64,center:[f64;3],span:f64)->Wall{
         Wall{id:TopologyId(id),solid:TopologyId(91),origin,axis,radius,center,span,tol:1e-7,partial:true}
     }
+    #[test]
+    fn smooth_continuation_requires_native_generator_and_valid_wall_records(){
+        use crate::machining::{test_support::Builder,feature_instances::{InstanceKey,Instance}};
+        use cad_ir::topology::{SurfaceGeometry,Point3,Direction3};
+        use EdgeAdjacencyKind::{Smooth,Convex};
+        let mut b=Builder::new();
+        let (o,a,c,d)=([0,0,0],[4,0,0],[0,4,0],[-4,0,0]);
+        let (p,q,r,u)=([0,0,6],[4,0,6],[0,4,6],[-4,0,6]);
+        b.face(1,[0.,0.,1.],&[vec![o,a,c,d]]);
+        b.face(2,[0.,0.,1.],&[vec![p,q,r,u]]);
+        b.face(3,[0.,1.,0.],&[vec![o,p,q,a]]);
+        b.face(4,[0.,1.,0.],&[vec![d,u,p,o]]);
+        b.face(5,[1.,1.,0.],&[vec![a,q,r,c]]);
+        b.face(6,[-1.,1.,0.],&[vec![c,r,u,d]]);
+        let mut b=b.finish();
+        for id in [5,6]{
+            b.faces.iter_mut().find(|f|f.id==TopologyId(id)).unwrap().surface=
+                SurfaceGeometry::Cylinder{origin:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:4.};
+        }
+        let mut g=BrepAag::index(&b).unwrap();
+        let edge=g.shared_edges(TopologyId(5),TopologyId(6))[0];
+        let labels=BTreeMap::from([(edge,Smooth)]);
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let instances=[5,6].into_iter().map(|id|Instance{
+            key:InstanceKey{family:Family::PartialBoreWallCandidate,solid:TopologyId(91),defining:vec![TopologyId(id)],
+                constituent:Vec::new(),hosts:Vec::new(),bottom:Vec::new()},
+            parameters:serde_json::json!({"carrier_diameter_mm":8.,"axial_bounds_span_mm":6.,
+                "axis":[0.,0.,1.],"center_mm":[0.,0.,3.],"tolerance_mm":1e-7}),
+            evidence:vec![id as usize],inconsistent_duplicate:false
+        }).collect();
+        let inv=Inventory{instances,..Inventory::default()};
+        let links=recognize(&b,&g,&inv,1.,100).unwrap();
+        assert_eq!(links,vec![BoreLink{a:0,b:1,kind:BoreLinkKind::SmoothContinuation,through:None,edges:vec![edge]}]);
+        assert!(recognize(&b,&g,&inv,1.,0).is_none());
+        let mut bad=inv.clone();bad.instances[1].parameters["carrier_diameter_mm"]=serde_json::json!(10.);
+        assert!(recognize(&b,&g,&bad,1.,100).unwrap().is_empty());
+        let mut bad=inv.clone();bad.instances[1].inconsistent_duplicate=true;
+        assert!(recognize(&b,&g,&bad,1.,100).unwrap().is_empty());
+        g.set_dihedrals(&BTreeMap::from([(edge,Convex)]),DihedralSource::Occt);
+        assert!(recognize(&b,&g,&inv,1.,100).unwrap().is_empty());
+        g.set_dihedrals(&labels,DihedralSource::Legacy);
+        assert!(recognize(&b,&g,&inv,1.,100).unwrap().is_empty());
+        // A false line with the right source vertex IDs is not a valid
+        // generator; the curve carrier and range must agree too.
+        let e=b.edges.iter_mut().find(|e|e.id==edge).unwrap();
+        e.curve=CurveGeometry::Line{origin:Point3([0.,4.,0.]),direction:Direction3([1.,0.,0.])};
+        let mut bad_g=BrepAag::index(&b).unwrap();
+        bad_g.set_dihedrals(&labels,DihedralSource::Occt);
+        assert!(recognize(&b,&bad_g,&inv,1.,100).unwrap().is_empty());
+    }
+
     #[test]
     fn interruption_requires_same_carrier_and_bounded_transverse_gap(){
         let a=w(1,[0.;3],[0.,0.,1.],3.,[0.,0.,-5.],6.);
