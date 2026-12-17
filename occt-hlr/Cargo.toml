@@ -1,0 +1,11 @@
+[package]
+name = "occt-hlr"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cxx = "1"
+cadrum = { version = "0.9.3", git = "https://github.com/sohuevip-debug/cadrum", rev = "b789c27bb4915f8f4379d97d9cd8342d34d09512", features = ["source"] }
+
+[build-dependencies]
+cxx-build = "1"
