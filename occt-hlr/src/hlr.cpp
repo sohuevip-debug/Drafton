@@ -20,6 +20,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Shell.hxx>
 #include <BRep_Builder.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
@@ -87,7 +88,8 @@ static void append_extracted(
 }
 
 rust::Vec<double> project_brep(
-    rust::Slice<const uint8_t> brep,
+    rust::Slice<const uint8_t> solids_brep,
+    rust::Slice<const uint8_t> shells_brep,
     double dx, double dy, double dz,
     double ux, double uy, double uz,
     double chord_tolerance,
@@ -105,15 +107,32 @@ rust::Vec<double> project_brep(
     x.Normalize();
     const gp_Ax2 frame(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(z), gp_Dir(x));
 
-    std::istringstream input{
-        std::string(reinterpret_cast<const char*>(brep.data()), brep.size())
+    auto read_brep_payload = [](rust::Slice<const uint8_t> payload, const char* label) {
+        TopoDS_Shape result;
+        if (payload.empty()) return result;
+        std::istringstream input{
+            std::string(reinterpret_cast<const char*>(payload.data()), payload.size())
+        };
+        try { BinTools::Read(result, input); }
+        catch (const Standard_Failure& failure) {
+            throw std::runtime_error(std::string("OCCT ") + label + " B-Rep read failed: " + failure.GetMessageString());
+        }
+        if (result.IsNull()) {
+            throw std::runtime_error(std::string("OCCT ") + label + " B-Rep payload restored a null shape");
+        }
+        return result;
     };
-    TopoDS_Shape shape;
-    try { BinTools::Read(shape, input); }
-    catch (const Standard_Failure& failure) {
-        throw std::runtime_error(std::string("OCCT BinTools B-Rep read failed: ") + failure.GetMessageString());
+    const TopoDS_Shape solids_shape = read_brep_payload(solids_brep, "solid");
+    const TopoDS_Shape shells_shape = read_brep_payload(shells_brep, "shell");
+    if (solids_shape.IsNull() && shells_shape.IsNull()) {
+        throw std::runtime_error("OCCT HLR received no solid or shell B-Rep shape");
     }
-    if (shape.IsNull()) throw std::runtime_error("OCCT HLR received a null B-Rep shape");
+
+    BRep_Builder compound_builder;
+    TopoDS_Compound shape;
+    compound_builder.MakeCompound(shape);
+    if (!solids_shape.IsNull()) compound_builder.Add(shape, solids_shape);
+    if (!shells_shape.IsNull()) compound_builder.Add(shape, shells_shape);
 
     try {
         Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
@@ -128,19 +147,36 @@ rust::Vec<double> project_brep(
         // at different TopLoc_Locations and would shift CAD-IR source indices.
         std::vector<TopoDS_Edge> source_edges;
         std::vector<TopoDS_Face> source_faces;
-        for (TopExp_Explorer solid_explorer(shape, TopAbs_SOLID); solid_explorer.More(); solid_explorer.Next()) {
-            const TopoDS_Solid solid = TopoDS::Solid(solid_explorer.Current());
-            NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edge_map;
-            TopExp::MapShapes(solid, TopAbs_EDGE, edge_map);
-            for (int edge_index = 1; edge_index <= edge_map.Extent(); ++edge_index) {
-                source_edges.push_back(TopoDS::Edge(edge_map(edge_index)));
+        auto append_solid_topology = [&](const TopoDS_Shape& container) {
+            for (TopExp_Explorer solid_explorer(container, TopAbs_SOLID); solid_explorer.More(); solid_explorer.Next()) {
+                const TopoDS_Solid solid = TopoDS::Solid(solid_explorer.Current());
+                NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edge_map;
+                TopExp::MapShapes(solid, TopAbs_EDGE, edge_map);
+                for (int edge_index = 1; edge_index <= edge_map.Extent(); ++edge_index) {
+                    source_edges.push_back(TopoDS::Edge(edge_map(edge_index)));
+                }
+                for (TopExp_Explorer face_explorer(solid, TopAbs_FACE); face_explorer.More(); face_explorer.Next()) {
+                    source_faces.push_back(TopoDS::Face(face_explorer.Current()));
+                }
             }
-            for (TopExp_Explorer face_explorer(solid, TopAbs_FACE); face_explorer.More(); face_explorer.Next()) {
-                source_faces.push_back(TopoDS::Face(face_explorer.Current()));
+        };
+        auto append_shell_topology = [&](const TopoDS_Shape& container) {
+            for (TopExp_Explorer shell_explorer(container, TopAbs_SHELL); shell_explorer.More(); shell_explorer.Next()) {
+                const TopoDS_Shell shell = TopoDS::Shell(shell_explorer.Current());
+                NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edge_map;
+                TopExp::MapShapes(shell, TopAbs_EDGE, edge_map);
+                for (int edge_index = 1; edge_index <= edge_map.Extent(); ++edge_index) {
+                    source_edges.push_back(TopoDS::Edge(edge_map(edge_index)));
+                }
+                for (TopExp_Explorer face_explorer(shell, TopAbs_FACE); face_explorer.More(); face_explorer.Next()) {
+                    source_faces.push_back(TopoDS::Face(face_explorer.Current()));
+                }
             }
-        }
+        };
+        append_solid_topology(solids_shape);
+        append_shell_topology(shells_shape);
         if (source_faces.empty()) {
-            throw std::runtime_error("OCCT HLR B-Rep contains no solid Edges or Faces");
+            throw std::runtime_error("OCCT HLR B-Rep contains no solid or shell Faces");
         }
     
         rust::Vec<double> out;
