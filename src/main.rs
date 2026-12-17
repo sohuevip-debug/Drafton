@@ -1317,16 +1317,19 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
         label: &'static str,
     ) {
         if vertices.is_empty() {
-            return;
+            return true;
         }
         let bytes = bytemuck::cast_slice(vertices);
         let required = bytes.len() as u64;
+        let max_buffer_size = device.limits().max_buffer_size;
+        if required > max_buffer_size {
+            return false;
+        }
         if required > *capacity {
-            // Large CAD batches can be hundreds of megabytes. Power-of-two
-            // growth nearly doubles their resident GPU allocation; a modest
-            // aligned slack is enough because batch sizes are mostly stable.
             const ALLOCATION_GRANULARITY: u64 = 64 * 1024;
-            *capacity = required.div_ceil(ALLOCATION_GRANULARITY) * ALLOCATION_GRANULARITY;
+            *capacity = (required.div_ceil(ALLOCATION_GRANULARITY) * ALLOCATION_GRANULARITY)
+                .min(max_buffer_size)
+                .max(required);
             *buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: *capacity,
@@ -1335,6 +1338,7 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
             });
         }
         queue.write_buffer(buffer, 0, bytes);
+        true
     }
 
     fn update(
@@ -1389,7 +1393,7 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
                     lines.extend_from_slice(model_lines);
                 }
                 let buffer = self.batch_buffers[batch_index]
-                    .get_or_insert_with(|| ModelRenderBuffer::new(device));
+                    .get_or_insert_with(ModelRenderBuffer::new);
                 buffer.update(device, queue, &triangles, &lines);
                 dirty_models[first..end].fill(false);
                 uploaded_bytes = uploaded_bytes.saturating_add(bytes);
@@ -1403,8 +1407,11 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
                 // count explicitly; retaining the previous count leaves stale lines.
                 self.grid_count = 0;
             } else {
-                Self::upload(device, queue, &mut self.grid_buffer, &mut self.grid_capacity, grid, "Drafton grid vertices");
-                self.grid_count = grid.len() as u32;
+                if Self::upload(device, queue, &mut self.grid_buffer, &mut self.grid_capacity, grid, "Drafton grid vertices") {
+                    self.grid_count = grid.len() as u32;
+                } else {
+                    self.grid_count = 0;
+                }
             }
         }
         dirty_models.iter().any(|dirty| *dirty)
