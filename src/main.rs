@@ -2362,7 +2362,11 @@ impl MyCadApp {
         source_edge_ids: impl IntoIterator<Item = cad_ir::topology::TopologyId>,
     ) -> std::collections::HashSet<u64> {
         let Some(geometry_id) = geometry_id else { return std::collections::HashSet::new() };
-        if !self.ir_solids_by_geometry.get(&geometry_id).is_some_and(|solids| !solids.is_empty()) {
+        let has_restored_topology = self.ir_exact_geometries.iter().any(|exact| {
+            exact.geometry_id == geometry_id
+                && (!exact.occt_solids.is_empty() || !exact.occt_shells.is_empty())
+        });
+        if !has_restored_topology {
             return std::collections::HashSet::new();
         }
         let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
@@ -3324,7 +3328,10 @@ impl MyCadApp {
                 exact.geometry_id == *geometry_id
                     && exact.viewport_model_index == Some(model_index)
             }) else { continue };
-            let Some(solids) = self.ir_solids_by_geometry.get(geometry_id) else { continue };
+            let Some(canonical) = self.ir_exact_geometries.iter().find(|candidate| {
+                candidate.geometry_id == *geometry_id
+                    && (!candidate.occt_solids.is_empty() || !candidate.occt_shells.is_empty())
+            }) else { continue };
             let unit_scale = exact.unit_scale_to_mm
                 .filter(|scale| scale.is_finite() && *scale > 0.0)
                 .unwrap_or(1.0);
@@ -3338,23 +3345,34 @@ impl MyCadApp {
                 deflection_angular: 0.12,
                 relative_linear: true,
             };
-            for solid in solids {
-                for edge in solid.iter_edge() {
-                    if !edge_ids.contains(&edge.id()) {
+            let mut append_edge = |edge: &cadrum::Edge| {
+                if !edge_ids.contains(&edge.id()) { return; }
+                let points = edge.approximation_segments(tessellation);
+                for pair in points.windows(2) {
+                    let a = transform.transform_point3(pair[0]);
+                    let b = transform.transform_point3(pair[1]);
+                    if !a.is_finite() || !b.is_finite() || a.distance_squared(b) <= 1.0e-24 {
                         continue;
                     }
-                    let points = edge.approximation_segments(tessellation);
-                    for pair in points.windows(2) {
-                        let a = transform.transform_point3(pair[0]);
-                        let b = transform.transform_point3(pair[1]);
-                        if !a.is_finite() || !b.is_finite() || a.distance_squared(b) <= 1.0e-24 {
-                            continue;
+                    let color = [1.0, 0.12, 0.92, 1.0];
+                    lines.extend_from_slice(&[
+                        Self::make_vertex(a, color),
+                        Self::make_vertex(b, color),
+                    ]);
+                }
+            };
+            for solid in &canonical.occt_solids {
+                for edge in solid.iter_edge() {
+                    append_edge(edge);
+                }
+            }
+            for shell in &canonical.occt_shells {
+                let mut seen = std::collections::HashSet::new();
+                for face in shell.iter_face() {
+                    for edge in face.iter_edge() {
+                        if seen.insert(edge.id()) {
+                            append_edge(edge);
                         }
-                        let color = [1.0, 0.12, 0.92, 1.0];
-                        lines.extend_from_slice(&[
-                            Self::make_vertex(a, color),
-                            Self::make_vertex(b, color),
-                        ]);
                     }
                 }
             }
