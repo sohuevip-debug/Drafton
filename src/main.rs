@@ -771,13 +771,20 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
     let diffuse = max(dot(n, light_dir), 0.0);
     let fill = max(dot(n, fill_dir), 0.0);
     let half_vector = normalize(light_dir + view_dir);
-    let specular = pow(max(dot(n, half_vector), 0.0), 40.0)
-                   * 0.12 * diffuse;
+    // HOOP-style studio finish: neutral cement grey with a crisp specular
+    // sheen. The light tone comes from the material finish, not from raising
+    // ambient light (which would flatten the shading).
+    let specular = pow(max(dot(n, half_vector), 0.0), 24.0)
+                   * 0.30 * diffuse;
     let free = camera.viewport.w == 2.0;
     let illumination = select(0.43 * ao + 0.43 * diffuse + 0.14 * fill, 0.60 * ao + 0.28 * diffuse + 0.12 * fill, free);
     // Material colors are linear; the render target handles its own encoding.
     let base = mix(vec3<f32>(0.035), clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.965));
-    let material = base;
+    // Cement grey is a light, near-neutral finish. Pull every material toward
+    // that tone while keeping a little of the authored hue so parts remain
+    // distinguishable; the highlight above supplies the gloss.
+    let cement = vec3<f32>(0.90, 0.905, 0.895);
+    let material = mix(base, cement, 0.78);
     let lit = clamp(material * illumination + vec3<f32>(specular * select(0.65, 0.35, free)),
                     vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(encode_output(lit), in.color.a);
@@ -1059,7 +1066,11 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
         let bytes = bytemuck::cast_slice(vertices);
         let required = bytes.len() as u64;
         if required > *capacity {
-            *capacity = required.next_power_of_two();
+            // Large CAD batches can be hundreds of megabytes. Power-of-two
+            // growth nearly doubles their resident GPU allocation; a modest
+            // aligned slack is enough because batch sizes are mostly stable.
+            const ALLOCATION_GRANULARITY: u64 = 64 * 1024;
+            *capacity = required.div_ceil(ALLOCATION_GRANULARITY) * ALLOCATION_GRANULARITY;
             *buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: *capacity,
@@ -1350,7 +1361,7 @@ impl MyCadApp {
             capture_pending: false,
             section_box: None,
             explode: 0.0,
-            show_grid: true,
+            show_grid: false,
             display_mode: DisplayMode::ShadedWithEdges,
             render_dirty: true,
             geometry_dirty: true,
@@ -2364,6 +2375,11 @@ impl MyCadApp {
         let canonical: Vec<usize> = mesh.vertices.iter().enumerate().map(|(i, &p)| {
             if p.is_finite() { *position_ids.entry(position_key(p)).or_insert(i) } else { i }
         }).collect();
+        let triangle_only_ids = mesh.edges.is_empty() && mesh.face_ids.len() == mesh.indices.len() / 3
+            && mesh.face_ids.iter().enumerate().all(|(i, &id)| id == i as u64);
+        let render_face = |triangle| {
+            if triangle_only_ids { None } else { mesh.face_ids.get(triangle).copied().filter(|&id| id != 0) }
+        };
         // Render adjacency does not alter CAD edge IDs or picking geometry.
         let mut silhouette_edges = std::collections::HashMap::<(usize, usize), (DVec3, DVec3, Option<u64>, Option<u64>, u32)>::new();
         let mut accumulated_normals = std::collections::HashMap::<(usize, Option<u64>), DVec3>::new();
@@ -2374,7 +2390,7 @@ impl MyCadApp {
             }
             let weighted = (mesh.vertices[i1] - mesh.vertices[i0]).cross(mesh.vertices[i2] - mesh.vertices[i0]);
             if weighted.is_finite() && weighted.length_squared() > 0.0 {
-                let face = mesh.face_ids.get(triangle).copied().filter(|&id| id != 0);
+                let face = render_face(triangle);
                 let n = weighted.normalize_or_zero();
                 for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
                     let (a, b) = (canonical[a], canonical[b]);
@@ -2398,7 +2414,7 @@ impl MyCadApp {
                 continue;
             }
             let face_id = mesh.face_ids.get(triangle).copied().unwrap_or(0);
-            let face_key = mesh.face_ids.get(triangle).copied().filter(|&id| id != 0);
+            let face_key = render_face(triangle);
             let fallback_normal = (mesh.vertices[i1] - mesh.vertices[i0])
                 .cross(mesh.vertices[i2] - mesh.vertices[i0])
                 .normalize_or_zero();
@@ -2456,7 +2472,14 @@ impl MyCadApp {
                         authored_segments.insert(key);
                         if let Some(&(na, nb, fa, fb, count)) = silhouette_edges.get(&key) {
                             let selected = selected_model == Some(model_index) && selected_edge == Some(edge_index);
-                            if !selected && count == 2 && na.dot(nb) >= 0.98480775 && fa.is_some() && fb.is_some() {
+                            // A CAD face may be tessellated coarsely: its facet normals
+                            // differ even though this segment is only an internal grid
+                            // edge. Keep those lines for wireframe and edge picking, but
+                            // show them only at the silhouette in shaded-edge mode.
+                            let within_face = fa.is_some() && fa == fb;
+                            let tangent_faces = fa.is_some() && fb.is_some()
+                                && na.dot(nb) >= 0.98480775;
+                            if !selected && count == 2 && (within_face || tangent_faces) {
                                 va.normal = [na.x as f32, na.y as f32, na.z as f32, 2.0];
                                 vb.normal = [nb.x as f32, nb.y as f32, nb.z as f32, 2.0];
                             }
@@ -2472,13 +2495,14 @@ impl MyCadApp {
         // topology edges remain in the original authored edge stream.
         for ((a, b), (na, nb, fa, fb, count)) in silhouette_edges {
             // Across CAD face boundaries require a tighter tangent threshold.
-            let threshold = if fa != fb { 0.98480775 } else { 0.8660254 };
+            let threshold = if fa.is_some() && fb.is_some() { 0.98480775 } else { 0.93969262 };
             if authored_segments.contains(&(a, b)) {
                 continue;
             }
             let mut va = Self::make_vertex(mesh.vertices[a], [0.12, 0.14, 0.18, 1.0]);
             let mut vb = Self::make_vertex(mesh.vertices[b], [0.12, 0.14, 0.18, 1.0]);
-            let flag = if count != 2 || na.dot(nb) < threshold { 0.0 } else if mesh.edges.is_empty() { 1.0 } else { 3.0 };
+            let inside_face = count == 2 && fa.is_some() && fa == fb;
+            let flag = if count != 2 || (!inside_face && na.dot(nb) < threshold) { 0.0 } else if mesh.edges.is_empty() { 1.0 } else { 3.0 };
             va.normal = [na.x as f32, na.y as f32, na.z as f32, flag];
             vb.normal = [nb.x as f32, nb.y as f32, nb.z as f32, flag];
             lines.extend_from_slice(&[va, vb]);
@@ -2562,8 +2586,8 @@ impl MyCadApp {
         // Per-frame vertex conversion budget: on large imports thousands of
         // models become dirty at once; building them all in one frame freezes
         // the UI. Convert a bounded slice per frame and continue next frame.
-        const VERTEX_BUILD_MODELS_PER_FRAME: usize = 256;
-        const VERTEX_BUILD_TRIANGLE_BUDGET: usize = 1_000_000;
+        const VERTEX_BUILD_MODELS_PER_FRAME: usize = 16;
+        const VERTEX_BUILD_TRIANGLE_BUDGET: usize = 100_000;
         let original_bounds = self.original_bounds();
         let mut built_models = 0usize;
         let mut built_triangles = 0usize;
@@ -2776,67 +2800,6 @@ impl MyCadApp {
     }
 
     fn draw_viewport(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.strong("三维视口");
-            egui::ComboBox::from_id_salt("viewport_display_mode")
-                .selected_text(match self.display_mode { DisplayMode::Shaded => "平滑着色", DisplayMode::ShadedWithEdges => "带边着色", DisplayMode::FreeShaded => "自由着色", DisplayMode::Wireframe => "线框" })
-                .show_ui(ui, |ui| {
-                    for (mode, label) in [(DisplayMode::Shaded, "平滑着色"), (DisplayMode::ShadedWithEdges, "带边着色"), (DisplayMode::FreeShaded, "自由着色"), (DisplayMode::Wireframe, "线框")] {
-                        if ui.selectable_value(&mut self.display_mode, mode, label).changed() { self.render_dirty = true; }
-                    }
-                });
-            ui.separator();
-            ui.label(format!("三角面 {} / {}", self.visible_triangles, self.total_triangles));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("清除选择").clicked() {
-                    self.selected_face = None;
-                    self.selected_edge = None;
-                    if let Some(index) = self.selected_model { self.mark_model_dirty(index); }
-                    self.geometry_dirty = true;
-                    self.render_dirty = true;
-                }
-                if ui.selectable_label(self.edge_selection_mode, "边选择").clicked() {
-                    self.edge_selection_mode = !self.edge_selection_mode;
-                    self.selected_face = None;
-                    self.selected_edge = None;
-                    if let Some(index) = self.selected_model { self.mark_model_dirty(index); }
-                    self.geometry_dirty = true;
-                    self.render_dirty = true;
-                }
-                if ui.checkbox(&mut self.show_grid, "网格").changed() {
-                    self.grid_dirty = true;
-                    self.geometry_dirty = true;
-                    self.render_dirty = true;
-                }
-                if ui.small_button("定位所选").clicked() { self.fit_selected(); }
-            });
-        });
-        ui.separator();
-
-        ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(self.section_box.is_some(), "剖切盒").clicked() {
-                self.section_box = if self.section_box.is_some() { None } else { self.model_bounds().map(|(a,b)| ([a.x,a.y,a.z],[b.x,b.y,b.z])) };
-                self.render_dirty = true;
-            }
-            if ui.add(egui::Slider::new(&mut self.explode, 0.0..=1.0).text("爆炸")).changed() {
-                self.section_box = None; self.mark_all_models_dirty(); self.fit_all();
-            }
-            if ui.small_button("自动爆炸").clicked() { self.explode = 1.0; self.section_box = None; self.mark_all_models_dirty(); self.fit_all(); }
-            if ui.small_button("复位爆炸").clicked() { self.explode = 0.0; self.section_box = None; self.mark_all_models_dirty(); self.fit_all(); }
-            if ui.small_button("适应窗口").clicked() { self.fit_all(); }
-        });
-        if let Some((mut lo,mut hi)) = self.section_box {
-            if let Some((a,b)) = self.model_bounds() {
-                for axis in 0..3 { lo[axis] = lo[axis].clamp(a[axis], b[axis]); hi[axis] = hi[axis].clamp(lo[axis], b[axis]); }
-                ui.horizontal_wrapped(|ui| {
-                    for axis in 0..3 { ui.label(["X","Y","Z"][axis]);
-                        if ui.add(egui::DragValue::new(&mut lo[axis]).speed(((b[axis]-a[axis]).abs()/200.0).max(0.001)).range(a[axis]..=hi[axis])).changed() { self.render_dirty = true; }
-                        if ui.add(egui::DragValue::new(&mut hi[axis]).speed(((b[axis]-a[axis]).abs()/200.0).max(0.001)).range(lo[axis]..=b[axis])).changed() { self.render_dirty = true; }
-                    }
-                });
-                self.section_box = Some((lo,hi));
-            }
-        }
         let available = ui.available_size().max(Vec2::splat(80.0));
         let (rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -3504,6 +3467,28 @@ fn ribbon_button(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
                     for i in 0..6 { p.line_segment([points[i], points[(i+1)%6]], stroke); }
                     for i in [1,3,5] { p.line_segment([center,points[i]], stroke); }
                 }
+                "网格" => {
+                    for offset in [-6.0_f32, 0.0, 6.0] {
+                        p.line_segment([q(-10.0, offset * 0.5 - 4.0), q(10.0, offset * 0.5 + 5.0)], stroke);
+                        p.line_segment([q(offset, -9.0), q(offset, 9.0)], stroke);
+                    }
+                }
+                "剖切" => {
+                    let corners = [q(-9.,-8.), q(6.,-8.), q(9.,-5.), q(9.,8.), q(-6.,8.), q(-9.,5.)];
+                    for i in 0..6 { p.line_segment([corners[i], corners[(i+1)%6]], stroke); }
+                    p.line_segment([q(-11.,2.), q(10.,-3.)], egui::Stroke::new(2.0, ink));
+                    p.circle_filled(q(-11.,2.), 2.0, ink);
+                    p.circle_filled(q(10.,-3.), 2.0, ink);
+                }
+                "爆炸" => {
+                    for (x,y) in [(-7.,-5.), (4.,-7.), (-4.,5.)] {
+                        let r = egui::Rect::from_min_size(q(x,y), Vec2::splat(6.0));
+                        p.rect_stroke(r, 1.0, stroke, egui::StrokeKind::Middle);
+                    }
+                    p.line_segment([q(1.,1.),q(9.,7.)], stroke);
+                    p.line_segment([q(9.,7.),q(5.,6.)], stroke);
+                    p.line_segment([q(9.,7.),q(7.,3.)], stroke);
+                }
                 "打开" | "导入" => {
                     p.line_segment([q(-10.,-6.),q(-3.,-6.)],stroke);
                     p.line_segment([q(-3.,-6.),q(0.,-3.)],stroke);
@@ -3626,6 +3611,13 @@ impl eframe::App for MyCadApp {
                                             if ribbon_button(ui, "📐\n等轴测", "切换到等轴测视图") {
                                                 self.set_standard_view("Iso");
                                             }
+                                            let grid_icon = if self.show_grid { "✓▦" } else { "▦" };
+                                            if ribbon_button(ui, &format!("{grid_icon}\n网格"), "显示或隐藏世界网格") {
+                                                self.show_grid = !self.show_grid;
+                                                self.grid_dirty = true;
+                                                self.geometry_dirty = true;
+                                                self.render_dirty = true;
+                                            }
                                         });
                                     });
                                     ui.separator();
@@ -3642,6 +3634,27 @@ impl eframe::App for MyCadApp {
                                                     self.display_mode = mode;
                                                     self.render_dirty = true;
                                                 }
+                                            }
+                                        });
+                                    });
+                                    ui.separator();
+                                    ribbon_group(ui, "查看", |ui| {
+                                        ui.horizontal(|ui| {
+                                            let section_icon = if self.section_box.is_some() { "✓◫" } else { "◫" };
+                                            if ribbon_button(ui, &format!("{section_icon}\n剖切"), "显示世界包围盒；拖拽六个面进行剖切") {
+                                                self.section_box = if self.section_box.is_some() {
+                                                    None
+                                                } else {
+                                                    self.model_bounds().map(|(a,b)| ([a.x,a.y,a.z],[b.x,b.y,b.z]))
+                                                };
+                                                self.render_dirty = true;
+                                            }
+                                            let explode_icon = if self.explode > 0.0 { "✓▧" } else { "▧" };
+                                            if ribbon_button(ui, &format!("{explode_icon}\n爆炸"), "爆开装配；再次点击复位") {
+                                                self.explode = if self.explode > 0.0 { 0.0 } else { 1.0 };
+                                                self.section_box = None;
+                                                self.mark_all_models_dirty();
+                                                self.fit_all();
                                             }
                                         });
                                     });

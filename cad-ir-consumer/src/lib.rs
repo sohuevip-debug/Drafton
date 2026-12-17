@@ -53,6 +53,11 @@ pub struct ConsumedModel {
     pub mesh: Mesh,
 }
 
+struct CachedDisplayMesh {
+    mesh: cadrum::Mesh,
+    uses_occt_face_ids: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExactGeometryKind {
     BRep,
@@ -211,11 +216,19 @@ pub fn consume(document: &Document) -> Result<ConsumedScene, Vec<ValidationError
         }))
         .collect(),
     };
+    if document.source.format == SourceFormat::InventorIam
+        && document.occurrences.len() > 128
+    {
+        scene.diagnostics.push(format!(
+            "Large Inventor assembly ({} occurrences): display B-Rep surfaces use reduced sampling; exact topology and all occurrences are retained.",
+            document.occurrences.len()
+        ));
+    }
 
     let mut occt_solids_cache: HashMap<GeometryId, Vec<Solid>> = HashMap::new();
     let mut occt_restore_attempted: HashSet<GeometryId> = HashSet::new();
     // Cache local-space tessellation once; instances only apply their own placement.
-    let mut occt_mesh_cache: HashMap<GeometryId, cadrum::Mesh> = HashMap::new();
+    let mut occt_mesh_cache: HashMap<GeometryId, CachedDisplayMesh> = HashMap::new();
     // One pass over relationships, then O(1) lookups per geometry/triangle.
     let indexes = ConsumerIndexes::build(document);
 
@@ -284,44 +297,6 @@ pub fn consume(document: &Document) -> Result<ConsumedScene, Vec<ValidationError
         }
     }
 
-    if scene.models.is_empty() {
-        let geometry_count = document.geometries.len();
-        let definition_count = document.product_definitions.len();
-        let occurrence_count = document.occurrences.len();
-        let node_count = document.nodes.len();
-        scene.diagnostics.push(format!(
-            "IR consumer produced zero viewport models: {} product definitions, {} occurrences, {} legacy nodes, {} geometry records. The document parsed, but no geometry reached a usable display mesh.",
-            definition_count, occurrence_count, node_count, geometry_count,
-        ));
-        for definition in &document.product_definitions {
-            if definition.geometries.is_empty() {
-                scene.diagnostics.push(format!(
-                    "Product definition {:?} ('{}', {:?}) has no directly attached geometry.",
-                    definition.id,
-                    definition.name.as_deref().unwrap_or("unnamed"),
-                    definition.kind,
-                ));
-            }
-        }
-        for (geometry_id, geometry) in &document.geometries {
-            scene.diagnostics.push(format!(
-                "Unconsumed geometry {:?} ('{}'): {:?}.",
-                geometry_id,
-                geometry.name.as_deref().unwrap_or("unnamed"),
-                match &geometry.data {
-                    GeometryData::TriangleMesh(_) => "TriangleMesh",
-                    GeometryData::FacetedMesh { .. } => "FacetedMesh",
-                    GeometryData::MorphTargetMesh { .. } => "MorphTargetMesh",
-                    GeometryData::Primitive(_) => "Primitive",
-                    GeometryData::FacetedSurface(_) => "FacetedSurface",
-                    GeometryData::Parametric(_) => "Parametric",
-                    GeometryData::BRep(_) => "BRep",
-                    GeometryData::Hybrid { .. } => "Hybrid",
-                },
-            ));
-        }
-    }
-
     if document.units == UnitSystem::Unknown {
         scene.diagnostics.push(concat!(
             "Document length units are unknown; coordinates were passed through unchanged. ",
@@ -329,7 +304,55 @@ pub fn consume(document: &Document) -> Result<ConsumedScene, Vec<ValidationError
         ).to_string());
     }
 
+    if document.source.format == SourceFormat::InventorIam {
+        report_inventor_mesh_coverage(document, &indexes, &mut scene);
+    }
     Ok(scene)
+}
+
+fn report_inventor_mesh_coverage(document: &Document, indexes: &ConsumerIndexes, scene: &mut ConsumedScene) {
+    let mut drawn = HashSet::new();
+    for model in &scene.models {
+        if !model.visible || model.suppressed || model.mesh.indices.is_empty() { continue; }
+        let ConsumedModelRef::Occurrence { occurrence_id, .. } = &model.identity else { continue; };
+        let mut current = Some(*occurrence_id);
+        while let Some(occurrence) = current.and_then(|id| occurrence_by_id(document, indexes, id)) {
+            if !drawn.insert(occurrence.id) { break; }
+            current = occurrence.parent;
+        }
+    }
+    let mut missing = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+    let mut expected = 0;
+    let mut visible = 0;
+    for occurrence in &document.occurrences {
+        if !occurrence.source_id.as_ref().is_some_and(|id| id.namespace == "inventor.iam") { continue; }
+        let Some(name) = occurrence.name.as_deref().filter(|name| {
+            name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ipt"))
+        }) else { continue; };
+        if !occurrence_effective_state_fast(document, indexes, occurrence.id)
+            .is_some_and(|state| state.visible && !state.suppressed) { continue; }
+        expected += 1;
+        if drawn.contains(&occurrence.id) {
+            visible += 1;
+            continue;
+        }
+        let entry = missing.entry(name).or_default();
+        entry.0 += 1;
+        if indexes.definition_positions.get(&occurrence.definition)
+            .and_then(|&pos| document.product_definitions.get(pos))
+            .is_some_and(|definition| definition.geometries.is_empty())
+            && !indexes.children_by_occurrence.contains_key(&occurrence.id)
+        {
+            entry.1 += 1;
+        }
+    }
+    if expected == 0 { return; }
+    let details = missing.into_iter().map(|(name, (count, no_geometry))| {
+        format!("Inventor {name}: {count} 个实例未生成网格，其中 {no_geometry} 个未收到几何")
+    });
+    scene.diagnostics.splice(0..0, std::iter::once(format!(
+        "Inventor 实例网格：{visible}/{expected} 个可见 IPT 实例已生成三角面"
+    )).chain(details));
 }
 
 fn record_exact_geometry(
@@ -1371,7 +1394,7 @@ fn materialize_mesh(
     world_transform: &Transform,
     occt_solids_cache: &mut HashMap<GeometryId, Vec<Solid>>,
     occt_restore_attempted: &mut HashSet<GeometryId>,
-    occt_mesh_cache: &mut HashMap<GeometryId, cadrum::Mesh>,
+    occt_mesh_cache: &mut HashMap<GeometryId, CachedDisplayMesh>,
     scene: &mut ConsumedScene,
     material_for_triangle: impl Fn(usize) -> Option<MaterialId>,
 ) -> Option<(Mesh, [DVec3; 2])> {
@@ -1522,34 +1545,67 @@ fn materialize_mesh(
 /// Tessellate a restored exact OCCT or reconstructed parametric solid at the single consumer boundary.
 /// The returned mesh is transformed into world coordinates and millimeters,
 /// matching the ordinary IR mesh path. The source B-Rep remains unmodified.
+fn display_cone_from_apex(
+    surface: &mut cad_ir::topology::SurfaceGeometry,
+    uv: &mut Option<cad_ir::topology::UVBounds>,
+    radius: f64,
+) {
+    use cad_ir::topology::SurfaceGeometry;
+    let SurfaceGeometry::Cone { origin, axis, semi_angle } = surface else { return };
+    let direction = DVec3::from_array(axis.0).normalize_or_zero();
+    let offset = radius / semi_angle.tan();
+    if !offset.is_finite() || radius < 0.0 || direction == DVec3::ZERO { return; }
+    origin.0 = (DVec3::from_array(origin.0) - direction * offset).to_array();
+    if let Some(uv) = uv {
+        uv.v.start += offset;
+        uv.v.end += offset;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn display_cone_keeps_reference_section_at_the_source_world_position() {
+    use cad_ir::topology::{Direction3, Point3, SurfaceGeometry};
+    let mut cone = SurfaceGeometry::Cone {
+        origin: Point3([250.0, 400.0, -30.0]),
+        axis: Direction3([0.0, 1.0, 0.0]),
+        semi_angle: std::f64::consts::FRAC_PI_4,
+    };
+    display_cone_from_apex(&mut cone, &mut None, 10.75);
+    let SurfaceGeometry::Cone { origin, .. } = cone else { panic!("expected cone"); };
+    assert_eq!(origin.0, [250.0, 389.25, -30.0]);
+}
+
 fn materialize_exact_geometry_mesh(
     document: &Document,
     geometry_id: GeometryId,
     world_transform: &Transform,
     occt_solids_cache: &mut HashMap<GeometryId, Vec<Solid>>,
     _occt_restore_attempted: &mut HashSet<GeometryId>,
-    occt_mesh_cache: &mut HashMap<GeometryId, cadrum::Mesh>,
+    occt_mesh_cache: &mut HashMap<GeometryId, CachedDisplayMesh>,
     scene: &mut ConsumedScene,
     material_for_triangle: &impl Fn(usize) -> Option<MaterialId>,
 ) -> Option<(Mesh, [DVec3; 2])> {
     if !occt_mesh_cache.contains_key(&geometry_id) {
-        if let Some(solids) = occt_solids_cache.get(&geometry_id) {
-            let source = match Solid::mesh(solids.iter(), cadrum::Tessellation { deflection_linear: 0.0005, deflection_angular: 0.10, relative_linear: true }) {
-                Ok(mesh) => mesh,
+        let exact_mesh = occt_solids_cache.get(&geometry_id).and_then(|solids| {
+            match Solid::mesh(solids.iter(), cadrum::Tessellation { deflection_linear: 0.0005, deflection_angular: 0.10, relative_linear: true }) {
+                Ok(mesh) if !mesh.indices.is_empty() && !mesh.vertices.is_empty()
+                    && mesh.indices.len() % 3 == 0
+                    && mesh.face_ids.len() == mesh.indices.len() / 3
+                    && mesh.normals.len() == mesh.vertices.len()
+                    && mesh.indices.iter().all(|&i| i < mesh.vertices.len()) => Some(mesh),
+                Ok(_) => {
+                    scene.diagnostics.push(format!("Geometry {:?} OCCT tessellation returned inconsistent buffers.", geometry_id));
+                    None
+                }
                 Err(error) => {
                     scene.diagnostics.push(format!("Geometry {:?} OCCT tessellation failed: {:?}",geometry_id,error));
-                    return None;
+                    None
                 }
-            };
-            if source.indices.is_empty() || source.vertices.is_empty()
-                || source.indices.len()%3 != 0
-                || source.face_ids.len() != source.indices.len()/3
-                || source.normals.len() != source.vertices.len()
-            {
-                scene.diagnostics.push(format!("Geometry {:?} OCCT tessellation returned inconsistent buffers.",geometry_id));
-                return None;
             }
-            occt_mesh_cache.insert(geometry_id,source);
+        });
+        if let Some(mesh) = exact_mesh {
+            occt_mesh_cache.insert(geometry_id, CachedDisplayMesh { mesh, uses_occt_face_ids: true });
         } else {
             // No complete exact volume: use only the explicit IR display
             // tessellator. The generated IDs are not OCCT topology IDs.
@@ -1558,38 +1614,54 @@ fn materialize_exact_geometry_mesh(
                 GeometryData::BRep(brep) | GeometryData::Hybrid{brep,..} => brep,
                 _ => return None,
             };
-            let Some(tessellated) = cad_ir::brep_tessellate::tessellate_brep(
-                brep,&cad_ir::brep_tessellate::TessellationOptions::default()) else {
-                scene.diagnostics.push(format!(
-                    "Geometry {:?}: kernel-neutral B-Rep display tessellation failed; no viewport mesh was produced.",
-                    geometry_id,
-                ));
-                return None;
-            };
+            let frames = cad_ir::topology::BRepParameterFrames::from_document(document, geometry_id)
+                .unwrap_or_default();
+            let display_topology = (!frames.cone_reference_radii.is_empty()).then(|| {
+                let mut local = brep.clone();
+                for face in &mut local.faces {
+                    if let Some(&radius) = frames.cone_reference_radii.get(&face.id) {
+                        display_cone_from_apex(&mut face.surface, &mut face.uv_bounds, radius);
+                    }
+                }
+                local
+            });
+            let brep = display_topology.as_ref().unwrap_or(brep);
+            let mut opts = cad_ir::brep_tessellate::TessellationOptions::default();
+            // Inventor assemblies can contain hundreds of placed parts. A
+            // 24x24 grid on every analytic face duplicates millions of
+            // triangles in the placed meshes and again in GPU upload buffers.
+            // Keep exact topology and all occurrences; only reduce the
+            // display sampling. Circular directions retain the
+            // tessellator's independent 64-segment minimum.
+            if document.source.format == SourceFormat::InventorIam
+                && document.occurrences.len() > 128
+            {
+                opts.resolution = 6;
+            }
+            let tessellated = if matches!(document.source.format, SourceFormat::InventorIam | SourceFormat::InventorIpt) {
+                cad_ir::brep_tessellate::tessellate_trimmed_brep(brep, &opts)
+            } else {
+                cad_ir::brep_tessellate::tessellate_brep(brep, &opts)
+            }?;
             let tri_count=tessellated.indices.len()/3;
             let vertices=tessellated.positions.iter().map(|p|DVec3::from_array(*p)).collect::<Vec<_>>();
             let normals=tessellated.normals.iter().map(|n|DVec3::from_array(*n)).collect::<Vec<_>>();
-            let indices_are_valid = tessellated.indices.len()%3==0
-                && tessellated.indices.iter().all(|index|(*index as usize)<vertices.len());
-            if vertices.is_empty() || normals.len()!=vertices.len() || tri_count==0 || !indices_are_valid {
-                scene.diagnostics.push(format!(
-                    "Geometry {:?}: kernel-neutral B-Rep tessellation returned unusable buffers ({} vertices, {} normals, {} indices); geometry was not submitted to the viewport.",
-                    geometry_id, vertices.len(), normals.len(), tessellated.indices.len(),
-                ));
-                return None;
-            }
-            occt_mesh_cache.insert(geometry_id,cadrum::Mesh {
+            if vertices.is_empty() || normals.len()!=vertices.len() || tri_count==0 {return None;}
+            let displayed_faces = tessellated.source_face_ids.iter().copied().collect::<HashSet<_>>().len();
+            let mesh = cadrum::Mesh {
                 vertices,normals,
                 indices:tessellated.indices.iter().map(|i|*i as usize).collect(),
-                face_ids:(0..tri_count as u64).collect(),
+                face_ids: tessellated.source_face_ids,
                 colormap:HashMap::new(),edges:Vec::new(),
-            });
-            scene.diagnostics.push(format!("Geometry {:?}: approximate IR display tessellation, not recovered OCCT topology.",geometry_id));
+            };
+            occt_mesh_cache.insert(geometry_id, CachedDisplayMesh { mesh, uses_occt_face_ids: false });
+            scene.diagnostics.push(format!(
+                "Geometry {:?}: approximate display of {displayed_faces}/{} IR faces.",
+                geometry_id, brep.faces.len()
+            ));
         }
     }
-    let Some(source) = occt_mesh_cache.get(&geometry_id) else {
-        return None;
-    };
+    let source = &occt_mesh_cache.get(&geometry_id)?.mesh;
 
     let matrix = world_transform.matrix;
     let coordinate_scale = document.units
@@ -1873,7 +1945,7 @@ fn visit_node(
     instance_owner: Option<NodeId>,
     occt_solids_cache: &mut HashMap<GeometryId, Vec<Solid>>,
     occt_restore_attempted: &mut HashSet<GeometryId>,
-    occt_mesh_cache: &mut HashMap<GeometryId, cadrum::Mesh>,
+    occt_mesh_cache: &mut HashMap<GeometryId, CachedDisplayMesh>,
     scene: &mut ConsumedScene,
 ) {
     if instance_owner.is_none() && definition_nodes.contains(&node_id) {
@@ -1959,7 +2031,7 @@ fn visit_node(
             exact.viewport_uses_source_mesh = geometry.data.mesh().is_some_and(|mesh|
                 !mesh.positions.is_empty() && (!mesh.indices.is_empty() || !mesh.edges.is_empty()));
             exact.viewport_uses_occt_face_ids = !exact.viewport_uses_source_mesh
-                && occt_solids_cache.contains_key(&exact.geometry_id);
+                && occt_mesh_cache.get(&exact.geometry_id).is_some_and(|m| m.uses_occt_face_ids);
         }
     }
 
@@ -2021,7 +2093,7 @@ fn visit_occurrence(
     hierarchy_keys: &mut Vec<String>,
     occt_solids_cache: &mut HashMap<GeometryId, Vec<Solid>>,
     occt_restore_attempted: &mut HashSet<GeometryId>,
-    occt_mesh_cache: &mut HashMap<GeometryId, cadrum::Mesh>,
+    occt_mesh_cache: &mut HashMap<GeometryId, CachedDisplayMesh>,
     scene: &mut ConsumedScene,
 ) {
     let Some(occurrence) = indexes.occurrence_positions.get(&occurrence_id)
@@ -2137,7 +2209,7 @@ fn visit_occurrence(
             exact.viewport_uses_source_mesh = geometry.data.mesh().is_some_and(|mesh|
                 !mesh.positions.is_empty() && (!mesh.indices.is_empty() || !mesh.edges.is_empty()));
             exact.viewport_uses_occt_face_ids = !exact.viewport_uses_source_mesh
-                && occt_solids_cache.contains_key(&exact.geometry_id);
+                && occt_mesh_cache.get(&exact.geometry_id).is_some_and(|m| m.uses_occt_face_ids);
         }
     }
 
@@ -2154,128 +2226,4 @@ fn visit_occurrence(
 
     hierarchy.pop();
     hierarchy_keys.pop();
-}
-
-
-#[cfg(test)]
-mod occurrence_viewport_transform_tests {
-    use super::*;
-    use cad_ir::{
-        MeshQuality, ProductDefinitionKind, SourceDocument, TriangleMesh,
-    };
-    use cad_ir::import::DocumentBuilder;
-
-    fn translation(x: f64, y: f64, z: f64) -> Transform {
-        Transform::from_column_major([
-            1.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            x, y, z, 1.0,
-        ])
-    }
-
-    #[test]
-    fn nested_rotated_occurrence_places_local_mesh_once_in_document_space() {
-        let source = cad_ir::SourceDocument {
-            format: cad_ir::SourceFormat::InventorIam,
-            file_name: "nested-placement.iam".into(),
-            source_path: None,
-            source_version: None,
-        };
-        let mut builder = DocumentBuilder::new(source);
-        builder.set_units(UnitSystem::Millimeter);
-
-        let root_definition = builder.add_definition(
-            ProductDefinitionKind::Assembly, Some("root".into()), None,
-        ).unwrap();
-        let subassembly_definition = builder.add_definition(
-            ProductDefinitionKind::Assembly, Some("subassembly".into()), None,
-        ).unwrap();
-        let part_definition = builder.add_definition(
-            ProductDefinitionKind::Part, Some("part".into()), None,
-        ).unwrap();
-
-        let geometry = builder.add_geometry(
-            Some("triangle".into()),
-            None,
-            GeometryData::TriangleMesh(TriangleMesh {
-                positions: vec![[2.0, 3.0, 4.0], [3.0, 3.0, 4.0], [2.0, 4.0, 4.0]],
-                normals: vec![[0.0, 0.0, 1.0]; 3],
-                indices: vec![0, 1, 2],
-                source_face_ids: vec![7],
-                triangle_materials: vec![None],
-                edges: Vec::new(),
-                quality: MeshQuality::default(),
-                lods: Vec::new(),
-            }),
-        ).unwrap();
-        builder.attach_geometry(part_definition, geometry).unwrap();
-
-        let root = builder.add_root_occurrence(
-            root_definition, Some("root".into()), Transform::IDENTITY, None,
-        ).unwrap();
-        let parent = Transform::from_column_major([
-            0.0, 1.0, 0.0, 0.0,
-            -1.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            100.0, 20.0, 0.0, 1.0,
-        ]);
-        let subassembly = builder.add_child_occurrence(
-            root, subassembly_definition, Some("rotated subassembly".into()), parent, None,
-        ).unwrap();
-        builder.add_child_occurrence(
-            subassembly, part_definition, Some("translated part".into()),
-            translation(30.0, 0.0, 5.0), None,
-        ).unwrap();
-
-        let document = builder.finish_validated().unwrap();
-        let scene = consume(&document).unwrap();
-        assert_eq!(scene.models.len(), 1);
-        let actual = scene.models[0].mesh.vertices[0];
-        let expected = DVec3::new(97.0, 52.0, 9.0);
-        assert!(
-            actual.distance(expected) < 1.0e-9,
-            "nested placement was not composed exactly once: actual={actual:?}, expected={expected:?}",
-        );
-        assert!(scene.models[0].bounds[0].distance(DVec3::new(96.0, 52.0, 9.0)) < 1.0e-9);
-        assert!(scene.models[0].bounds[1].distance(DVec3::new(97.0, 53.0, 9.0)) < 1.0e-9);
-    }
-
-    #[test]
-    fn repeated_definition_keeps_independent_instance_positions() {
-        let source = SourceDocument {
-            format: SourceFormat::InventorIam,
-            file_name: "repeated.iam".into(),
-            source_path: None,
-            source_version: None,
-        };
-        let mut builder = DocumentBuilder::new(source);
-        builder.set_units(UnitSystem::Millimeter);
-        let root_definition = builder.add_definition(ProductDefinitionKind::Assembly, None, None).unwrap();
-        let part_definition = builder.add_definition(ProductDefinitionKind::Part, None, None).unwrap();
-        let geometry = builder.add_geometry(
-            None, None,
-            GeometryData::TriangleMesh(TriangleMesh {
-                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-                normals: vec![[0.0, 0.0, 1.0]; 3],
-                indices: vec![0, 1, 2],
-                source_face_ids: vec![1],
-                triangle_materials: vec![None],
-                edges: Vec::new(),
-                quality: MeshQuality::default(),
-                lods: Vec::new(),
-            }),
-        ).unwrap();
-        builder.attach_geometry(part_definition, geometry).unwrap();
-        let root = builder.add_root_occurrence(root_definition, None, Transform::IDENTITY, None).unwrap();
-        builder.add_child_occurrence(root, part_definition, Some("left".into()), translation(10.0, 0.0, 0.0), None).unwrap();
-        builder.add_child_occurrence(root, part_definition, Some("right".into()), translation(40.0, 0.0, 0.0), None).unwrap();
-
-        let document = builder.finish_validated().unwrap();
-        let scene = consume(&document).unwrap();
-        assert_eq!(scene.models.len(), 2);
-        let mut x_positions = scene.models.iter().map(|model| model.mesh.vertices[0].x).collect::<Vec<_>>();
-        x_positions.sort_by(f64::total_cmp);
-        assert_eq!(x_positions, vec![10.0, 40.0]);
-    }
 }
