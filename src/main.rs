@@ -3438,7 +3438,7 @@ impl MyCadApp {
                                                 .filter(|e| e.family.starts_with("native_")).take(128) {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(format!("{} #{}", feature_recognition::family_label(&evidence.family), evidence.family_record_index + 1));
-                                                    for face in &evidence.defining_faces {
+                                                    for face in evidence.defining_faces.iter().chain(evidence.constituent_faces.iter()) {
                                                         if ui.small_button(format!("Face #{}",face.0)).clicked() {
                                                             selected_projection_source = Some((topology_index, ProjectionSource::Face(*face)));
                                                         }

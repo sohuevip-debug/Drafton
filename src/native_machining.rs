@@ -1,7 +1,7 @@
 //! Independent OCCT machining evidence. No Quiddity or Haecceity types here.
 //! End evidence promotes only simple through/flat-bottom blind bore candidates.
 use std::collections::{HashMap, HashSet};
-use cad_ir::topology::{BRepTopology, CurveGeometry, SurfaceGeometry, TopologyId};
+use cad_ir::topology::{BRepTopology, CurveGeometry, SurfaceGeometry, TopologyId, WireRole};
 use occt_hlr::{CylinderEnd, CylindricalKind, CylindricalSegment};
 use crate::feature_recognition::SupportingEvidenceRecord;
 
@@ -21,7 +21,7 @@ pub fn cylindrical_evidence(
     let mut seen = HashSet::new();
     let mut records = Vec::new();
     let mut family_counts = [0usize;2];
-    let mut profile_count=0;
+    let mut profile_counts=[0usize;2];
     for solid in solids {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
@@ -104,9 +104,13 @@ pub fn cylindrical_evidence(
             let span=profile.order.iter().map(|&(i,_)|mapped[i].segment.length*scale).sum::<f64>();
             let &(i,entry)=profile.order.first().expect("profile has stages");
             let axis=mapped[i].segment.axis.map(|v|if entry==0 {v} else {-v});
-            let family=if profile.counterbore {"native_counterbore"} else {"native_stepped_bore"};
+            if !span.is_finite() || span<=0.0 ||
+                profile.order.iter().any(|&(i,end)|endpoint(&mapped[i].segment,end).iter().any(|v|!(v*scale).is_finite())) {
+                continue;
+            }
+            let (family,slot)=if profile.counterbore {("native_counterbore",0)} else {("native_stepped_bore",1)};
             records.push(SupportingEvidenceRecord {
-                evidence_index:records.len(), family_record_index:profile_count,
+                evidence_index:records.len(), family_record_index:profile_counts[slot],
                 family:family.into(),
                 record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":profile.kind,
                     "diameter_mm":2.0*mapped[i].segment.radius*scale,"axial_span_mm":span,
@@ -116,7 +120,7 @@ pub fn cylindrical_evidence(
                 host_face_indices:Vec::new(), instance_face_group_indices:Vec::new(),
                 defining_faces:ids, constituent_faces:profile.shoulders, host_faces:Vec::new(), instance_face_groups:Vec::new(),
             });
-            profile_count+=1;
+            profile_counts[slot]+=1;
         }
     }
     Ok(records)
@@ -159,15 +163,23 @@ fn stepped_profiles(brep:&BRepTopology,bores:&[MappedBore])->Vec<BoreProfile> {
     let mut links=Vec::new();
     for face in &brep.faces {
         let SurfaceGeometry::Plane {origin,normal}=&face.surface else {continue};
-        if face.wires.len()!=2 || face.wires[0]==face.wires[1] ||
-            !face.tolerance.is_finite() || face.tolerance<0.0 {continue;}
+        if face.wires.len()!=2 || face.wires[0]==face.wires[1] || face.wire_roles.len()!=2 ||
+            !face.tolerance.is_finite() || face.tolerance<0.0 ||
+            origin.0.iter().chain(normal.0.iter()).any(|v|!v.is_finite()) {continue;}
+        let outer=match (&face.wire_roles[0],&face.wire_roles[1]) {
+            (WireRole::Outer,WireRole::Inner)=>0,
+            (WireRole::Inner,WireRole::Outer)=>1,
+            _=>continue,
+        };
         let rim=|wire_id:TopologyId|->Option<(usize,usize)> {
             let wire=*wires.get(&wire_id)?;
             if !wire.is_closed || wire.edges.len()!=1 {return None;}
             let edge=*edges.get(&wire.edges[0])?;
             let CurveGeometry::Circle {center,axis,radius}=&edge.curve else {return None;};
             if !edge.is_closed || !edge.tolerance.is_finite() || edge.tolerance<0.0
-                || !radius.is_finite() || *radius<=0.0 || !parallel(axis.0,normal.0) {return None;}
+                || !radius.is_finite() || *radius<=0.0 || !parallel(axis.0,normal.0)
+                || !edge.range.start.is_finite() || !edge.range.end.is_finite()
+                || center.0.iter().any(|v|!v.is_finite()) {return None;}
             let adjacent=incidence.get(&edge.id)?;
             if adjacent.len()!=2 || !adjacent.contains(&face.id) {return None;}
             let other=*adjacent.iter().find(|&&id|id!=face.id)?;
@@ -193,9 +205,10 @@ fn stepped_profiles(brep:&BRepTopology,bores:&[MappedBore])->Vec<BoreProfile> {
         let tol=x.tolerance.max(y.tolerance).max(face.tolerance)*4.0;
         let ax=x.segment.axis.map(|v|if a.1==0 {-v}else{v});
         let ay=y.segment.axis.map(|v|if b.1==0 {-v}else{v});
-        if dot(ax,ay)>-1.0+1.0e-8 ||
+        let (r_outer,r_inner)=if outer==0 {(x.segment.radius,y.segment.radius)} else {(y.segment.radius,x.segment.radius)};
+        if !tol.is_finite() || tol>=r_inner*0.02 || dot(ax,ay)>-1.0+1.0e-8 ||
             norm(sub(endpoint(&x.segment,a.1),endpoint(&y.segment,b.1)))>tol ||
-            (x.segment.radius-y.segment.radius).abs()<=tol {continue;}
+            r_outer-r_inner<=tol {continue;}
         links.push((a,b,face.id));
     }
     assemble_profiles(bores,&links)
@@ -205,6 +218,7 @@ fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),To
     type End=(usize,usize);
     let mut graph:HashMap<End,Vec<(End,TopologyId)>>=HashMap::new();
     for &(a,b,face) in links {
+        if a.0>=bores.len() || b.0>=bores.len() || a.1>1 || b.1>1 || a.0==b.0 {continue;}
         graph.entry(a).or_default().push((b,face));
         graph.entry(b).or_default().push((a,face));
     }
@@ -246,6 +260,8 @@ fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),To
                 order.reverse(); for item in &mut order {item.1=1-item.1;}
                 shoulders.reverse();
             }
+            // An enlarged cylindrical entry is counterbore-like geometry, not
+            // proof of a particular machining operation or screw standard.
             let counterbore=order.len()==2 && bores[order[0].0].segment.radius >
                 bores[order[1].0].segment.radius;
             used.extend(order.iter().map(|&(i,_)|i));
@@ -279,6 +295,96 @@ fn cylinder_carrier_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn bore(id:u64,radius:f64,z:f64,axis_z:f64,ends:[CylinderEnd;2])->MappedBore {
+        MappedBore{id:TopologyId(id),index:id as usize,tolerance:1.0e-7,
+            segment:CylindricalSegment{face_index:id as usize,kind:CylindricalKind::BoreWall,
+                radius,length:5.0,axis:[0.0,0.0,axis_z],center:[0.0,0.0,z],
+                tolerance:1.0e-7,ends,interior_clear:true}}
+    }
+
+    #[test]
+    fn through_counterbore_is_one_profile_even_with_reversed_axis() {
+        use CylinderEnd::*;
+        let bores=[bore(1,2.0,2.5,1.0,[Open,Unknown]),
+            bore(2,4.0,7.5,-1.0,[Open,Unknown])];
+        let profiles=assemble_profiles(&bores,&[((0,1),(1,1),TopologyId(10))]);
+        assert_eq!(profiles.len(),1);
+        assert_eq!(profiles[0].order,vec![(1,0),(0,1)]);
+        assert_eq!(profiles[0].kind,"stepped_through");
+        assert!(profiles[0].counterbore);
+    }
+
+    #[test]
+    fn coaxial_but_disconnected_bores_do_not_merge() {
+        use CylinderEnd::*;
+        let bores=[bore(1,2.0,2.5,1.0,[Open,Unknown]),
+            bore(2,4.0,7.5,1.0,[Unknown,Open])];
+        assert!(assemble_profiles(&bores,&[]).is_empty());
+    }
+
+    #[test]
+    fn branched_or_unresolved_profile_is_not_promoted() {
+        use CylinderEnd::*;
+        let bores=[bore(1,4.0,2.5,1.0,[Open,Unknown]),
+            bore(2,2.0,7.5,1.0,[Unknown,FlatCap]),
+            bore(3,3.0,7.5,1.0,[Unknown,FlatCap])];
+        let links=[((0,1),(1,0),TopologyId(10)),((0,1),(2,0),TopologyId(11))];
+        assert!(assemble_profiles(&bores,&links).is_empty());
+        let unresolved=[bore(1,4.0,2.5,1.0,[Open,Unknown]),
+            bore(2,2.0,7.5,1.0,[Unknown,Unknown])];
+        assert!(assemble_profiles(&unresolved,&links[..1]).is_empty());
+    }
+
+    #[test]
+    fn blind_profile_preserves_entry_and_bottom() {
+        use CylinderEnd::*;
+        let bores=[bore(1,4.0,2.5,1.0,[Open,Unknown]),
+            bore(2,2.0,7.5,1.0,[Unknown,FlatCap])];
+        let p=assemble_profiles(&bores,&[((0,1),(1,0),TopologyId(10))]);
+        assert_eq!(p.len(),1);
+        assert_eq!(p[0].kind,"stepped_blind");
+        assert_eq!(p[0].order,vec![(0,0),(1,0)]);
+        assert_eq!(p[0].shoulders,vec![TopologyId(10)]);
+    }
+
+    #[test]
+    fn annular_shoulder_requires_shared_rims_and_correct_wire_roles() {
+        use cad_ir::topology::{BRepEdge,BRepFace,BRepVertex,BRepWire,Direction3,Orientation,ParameterRange,Point3};
+        use CylinderEnd::*;
+        let bores=[bore(1,4.0,2.5,1.0,[Open,Unknown]),
+            bore(2,2.0,7.5,1.0,[Unknown,FlatCap])];
+        let make_edge=|id:u64,r:f64|BRepEdge{
+            id:TopologyId(id),vertices:vec![TopologyId(id+100)],
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:r},
+            range:ParameterRange{start:0.0,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:true,
+        };
+        let make_wire=|id:u64,e:u64|BRepWire{id:TopologyId(id),edges:vec![TopologyId(e)],edge_uses:Vec::new(),is_closed:true};
+        let make_face=|id:u64,w:Vec<TopologyId>,roles:Vec<WireRole>,surface:SurfaceGeometry|BRepFace{
+            id:TopologyId(id),wires:w,wire_roles:roles,edge_curves:Vec::new(),uv_bounds:None,
+            u_periodic:false,v_periodic:false,surface,orientation:Orientation::Forward,tolerance:1.0e-7,material_index:None,
+        };
+        let mut brep=BRepTopology{
+            vertices:vec![BRepVertex{id:TopologyId(120),point:Point3([4.0,0.0,5.0]),tolerance:1.0e-7},
+                BRepVertex{id:TopologyId(121),point:Point3([2.0,0.0,5.0]),tolerance:1.0e-7}],
+            edges:vec![make_edge(20,4.0),make_edge(21,2.0)],
+            wires:vec![make_wire(30,20),make_wire(31,21)],
+            faces:vec![make_face(1,vec![TopologyId(30)],vec![WireRole::Outer],
+                SurfaceGeometry::Cylinder{origin:Point3([0.0,0.0,0.0]),axis:Direction3([0.0,0.0,1.0]),radius:4.0}),
+                make_face(2,vec![TopologyId(31)],vec![WireRole::Outer],
+                SurfaceGeometry::Cylinder{origin:Point3([0.0,0.0,0.0]),axis:Direction3([0.0,0.0,1.0]),radius:2.0}),
+                make_face(3,vec![TopologyId(30),TopologyId(31)],vec![WireRole::Outer,WireRole::Inner],
+                SurfaceGeometry::Plane{origin:Point3([0.0,0.0,5.0]),normal:Direction3([0.0,0.0,1.0])})],
+            loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),regions:Vec::new(),
+            bodies:Vec::new(),compounds:Vec::new(),
+        };
+        assert_eq!(stepped_profiles(&brep,&bores).len(),1);
+        brep.faces[2].wire_roles.swap(0,1);
+        assert!(stepped_profiles(&brep,&bores).is_empty());
+        brep.faces[2].wire_roles.swap(0,1);
+        brep.faces[2].wires.pop();
+        assert!(stepped_profiles(&brep,&bores).is_empty());
+    }
+
     #[test]
     fn cylinder_identity_checks_axis_line_not_only_radius() {
         let segment=occt_hlr::CylindricalSegment {
