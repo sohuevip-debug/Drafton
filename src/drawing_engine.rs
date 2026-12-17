@@ -303,7 +303,7 @@ pub fn project_occt_views_with_source(
             face_sources.push(source);
         }
     }
-    if edge_sources.is_empty() || face_sources.is_empty() {
+    if face_sources.is_empty() {
         return Err("Native OCCT HLR requires mapped source Edges and Faces.".into());
     }
 
