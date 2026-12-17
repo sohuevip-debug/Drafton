@@ -138,7 +138,7 @@ rust::Vec<double> project_brep(
             source_faces.push_back(TopoDS::Face(face_explorer.Current()));
         }
     }
-    if (source_edges.empty() || source_faces.empty()) {
+    if (source_faces.empty()) {
         throw std::runtime_error("OCCT HLR B-Rep contains no solid Edges or Faces");
     }
 
