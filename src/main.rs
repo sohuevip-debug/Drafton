@@ -13,6 +13,7 @@ use cad_ir::{Document, PropertyValue, UnitSystem};
 mod feature_recognition;
 mod topology_features;
 mod brep_aag;
+mod aag_rules;
 mod drawing_engine;
 mod native_machining;
 use feature_recognition::{
