@@ -30,8 +30,11 @@ pub enum CurveClass {
     VisibleSharp,
     HiddenSharp,
     VisibleSmooth,
+    HiddenSmooth,
     VisibleOutline,
     HiddenOutline,
+    VisibleSewn,
+    HiddenSewn,
 }
 
 pub struct Projection {
@@ -82,7 +85,7 @@ pub fn project(
             || !source_index_value.is_finite() || source_index_value < 0.0
             || source_index_value.fract() != 0.0 || source_index_value > usize::MAX as f64
             || !class_value.is_finite() || class_value.fract() != 0.0
-            || !(0.0..=4.0).contains(&class_value)
+            || !(0.0..=7.0).contains(&class_value)
             || !count_value.is_finite() || count_value < 2.0
             || count_value.fract() != 0.0 || count_value > usize::MAX as f64
         {
@@ -95,7 +98,10 @@ pub fn project(
             1 => CurveClass::HiddenSharp,
             2 => CurveClass::VisibleSmooth,
             3 => CurveClass::VisibleOutline,
-            4 => CurveClass::HiddenOutline,
+            4 => CurveClass::VisibleOutline,
+            5 => CurveClass::HiddenOutline,
+            6 => CurveClass::VisibleSewn,
+            7 => CurveClass::HiddenSewn,
             value => return Err(format!("OCCT HLR returned unknown curve class {value}")),
         };
         let count = count_value as usize;
