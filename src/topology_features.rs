@@ -381,7 +381,7 @@ fn recognize_topology_features_unchecked(
                 "位置=({:.6}, {:.6}, {:.6})；容差={:.3e}；关联 Edge={}",
                 vertex.point.0[0], vertex.point.0[1], vertex.point.0[2],
                 vertex.tolerance,
-                vertex_edges.get(&vertex.id).map_or(0, BTreeSet::len),
+                vertex_edges.get(&vertex.id).map_or(0, |edges| edges.len()),
             ),
         });
     }
