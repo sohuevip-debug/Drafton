@@ -39,6 +39,8 @@ pub enum TopoGeomFeatureKind {
     PerpendicularFaces,
     FilletTransitionFace,
     ChamferTransitionFace,
+    VerifiedFilletFace,
+    VerifiedChamferFace,
 }
 
 impl TopoGeomFeatureKind {
@@ -74,6 +76,8 @@ impl TopoGeomFeatureKind {
             Self::PerpendicularFaces => "垂直面",
             Self::FilletTransitionFace => "圆角过渡面候选",
             Self::ChamferTransitionFace => "倒角过渡面候选",
+            Self::VerifiedFilletFace => "已验证圆角面",
+            Self::VerifiedChamferFace => "已验证倒角面",
         }
     }
 
@@ -90,7 +94,8 @@ impl TopoGeomFeatureKind {
             | Self::UnknownDihedralEdge => "面邻接与二面角",
             Self::CoaxialFaces | Self::CoplanarFaces | Self::ParallelFaces
             | Self::PerpendicularFaces => "几何关系",
-            Self::FilletTransitionFace | Self::ChamferTransitionFace => "过渡特征",
+            Self::FilletTransitionFace | Self::ChamferTransitionFace
+            | Self::VerifiedFilletFace | Self::VerifiedChamferFace => "过渡特征",
         }
     }
 }
@@ -189,6 +194,40 @@ fn curve_kind(curve: &CurveGeometry) -> TopoGeomFeatureKind {
         CurveGeometry::BSpline(_) => TopoGeomFeatureKind::BSplineEdge,
         CurveGeometry::Other { .. } => TopoGeomFeatureKind::OtherCurveEdge,
     }
+}
+
+
+/// Promote Quiddity's accepted manufacturing-edge records into source-linked
+/// transition faces. Heuristic torus/plane detections remain explicitly marked
+/// as candidates; only accepted records receive these verified kinds.
+pub fn append_verified_transitions(
+    features: &mut Vec<TopoGeomFeature>,
+    recognized: &[crate::feature_recognition::RecognizedFeature],
+) {
+    for feature in recognized {
+        let kind = match feature.family.as_str() {
+            "fillets" | "blends" | "fillet_chains" | "fillet_groups" => TopoGeomFeatureKind::VerifiedFilletFace,
+            "chamfers" | "oriented_chamfers" => TopoGeomFeatureKind::VerifiedChamferFace,
+            _ => continue,
+        };
+        let mut face_ids = feature.defining_faces.iter()
+            .chain(feature.constituent_faces.iter()).copied()
+            .collect::<BTreeSet<_>>();
+        if face_ids.is_empty() { continue; }
+        let entity_id = *face_ids.iter().next().unwrap();
+        face_ids.remove(&entity_id);
+        features.push(TopoGeomFeature {
+            kind,
+            entity_id,
+            entity_kind: "Face",
+            related_entity_ids: face_ids.into_iter().collect(),
+            detail: format!(
+                "Quiddity 已接受加工特征识别记录 family={}；映射到 CAD-IR Face ID，作为已验证过渡面。",
+                feature.family,
+            ),
+        });
+    }
+    features.sort_by_key(|feature| (feature.kind, feature.entity_id, feature.related_entity_ids.clone()));
 }
 
 pub fn recognize_topology_features(
