@@ -2209,8 +2209,12 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
                     let second_point = *vertex_points.get(second)
                         .ok_or_else(|| format!("Edge {} 的闭合终点坐标不可用。", source.id.0))?;
                     let gap = (0..3).map(|axis| (first_point[axis] - second_point[axis]).powi(2)).sum::<f64>().sqrt();
-                    if gap > 1.0e-3 {
-                        return Err(format!("Edge {} 标记为闭合，但两个端点相距 {:.6} mm。", source.id.0, gap));
+                    let closure_tolerance_mm = (source.tolerance * scale).max(1.0e-6);
+                    if !closure_tolerance_mm.is_finite() || gap > closure_tolerance_mm {
+                        return Err(format!(
+                            "Edge {} 标记为闭合，但两个端点相距 {:.6} mm，超过源拓扑容差 {:.6} mm。",
+                            source.id.0, gap, closure_tolerance_mm,
+                        ));
                     }
                     (first_index, first_index, first_point, first_point)
                 } else {
@@ -2334,8 +2338,13 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
     }
 
     if solid_face_sets.is_empty() && brep.shells.len() == 1 && brep.shells[0].is_closed {
-        let members = brep.shells[0].faces.iter()
-            .filter_map(|id| face_indices.get(id).copied()).collect::<Vec<_>>();
+        let shell = &brep.shells[0];
+        let members = shell.faces.iter().map(|id| {
+            face_indices.get(id).copied().ok_or_else(|| format!(
+                "闭合 Shell {} 引用了不存在的 Face {}；拒绝丢弃缺失面后继续识别。",
+                shell.id.0, id.0,
+            ))
+        }).collect::<Result<Vec<_>, _>>()?;
         if !members.is_empty() {
             solid_face_sets.push(members);
         }
@@ -2383,9 +2392,10 @@ fn convert_face_loops(
                     orientation_forward(coedge.orientation)?,
                 ));
             }
-            if !uses.is_empty() {
-                result.push(Loop::new(uses));
+            if uses.is_empty() {
+                return Err(format!("Loop {} 没有任何有效 Coedge；拒绝把缺失边界当作完整轮廓。", boundary.id.0));
             }
+            result.push(Loop::new(uses));
         }
     } else {
         for wire_id in &face.wires {
@@ -2411,9 +2421,10 @@ fn convert_face_loops(
                     ));
                 }
             }
-            if !uses.is_empty() {
-                result.push(Loop::new(uses));
+            if uses.is_empty() {
+                return Err(format!("Wire {} 没有任何有效 EdgeUse；拒绝把缺失边界当作完整轮廓。", wire.id.0));
             }
+            result.push(Loop::new(uses));
         }
     }
 
