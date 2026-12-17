@@ -481,10 +481,14 @@ fn source_wire_cycle(b:&BRepTopology,g:&BrepAag,edges:&[TopologyId])->bool{
 // validate the minor quarter trim and source vertices, not sweep sense.
 fn terminal_contact_points(b:&BRepTopology,g:&BrepAag,id:TopologyId,face:TopologyId,
     axis:[f64;3],t:f64)->Option<ContactEnds>{
-    if let Some(p)=edge_points(b,g,id,t){return Some(p);}
+    if !t.is_finite()||t<=0.||!g.face_edges(face).contains(&id){return None;}
+    let carrier=g.nodes().get(&face)?.analytic?;
+    // A transverse line on a cylinder would be a chord, not an actual
+    // cylindrical trim. Do not silently accept imported chord geometry.
+    if matches!(carrier,AnalyticSurface::Plane{..}){return edge_points(b,g,id,t);}
     let e=g.edge(b,id)?;
     let CurveGeometry::Circle{center,axis:ca,radius}=&e.curve else{return None;};
-    let AnalyticSurface::Cylinder{origin,axis:sa,radius:sr}=g.nodes().get(&face)?.analytic? else{return None;};
+    let AnalyticSurface::Cylinder{origin,axis:sa,radius:sr}=carrier else{return None;};
     let ca=unit(ca.0)?;
     if !parallel(ca,axis)||!parallel(sa,axis)||!near(*radius,sr,t)||
         !radius.is_finite()||*radius<=200.*t||center.0.iter().any(|v|!v.is_finite())||
@@ -1348,6 +1352,13 @@ mod tests{
         if let CurveGeometry::Circle{radius,..}=&mut edge.curve{*radius=1.25;}
         assert!(terminal_contact_points(&wrong,&g,arc,TopologyId(7),[0.,1.,0.],1e-6).is_none());
         assert!(terminal_contact_points(&b,&g,arc,TopologyId(8),[0.,1.,0.],1e-6).is_none());
+        let mut chord=b.clone();
+        let edge=chord.edges.iter_mut().find(|e|e.id==arc).unwrap();
+        let p=g.vertex(&b,edge.vertices[0]).unwrap().point.0;
+        let q=g.vertex(&b,edge.vertices[1]).unwrap().point.0;
+        edge.curve=CurveGeometry::Line{origin:Point3(p),direction:Direction3(unit(sub(q,p)).unwrap())};
+        edge.range.start=0.;edge.range.end=norm(sub(q,p));
+        assert!(terminal_contact_points(&chord,&g,arc,TopologyId(7),[0.,1.,0.],1e-6).is_none());
     }
     #[test]
     fn folded_pocket_with_side_mouth_chamfers_requires_exact_inner_wire(){
