@@ -1050,10 +1050,12 @@ mod tests{
     }
     #[test]
     fn terminal_outer_wire_requires_single_physical_cycle(){
-        let mut builder=Builder::new();
-        builder.face(1,[0.,0.,1.],&[xy(0,4,0,4,0),xy(1,2,1,2,0)]);
-        let b=builder.finish();let g=BrepAag::index(&b).unwrap();
-        let outer=&b.wires[0].edges;let inner=&b.wires[1].edges;
+        // Reuse the complete solid pocket fixture instead of declaring a
+        // standalone face to be a closed solid.
+        let (b,g,_)=fixture(Kind::Pocket);
+        let face=g.face(&b,TopologyId(6)).unwrap();
+        let outer=&g.wire(&b,face.wires[0]).unwrap().edges;
+        let inner=&g.wire(&b,face.wires[1]).unwrap().edges;
         assert!(source_wire_cycle(&b,&g,outer));
         let mut reversed=outer.clone();reversed.reverse();
         assert!(source_wire_cycle(&b,&g,&reversed));
