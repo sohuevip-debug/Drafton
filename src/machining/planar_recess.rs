@@ -454,6 +454,28 @@ fn folded_mouth_side(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     result
 }
 
+// Closed-wire metadata alone cannot certify a physical boundary. Require
+// a single connected, non-branching source-vertex cycle. No position welds.
+fn source_wire_cycle(b:&BRepTopology,g:&BrepAag,edges:&[TopologyId])->bool{
+    if edges.len()<3||edges.len()>4096{return false;}
+    let mut graph=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
+    let mut unique=BTreeSet::new();
+    for &id in edges{
+        let Some(e)=g.edge(b,id)else{return false;};
+        if !unique.insert(id)||e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]{return false;}
+        let a=e.vertices[0];let c=e.vertices[1];
+        if g.vertex(b,a).is_none()||g.vertex(b,c).is_none(){return false;}
+        graph.entry(a).or_default().push(c);graph.entry(c).or_default().push(a);
+    }
+    if graph.len()!=edges.len()||graph.values().any(|n|n.len()!=2||n[0]==n[1]){return false;}
+    let Some(&start)=graph.keys().next()else{return false;};
+    let mut seen=BTreeSet::new();let mut stack=vec![start];
+    while let Some(v)=stack.pop(){
+        if seen.insert(v){stack.extend(graph[&v].iter().copied());}
+    }
+    seen.len()==graph.len()
+}
+
 // An open terminal is supported by a single real external planar face.
 // The notch must run through the ordered cross-section roles on its outer
 // wire, joining the two verified mouth contacts by source vertex identity.
@@ -479,7 +501,7 @@ fn folded_open_end(b:&BRepTopology,g:&BrepAag,floor:TopologyId,roles:&[Vec<Topol
     let outer:Vec<_>=face.wires.iter().enumerate().filter(|(i,_)|face.wire_roles.get(*i)==Some(&WireRole::Outer)).collect();
     if outer.len()!=1{return None;}
     let w=g.wire(b,*outer[0].1)?;
-    if !w.is_closed||w.edges.iter().copied().collect::<BTreeSet<_>>().len()!=w.edges.len(){return None;}
+    if !w.is_closed||!source_wire_cycle(b,g,&w.edges){return None;}
     let outer_edges:BTreeSet<_>=w.edges.iter().copied().collect();
     let terminal=|id:TopologyId,vertex:TopologyId|->Option<TopologyId>{
         let mut found=None;
@@ -1025,6 +1047,21 @@ mod tests{
         let hit=result.iter().find(|f|f.entity_id==TopologyId(16)).expect("bottom evidence must survive");
         assert!(hit.detail.contains("槽口及深度未验证"));
         assert!(!hit.related_entity_ids.contains(&TopologyId(13)));
+    }
+    #[test]
+    fn terminal_outer_wire_requires_single_physical_cycle(){
+        let mut builder=Builder::new();
+        builder.face(1,[0.,0.,1.],&[xy(0,4,0,4,0),xy(1,2,1,2,0)]);
+        let b=builder.finish();let g=BrepAag::index(&b).unwrap();
+        let outer=&b.wires[0].edges;let inner=&b.wires[1].edges;
+        assert!(source_wire_cycle(&b,&g,outer));
+        let mut reversed=outer.clone();reversed.reverse();
+        assert!(source_wire_cycle(&b,&g,&reversed));
+        let mut disconnected=outer.clone();disconnected.extend(inner.iter().copied());
+        assert!(!source_wire_cycle(&b,&g,&disconnected));
+        assert!(!source_wire_cycle(&b,&g,&outer[..3]));
+        let mut duplicate=outer.clone();duplicate.push(outer[0]);
+        assert!(!source_wire_cycle(&b,&g,&duplicate));
     }
     fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
     fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
