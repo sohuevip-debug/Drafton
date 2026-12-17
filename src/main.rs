@@ -16,7 +16,7 @@ mod drawing_engine;
 use feature_recognition::{
     BRepProjectedCurve, DrawingAnnotationCandidate, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
 };
-use drawing_engine::{DrawingLineClass, DrawingTolerance, DrawingView};
+use drawing_engine::{DrawingLineClass, DrawingSheet, DrawingTolerance, DrawingView};
 use cad_ir_consumer::{
     consume as consume_ir_document, ConsumedExactGeometry, ConsumedModelRef, ConsumedScene,
 };
@@ -2901,6 +2901,7 @@ impl MyCadApp {
                             }
                         }
                     });
+                    let mut drawing_export_message: Option<String> = None;
                     if let Some(selected_model) = self.selected_model {
                         let topology_items: Vec<_> = self.geometry_topology_results.iter().enumerate()
                             .filter(|(_, item)| item.model_index == selected_model)
@@ -2927,22 +2928,62 @@ impl MyCadApp {
                                 }
                                 if !topology.projection_views.is_empty() {
                                     ui.separator();
-                                    ui.collapsing(format!("Draftwright 同源 HLR 投影溯源（{} 个视图）", topology.projection_views.len()), |ui| {
+                                    if ui.button("导出当前构件四视图 SVG 图纸").clicked() {
+                                        let sheet = DrawingSheet {
+                                            views: topology.projection_views.iter()
+                                                .map(|projection| projection.drawing.clone())
+                                                .collect(),
+                                        };
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("SVG 工程图", &["svg"])
+                                            .set_file_name(format!("geometry_{}.svg", topology.geometry_id.map_or(0, |id| id.0)))
+                                            .save_file()
+                                        {
+                                            drawing_export_message = Some(match sheet.to_svg(1600, 1100)
+                                                .and_then(|svg| std::fs::write(&path, svg)
+                                                    .map_err(|error| format!("写入 SVG 失败：{error}")))
+                                            {
+                                                Ok(()) => format!("四视图图纸已导出：{}", path.display()),
+                                                Err(error) => error,
+                                            });
+                                        }
+                                    }
+                                    ui.collapsing(format!("Drawing Engine · {} 个视图", topology.projection_views.len()), |ui| {
                                         for projection in topology.projection_views.iter() {
                                             let edge_count = projection.curves.iter()
                                                 .filter(|curve| matches!(curve.source, ProjectionSource::Edge(_))).count();
                                             let face_count = projection.curves.len() - edge_count;
                                             let visible_count = projection.curves.iter().filter(|curve| curve.visible).count();
+                                            let outline_count = projection.drawing.curves.iter()
+                                                .filter(|curve| curve.line_class == DrawingLineClass::VisibleOutline).count();
+                                            let smooth_count = projection.drawing.curves.iter()
+                                                .filter(|curve| curve.line_class == DrawingLineClass::VisibleSmooth).count();
+                                            let hidden_count = projection.drawing.curves.iter()
+                                                .filter(|curve| curve.line_class == DrawingLineClass::Hidden).count();
                                             ui.collapsing(format!(
-                                                "{}：{} 条曲线（{} Edge / {} Face，{} 可见 / {} 隐藏）",
+                                                "{}：{} 条原始曲线 / {} 条出图曲线（{} Edge / {} Face，{} 可见 / {} 隐藏）",
                                                 projection.view.label(),
                                                 projection.curves.len(),
+                                                projection.drawing.curves.len(),
                                                 edge_count,
                                                 face_count,
                                                 visible_count,
                                                 projection.curves.len() - visible_count,
                                             ), |ui| {
                                                 draw_projection_preview(ui, projection);
+                                                ui.label(egui::RichText::new(format!(
+                                                    "轮廓 {} · 光顺 {} · 隐藏 {} · 闭环 {} · 开放链 {} · 分叉节点 {} · 去重 {} · 退化清除 {} · 端点对齐 {}",
+                                                    outline_count, smooth_count, hidden_count,
+                                                    projection.drawing.diagnostics.closed_loops,
+                                                    projection.drawing.diagnostics.open_chains,
+                                                    projection.drawing.diagnostics.branched_nodes,
+                                                    projection.drawing.diagnostics.removed_duplicates,
+                                                    projection.drawing.diagnostics.removed_degenerate,
+                                                    projection.drawing.diagnostics.snapped_endpoints,
+                                                )).small().weak());
+                                                for message in &projection.drawing.diagnostics.messages {
+                                                    ui.label(egui::RichText::new(message).small().color(Color32::from_rgb(180, 120, 30)));
+                                                }
                                                 ui.label(egui::RichText::new("曲线保留 HLR 原始来源 TopologyId；点击来源可反向定位 3D 实体。").small().weak());
                                                 for curve in projection.curves.iter().take(12) {
                                                     let (kind, id) = match curve.source {
