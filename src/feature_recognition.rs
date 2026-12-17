@@ -2328,7 +2328,7 @@ mod tests {
                 "profile": {"axis": "z", "axis_origin": [1.0, 0.0, 0.0], "profile_id": "other"}
             })),
         ];
-        derive_cross_face_relations(&mut features, 1.0e-3);
+        derive_cross_face_relations(&mut features);
         assert!(features[0].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
         assert!(features[1].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
         assert!(!features[2].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
