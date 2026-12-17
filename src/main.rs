@@ -2615,6 +2615,9 @@ impl MyCadApp {
         self.selected_topology_entity = None;
         self.active_feature_category = None;
         if matches.is_empty() {
+            self.mark_all_models_dirty();
+            self.geometry_dirty = true;
+            self.render_dirty = true;
             self.status = format!("{}：当前没有通过验证的识别结果。", feature_recognition::family_label(family));
             return;
         }
@@ -2681,6 +2684,9 @@ impl MyCadApp {
         self.selected_topology_entity = None;
         self.active_feature_category = None;
         if matches.is_empty() {
+            self.mark_all_models_dirty();
+            self.geometry_dirty = true;
+            self.render_dirty = true;
             self.status = format!("{}：当前没有拓扑识别结果。", kind.label());
             return;
         }
@@ -5441,7 +5447,7 @@ impl eframe::App for MyCadApp {
                                         ("凸台/台阶", &["bosses", "polygonal_bosses", "polygonal_stock", "pads", "through_steps", "local_steps", "angled_steps", "paired_ramp_steps", "oblique_through_steps", "polygonal_oblique_through_steps", "step_levels", "risers", "gusset_ribs", "plates"]),
                                         ("倒角/圆角", &["chamfers", "oriented_chamfers", "internal_bevels", "fillets", "blends", "fillet_chains", "fillet_groups"]),
                                         ("阵列/重复", &["hole_patterns", "slot_patterns", "pocket_patterns", "circular_face_patterns", "oriented_slot_patterns", "section_recess_patterns", "repeating_radial_profiles", "gusset_rib_patterns"]),
-                                        ("薄壁/其他", &["thin_wall_bodies", "sheet_metal_bodies", "freeform_surfaces", "interior_voids"]),
+                                        ("薄壁/其他", &["thin_wall_bodies", "sheet_metal_bodies", "freeform_surfaces"]),
                                     ];
                                     for (title, families) in machining_groups {
                                         let items = families.iter().map(|family| {
