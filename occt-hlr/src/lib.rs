@@ -2,6 +2,7 @@
 mod ffi {
     unsafe extern "C++" {
         include!("hlr.h");
+        fn classify_solid_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn project_brep(
             solids_brep: &[u8],
             shells_brep: &[u8],
@@ -11,6 +12,13 @@ mod ffi {
             angular_tolerance: f64,
         ) -> Result<Vec<f64>>;
     }
+}
+
+/// Per-solid unique edge traversal: 0 unknown, 1 convex, 2 concave, 3 smooth.
+pub fn classify_solid_edges(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let result = ffi::classify_solid_edges(payload).map_err(|e| e.to_string())?;
+    if result.iter().any(|&kind| kind > 3) { return Err("Invalid OCCT dihedral code".into()); }
+    Ok(result)
 }
 
 /// One exact OCCT HLR curve. Source indices refer to the unique source-edge

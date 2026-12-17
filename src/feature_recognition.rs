@@ -471,6 +471,33 @@ fn classify_brep_adjacencies_from_part(
     result
 }
 
+/// Update face-pair statistics from independently classified source edges.
+pub fn apply_native_adjacencies(
+    brep: &BRepTopology,
+    summary: &mut GeometryTopologySummary,
+    edges: &BTreeMap<TopologyId, EdgeAdjacencyKind>,
+) {
+    let mut pairs = BTreeMap::new();
+    for incidence in brep.edge_incidence() {
+        if incidence.faces.len() != 2 || incidence.faces[0] == incidence.faces[1] { continue; }
+        let a=incidence.faces[0]; let b=incidence.faces[1];
+        let kind=edges.get(&incidence.edge).copied().unwrap_or(EdgeAdjacencyKind::Unknown);
+        pairs.entry((a.min(b),a.max(b))).and_modify(|old| {
+            if *old != kind { *old=EdgeAdjacencyKind::Unknown; }
+        }).or_insert(kind);
+    }
+    summary.convex_adjacencies=0; summary.concave_adjacencies=0;
+    summary.smooth_adjacencies=0; summary.unknown_adjacencies=0;
+    for kind in pairs.values() {
+        match kind {
+            EdgeAdjacencyKind::Convex => summary.convex_adjacencies+=1,
+            EdgeAdjacencyKind::Concave => summary.concave_adjacencies+=1,
+            EdgeAdjacencyKind::Smooth => summary.smooth_adjacencies+=1,
+            EdgeAdjacencyKind::Unknown => summary.unknown_adjacencies+=1,
+        }
+    }
+}
+
 /// Run Quiddity on one CAD-IR B-Rep definition. The caller must supply a verified
 /// conversion from the definition's native length unit to millimetres.
 pub fn recognize_brep(

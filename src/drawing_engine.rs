@@ -306,6 +306,34 @@ fn source_ids(source: ProjectionSource) -> Vec<TopologyId> {
     }
 }
 
+/// Native closed-solid dihedral classification using the same edge ordering as HLR.
+pub fn classify_occt_solid_adjacencies(
+    solids: &[cadrum::Solid],
+    ids: &HashMap<TopologyId, u64>,
+) -> Result<BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>, String> {
+    use crate::feature_recognition::EdgeAdjacencyKind as Kind;
+    let mut reverse = HashMap::new();
+    for (&id, &native) in ids {
+        if reverse.insert(native, id).is_some() { return Err("Ambiguous OCCT edge identity".into()); }
+    }
+    let mut result = BTreeMap::new();
+    // Serialize each solid separately, preventing compound traversal ambiguities.
+    for solid in solids {
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([solid], &mut payload)
+            .map_err(|e| format!("OCCT solid serialization failed: {e:?}"))?;
+        let kinds = occt_hlr::classify_solid_edges(&payload)?;
+        let edges = solid.iter_edge().collect::<Vec<_>>();
+        if kinds.len() != edges.len() { return Err("OCCT edge traversal count mismatch".into()); }
+        for (edge, kind) in edges.into_iter().zip(kinds) {
+            let id = *reverse.get(&edge.id()).ok_or("Unmapped OCCT Edge")?;
+            let kind = match kind { 1 => Kind::Convex, 2 => Kind::Concave, 3 => Kind::Smooth, _ => Kind::Unknown };
+            if result.insert(id, kind).is_some() { return Err("Repeated CAD-IR edge identity".into()); }
+        }
+    }
+    Ok(result)
+}
+
 /// Run native OCCT HLR on the exact solids retained by the CAD-IR consumer.
 /// Cadrum and this adapter deliberately reproduce the same per-solid
 /// TopExp::MapShapes / TopExp_Explorer traversal after B-Rep serialization.

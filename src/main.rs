@@ -2435,8 +2435,21 @@ impl MyCadApp {
                     let projection_views = project_geometry_views(
                         brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
                     );
+                    let native_adjacency = native_hlr.and_then(|native| {
+                        match drawing_engine::classify_occt_solid_adjacencies(&native.solids, &native.occt_edge_ids) {
+                            Ok(value) => Some(value),
+                            Err(error) => {
+                                diagnostics.push(format!("Geometry {}：OCCT 逐边邻接失败：{error}", geometry_id.0));
+                                None
+                            }
+                        }
+                    });
                     match feature_recognition::recognize_brep(brep, unit_scale) {
-                        Ok(recognition) => {
+                        Ok(mut recognition) => {
+                            if let Some(adjacency) = native_adjacency.as_ref() {
+                                feature_recognition::apply_native_adjacencies(brep, &mut recognition.topology, adjacency);
+                                recognition.edge_adjacencies = adjacency.clone();
+                            }
                             let projection_view_ids = projection_views.iter()
                                 .map(|projection| projection.view)
                                 .collect::<Vec<_>>();
@@ -2503,7 +2516,7 @@ impl MyCadApp {
                         Err(error) => {
                             let projection_views = Arc::new(projection_views);
                             diagnostics.push(format!("Geometry {}：{error}", geometry_id.0));
-                            let adjacency = match feature_recognition::classify_brep_adjacencies(brep, unit_scale) {
+                            let adjacency = match native_adjacency.clone().map(Ok).unwrap_or_else(|| feature_recognition::classify_brep_adjacencies(brep, unit_scale)) {
                                 Ok(value) => value,
                                 Err(adjacency_error) => {
                                     diagnostics.push(format!("Geometry {}：逐边二面角判定未完成：{adjacency_error}", geometry_id.0));
@@ -2520,7 +2533,8 @@ impl MyCadApp {
                                     Vec::new()
                                 }
                             };
-                            let summary = feature_recognition::analyze_topology_only(brep);
+                            let mut summary = feature_recognition::analyze_topology_only(brep);
+                            feature_recognition::apply_native_adjacencies(brep, &mut summary, &adjacency);
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,

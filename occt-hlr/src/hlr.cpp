@@ -3,6 +3,10 @@
 
 #include <BinTools.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRep_Tool.hxx>
+#include <Geom2d_Curve.hxx>
+#include <TopAbs_Orientation.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
@@ -38,6 +42,89 @@
 #include <vector>
 
 namespace drafton_hlr {
+
+static int edge_dihedral(const TopoDS_Edge& edge, const std::vector<TopoDS_Face>& faces) {
+    if (faces.size() != 2 || BRep_Tool::Degenerated(edge)) return 0;
+    try {
+        TopoDS_Edge uses[2];
+        for (int i=0; i<2; ++i) {
+            int count=0;
+            for (TopExp_Explorer ex(faces[i], TopAbs_EDGE); ex.More(); ex.Next()) {
+                if (ex.Current().IsSame(edge)) { uses[i]=TopoDS::Edge(ex.Current()); ++count; }
+            }
+            if (count != 1 || BRep_Tool::IsClosed(edge, faces[i])) return 0;
+            if (uses[i].Orientation()!=TopAbs_FORWARD && uses[i].Orientation()!=TopAbs_REVERSED) return 0;
+            if (faces[i].Orientation()!=TopAbs_FORWARD && faces[i].Orientation()!=TopAbs_REVERSED) return 0;
+        }
+        if (uses[0].Orientation()==uses[1].Orientation()) return 0;
+        BRepAdaptor_Curve curve(edge);
+        const double first=curve.FirstParameter(), last=curve.LastParameter();
+        if (!std::isfinite(first)||!std::isfinite(last)||last<=first) return 0;
+        int consensus=0;
+        for (double fraction : {0.25, 0.5, 0.75}) {
+            const double t=first+(last-first)*fraction;
+            gp_Pnt p; gp_Vec tangent;
+            curve.D1(t,p,tangent);
+            if (tangent.Magnitude()<=Precision::Confusion()) return 0;
+            tangent.Normalize();
+            if (uses[0].Orientation()==TopAbs_REVERSED) tangent.Reverse();
+            gp_Vec normals[2];
+            for (int i=0;i<2;++i) {
+                double lo=0,hi=0;
+                Handle(Geom2d_Curve) pc=BRep_Tool::CurveOnSurface(uses[i],faces[i],lo,hi);
+                if (pc.IsNull() || t<lo-Precision::PConfusion() || t>hi+Precision::PConfusion()) return 0;
+                const gp_Pnt2d uv=pc->Value(t);
+                BRepAdaptor_Surface surface(faces[i]);
+                gp_Pnt q; gp_Vec du,dv;
+                surface.D1(uv.X(),uv.Y(),q,du,dv);
+                const double tol=std::max({BRep_Tool::Tolerance(edge),BRep_Tool::Tolerance(faces[i]),Precision::Confusion()});
+                if (p.Distance(q)>tol*4.0) return 0;
+                normals[i]=du.Crossed(dv);
+                if (normals[i].Magnitude()<=1.0e-15) return 0;
+                normals[i].Normalize();
+                if (faces[i].Orientation()==TopAbs_REVERSED) normals[i].Reverse();
+            }
+            const double dot=normals[0].Dot(normals[1]);
+            const double sign=tangent.Dot(normals[0].Crossed(normals[1]));
+            const int kind=dot>1.0-1.0e-8 ? 3 : (std::abs(sign)<1.0e-6 ? 0 : (sign>0 ? 1 : 2));
+            if (kind==0 || (consensus!=0 && consensus!=kind)) return 0;
+            consensus=kind;
+        }
+        return consensus;
+    } catch (const Standard_Failure&) { return 0; }
+}
+
+rust::Vec<uint8_t> classify_solid_edges(rust::Slice<const uint8_t> payload) {
+    rust::Vec<uint8_t> out;
+    if (payload.size() == 0) return out;
+    try {
+        TopoDS_Shape root;
+        std::istringstream input{std::string(reinterpret_cast<const char*>(payload.data()),payload.size())};
+        BinTools::Read(root,input);
+        if (root.IsNull()) throw std::runtime_error("Null OCCT solid payload");
+        for (TopExp_Explorer sx(root,TopAbs_SOLID);sx.More();sx.Next()) {
+            const TopoDS_Shape solid=sx.Current();
+            NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
+            TopExp::MapShapes(solid,TopAbs_EDGE,edges);
+            std::vector<std::vector<TopoDS_Face>> adjacent(static_cast<size_t>(edges.Extent()));
+            for (TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next()) {
+                const TopoDS_Face face=TopoDS::Face(fx.Current());
+                NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> face_edges;
+                TopExp::MapShapes(face,TopAbs_EDGE,face_edges);
+                for(int j=1;j<=face_edges.Extent();++j) {
+                    const int index=edges.FindIndex(face_edges(j));
+                    if(index>0) adjacent[static_cast<size_t>(index-1)].push_back(face);
+                }
+            }
+            for(int j=1;j<=edges.Extent();++j)
+                out.push_back(static_cast<uint8_t>(edge_dihedral(TopoDS::Edge(edges(j)),adjacent[static_cast<size_t>(j-1)])));
+        }
+        return out;
+    } catch(const Standard_Failure& failure) {
+        throw std::runtime_error(std::string("OCCT dihedral failed: ")+failure.GetMessageString());
+    }
+}
+
 
 static void append_extracted(
     rust::Vec<double>& out,
