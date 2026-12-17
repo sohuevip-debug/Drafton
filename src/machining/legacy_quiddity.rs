@@ -109,6 +109,7 @@ pub fn family_label(family: &str) -> &str {
         "native_mixed_internal_profile" => "OCCT 混合内回转轮廓",
         "native_open_straight_slot" => "OCCT/AAG 两端开放直槽",
         "native_blind_end_slot" => "OCCT/AAG 单端开放直槽",
+        "native_convex_polygon_pocket" => "OCCT/AAG 封闭凸多边形型腔",
         "native_rectangular_pocket" => "OCCT/AAG 封闭矩形型腔",
         "native_rounded_blind_end_slot_candidate" => "OCCT/AAG 单圆端开放槽候选（圆弧方向未复核）",
         "native_rounded_pocket_candidate" => "OCCT/AAG 双圆端型腔候选（圆弧方向未复核）",
