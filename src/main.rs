@@ -13,7 +13,7 @@ use cad_ir::{Document, PropertyValue, UnitSystem};
 mod feature_recognition;
 mod topology_features;
 use feature_recognition::{
-    BRepProjectedCurve, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
+    BRepProjectedCurve, DrawingAnnotationCandidate, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
 };
 use cad_ir_consumer::{
     consume as consume_ir_document, ConsumedExactGeometry, ConsumedModelRef, ConsumedScene,
@@ -27,19 +27,19 @@ fn project_geometry_views(
     unit_scale_to_mm: f64,
     geometry_id: cad_ir::GeometryId,
     diagnostics: &mut Vec<String>,
-) -> Arc<Vec<ModelProjectionView>> {
+) -> Vec<ModelProjectionView> {
     let views = if brep.faces.len() > 2048 {
         ProjectionView::ORTHOGRAPHIC.to_vec()
     } else {
         ProjectionView::ALL.to_vec()
     };
     match feature_recognition::project_brep_views_with_source(brep, unit_scale_to_mm, &views) {
-        Ok(projected) => Arc::new(projected.into_iter()
-            .map(|(view, curves)| ModelProjectionView { view, curves })
-            .collect()),
+        Ok(projected) => projected.into_iter()
+            .map(|(view, curves)| ModelProjectionView { view, curves, annotations: Vec::new() })
+            .collect(),
         Err(error) => {
             diagnostics.push(format!("Geometry {}：投影溯源未完成：{error}", geometry_id.0));
-            Arc::new(Vec::new())
+            Vec::new()
         }
     }
 }
@@ -397,6 +397,7 @@ struct ModelRecognizedFeature {
 struct ModelProjectionView {
     view: ProjectionView,
     curves: Vec<BRepProjectedCurve>,
+    annotations: Vec<DrawingAnnotationCandidate>,
 }
 
 #[derive(Clone, Debug)]
@@ -2124,6 +2125,19 @@ impl MyCadApp {
                     );
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
+                            let projection_inputs = projection_views.iter()
+                                .map(|projection| (projection.view, projection.curves.clone()))
+                                .collect::<Vec<_>>();
+                            let annotations = feature_recognition::build_drawing_annotation_candidates(
+                                &recognition.features, &projection_inputs,
+                            );
+                            let mut projection_views = projection_views;
+                            for projection in &mut projection_views {
+                                projection.annotations = annotations.iter()
+                                    .filter(|annotation| annotation.view == projection.view)
+                                    .cloned().collect();
+                            }
+                            let projection_views = Arc::new(projection_views);
                             let mut topo_features = topology_features::recognize_topology_features(
                                 brep, &recognition.edge_adjacencies,
                             );
@@ -2159,6 +2173,7 @@ impl MyCadApp {
                             }
                         }
                         Err(error) => {
+                            let projection_views = Arc::new(projection_views);
                             diagnostics.push(format!("Geometry {}：{error}", geometry_id.0));
                             let adjacency = match feature_recognition::classify_brep_adjacencies(brep, unit_scale) {
                                 Ok(value) => value,
@@ -2175,7 +2190,7 @@ impl MyCadApp {
                                     geometry_id: Some(geometry_id),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
-                                    projection_views: projection_views.clone(),
+                                    projection_views: Arc::new(projection_views.clone()),
                                     candidate_count: 0,
                                     rejected_candidate_count: 0,
                                     recognizer_failure_count: 1,
@@ -2779,6 +2794,28 @@ impl MyCadApp {
                                                         curve.segment_index + 1,
                                                     )).clicked() {
                                                         selected_projection_source = Some((topology_index, curve.source));
+                                                    }
+                                                }
+                                                if !projection.annotations.is_empty() {
+                                                    ui.separator();
+                                                    ui.label(egui::RichText::new(format!("自动标注候选：{} 项", projection.annotations.len())).small().strong());
+                                                    for annotation in projection.annotations.iter().take(12) {
+                                                        let source_label = match annotation.source {
+                                                            ProjectionSource::Edge(id) => format!("Edge #{}", id.0),
+                                                            ProjectionSource::Face(id) => format!("Face #{}", id.0),
+                                                        };
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.label(format!(
+                                                                "{} · {} · ({:.2}, {:.2}) mm",
+                                                                annotation.kind.label(),
+                                                                if annotation.text.is_empty() { "中心线" } else { &annotation.text },
+                                                                annotation.anchor[0],
+                                                                annotation.anchor[1],
+                                                            ));
+                                                            if ui.small_button(format!("定位 {source_label}")).clicked() {
+                                                                selected_projection_source = Some((topology_index, annotation.source));
+                                                            }
+                                                        });
                                                     }
                                                 }
                                                 if projection.curves.len() > 12 {
