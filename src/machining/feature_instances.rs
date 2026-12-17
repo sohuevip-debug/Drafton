@@ -891,6 +891,75 @@ mod tests{
     }
 
     #[test]
+    fn resolution_propagates_child_conflict_without_erasing_unrelated_siblings(){
+        use Disposition::*;
+        let mut inv=Inventory{instances:vec![
+            instance(Family::MixedInternalProfile,&[1,2,3,4],&[],&[]),
+            instance(Family::SteppedBore,&[1,2],&[],&[]),
+            instance(Family::BoreWall,&[1],&[],&[]),
+            instance(Family::BoreWall,&[3],&[],&[]),
+            instance(Family::RectangularPocket,&[1,8],&[],&[]),
+            instance(Family::RectangularPocket,&[9],&[],&[])],
+            relations_complete:true,..Inventory::default()};
+        let relation=|a,b,kind,faces:&[u64]|Relation{a,b,kind,shared:faces.iter().copied().map(TopologyId).collect()};
+        inv.relations=vec![
+            relation(0,1,RelationKind::Contains,&[1,2]),
+            relation(0,2,RelationKind::Contains,&[1]),
+            relation(0,3,RelationKind::Contains,&[3]),
+            relation(1,2,RelationKind::Contains,&[1]),
+        ];
+        let clean=resolve(&inv,1000);
+        assert!(clean.complete);
+        assert_eq!(clean.dispositions,vec![PrimaryCandidate,ContainedComponent,ContainedComponent,
+            ContainedComponent,PrimaryCandidate,PrimaryCandidate]);
+        assert!(clean.conflicts.is_empty());
+        inv.relations.extend([
+            relation(0,4,RelationKind::UnresolvedOverlap,&[1]),
+            relation(1,4,RelationKind::UnresolvedOverlap,&[1]),
+            relation(2,4,RelationKind::UnresolvedOverlap,&[1]),
+        ]);
+        let resolved=resolve(&inv,1000);
+        assert!(resolved.complete);
+        assert_eq!(resolved.dispositions,vec![UnresolvedConflict,UnresolvedConflict,UnresolvedConflict,
+            PrimaryCandidate,UnresolvedConflict,PrimaryCandidate]);
+        assert_eq!(resolved.conflicts.len(),1);
+        assert_eq!(resolved.conflicts[0].members,vec![0,1,2,4]);
+        assert_eq!(resolved.conflicts[0].shared_faces,vec![TopologyId(1)]);
+        let before=resolved.clone();inv.relations.reverse();
+        assert_eq!(resolve(&inv,1000),before);
+        assert!(!resolve(&inv,0).complete);
+        inv.relations_complete=false;
+        let failed=resolve(&inv,1000);
+        assert_eq!(failed.dispositions,vec![SearchIncomplete;6]);
+        assert!(failed.conflicts.is_empty());
+    }
+    #[test]
+    fn resolution_quarantines_duplicate_and_ambiguous_parent_claims(){
+        use Disposition::*;
+        let mut inv=Inventory{instances:vec![
+            instance(Family::SteppedBore,&[1,2],&[],&[]),
+            instance(Family::Counterbore,&[1,3],&[],&[]),
+            instance(Family::BoreWall,&[1],&[],&[]),
+            instance(Family::BoreWall,&[7],&[],&[])],
+            relations_complete:true,..Inventory::default()};
+        inv.relations=vec![
+            Relation{a:0,b:2,kind:RelationKind::Contains,shared:vec![TopologyId(1)]},
+            Relation{a:1,b:2,kind:RelationKind::Contains,shared:vec![TopologyId(1)]},
+            Relation{a:0,b:1,kind:RelationKind::UnresolvedOverlap,shared:vec![TopologyId(1)]},
+        ];
+        inv.instances[3].inconsistent_duplicate=true;
+        let resolved=resolve(&inv,1000);
+        assert!(resolved.complete);
+        assert_eq!(resolved.dispositions,vec![UnresolvedConflict,UnresolvedConflict,PrimaryCandidate,UnresolvedConflict]);
+        assert_eq!(resolved.conflicts.len(),2);
+        assert!(resolved.conflicts.iter().any(|g|g.members==vec![3]&&g.duplicate_parameters));
+        inv.relations[2].shared=vec![TopologyId(99)];
+        assert!(!resolve(&inv,1000).complete);
+        inv.relations[2].shared=vec![TopologyId(1)];inv.relations[2].b=99;
+        assert!(!resolve(&inv,1000).complete);
+    }
+
+    #[test]
     fn known_parent_contains_component_but_not_unrelated_overlap(){
         let p=instance(Family::SteppedShaft,&[1,2,3],&[4,5],&[]);
         let c=instance(Family::RectangularRing,&[2],&[4,5],&[1,3]);
