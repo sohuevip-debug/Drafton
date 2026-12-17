@@ -174,7 +174,8 @@ pub fn cylindrical_evidence(
             }
         }
         // Never combine candidates from different OCCT solids or occurrences.
-        for profile in stepped_profiles(brep, &mapped) {
+        for profile in assemble_profiles(&mapped,&annular_links(brep,&mapped).into_iter()
+            .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>()) {
             let ids: Vec<_>=profile.order.iter().map(|&(i,_)|mapped[i].id).collect();
             let indices: Vec<_>=profile.order.iter().map(|&(i,_)|mapped[i].index).collect();
             let shoulder_indices: Vec<_>=profile.shoulders.iter().filter_map(|id|source_faces.get(id).map(|&(i,_)|i)).collect();
@@ -347,6 +348,7 @@ fn parallel(a:[f64;3],b:[f64;3])->bool {
 
 // One link must be supported by a real planar annulus, with two full circular
 // rims shared by the two distinct bore walls. Spatial proximity is insufficient.
+#[cfg(test)]
 fn stepped_profiles(brep:&BRepTopology,bores:&[MappedBore])->Vec<BoreProfile> {
     assemble_profiles(bores,&annular_links(brep,bores))
 }
@@ -424,7 +426,7 @@ fn shaft_caps(brep:&BRepTopology, shafts:&[MappedBore], solid_faces:&HashSet<Top
     let incidence:HashMap<_,_>=brep.edge_incidence().into_iter().map(|e|(e.edge,e.faces)).collect();
     let mut caps:HashMap<ProfileEnd,Vec<TopologyId>>=HashMap::new();
     for face in &brep.faces {
-        if !solid_faces.contains(&face.id)||face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]||
+        if !solid_faces.contains(&face.id)||face.wires.len()!=1||!matches!(face.wire_roles.as_slice(),[WireRole::Outer])||
             !face.tolerance.is_finite()||face.tolerance<0.0 {continue;}
         let SurfaceGeometry::Plane{origin,normal}=&face.surface else{continue;};
         if origin.0.iter().chain(normal.0.iter()).any(|v|!v.is_finite()){continue;}
@@ -611,6 +613,63 @@ mod tests {
             segment:CylindricalSegment{face_index:id as usize,kind:CylindricalKind::BoreWall,
                 radius,length:5.0,axis:[0.0,0.0,axis_z],center:[0.0,0.0,z],
                 tolerance:1.0e-7,ends,interior_clear:true,cones:[None;2]}}
+    }
+
+    fn shaft(id:u64,radius:f64,z:f64,axis_z:f64)->MappedBore {
+        let mut s=bore(id,radius,z,axis_z,[CylinderEnd::Unknown;2]);
+        s.segment.kind=CylindricalKind::ShaftWall;
+        s.segment.interior_clear=false;
+        s
+    }
+
+    #[test]
+    fn stepped_shaft_with_reversed_axis_and_real_caps() {
+        let shafts=[shaft(1,4.0,2.5,1.0),shaft(2,2.0,7.5,-1.0)];
+        let links=[((0,1),(1,1),TopologyId(10))];
+        let caps=HashMap::from([((0,0),vec![TopologyId(11)]),((1,0),vec![TopologyId(12)])]);
+        let p=assemble_shafts(&shafts,&links,&caps);
+        assert_eq!(p.len(),1);
+        assert_eq!(p[0].order,vec![(0,0),(1,1)]);
+        assert_eq!(p[0].caps,[TopologyId(11),TopologyId(12)]);
+        assert_eq!(p[0].shoulders,vec![TopologyId(10)]);
+        assert!(groove_positions(&shafts,&p[0]).is_empty());
+    }
+
+    #[test]
+    fn shaft_rejects_disconnected_missing_cap_and_branch() {
+        let shafts=[shaft(1,4.0,2.5,1.0),shaft(2,2.0,7.5,1.0),shaft(3,3.0,7.5,1.0)];
+        let caps=HashMap::from([((0,0),vec![TopologyId(11)]),((1,1),vec![TopologyId(12)]),
+            ((2,1),vec![TopologyId(13)])]);
+        let links=[((0,1),(1,0),TopologyId(10)),((0,1),(2,0),TopologyId(14))];
+        assert!(assemble_shafts(&shafts,&[],&caps).is_empty());
+        assert!(assemble_shafts(&shafts,&links,&caps).is_empty());
+        let mut missing=caps.clone();missing.remove(&(1,1));
+        assert!(assemble_shafts(&shafts,&links[..1],&missing).is_empty());
+        let mut ambiguous=caps.clone();ambiguous.get_mut(&(1,1)).unwrap().push(TopologyId(15));
+        assert!(assemble_shafts(&shafts,&links[..1],&ambiguous).is_empty());
+    }
+
+    #[test]
+    fn rectangular_annular_recess_requires_matching_larger_flanks() {
+        let mut shafts=[shaft(1,4.0,2.5,1.0),shaft(2,2.0,7.5,1.0),shaft(3,4.0,12.5,1.0)];
+        let links=[((0,1),(1,0),TopologyId(10)),((1,1),(2,0),TopologyId(11))];
+        let caps=HashMap::from([((0,0),vec![TopologyId(12)]),((2,1),vec![TopologyId(13)])]);
+        let p=assemble_shafts(&shafts,&links,&caps);
+        assert_eq!(p.len(),1);
+        assert_eq!(groove_positions(&shafts,&p[0]),vec![1]);
+        shafts[2].segment.radius=3.0;
+        assert!(groove_positions(&shafts,&p[0]).is_empty());
+        shafts[2].segment.radius=4.0;
+        shafts[1].segment.radius=5.0;
+        assert!(groove_positions(&shafts,&p[0]).is_empty());
+    }
+
+    #[test]
+    fn shaft_cannot_include_an_inward_bore_wall() {
+        let shafts=[shaft(1,4.0,2.5,1.0),bore(2,2.0,7.5,1.0,[CylinderEnd::Unknown;2])];
+        let links=[((0,1),(1,0),TopologyId(10))];
+        let caps=HashMap::from([((0,0),vec![TopologyId(11)]),((1,1),vec![TopologyId(12)])]);
+        assert!(assemble_shafts(&shafts,&links,&caps).is_empty());
     }
 
     #[test]
