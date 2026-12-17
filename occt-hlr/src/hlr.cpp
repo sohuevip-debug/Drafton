@@ -128,15 +128,13 @@ rust::Vec<double> project_brep(
         throw std::runtime_error("OCCT HLR received no solid or shell B-Rep shape");
     }
 
-    BRep_Builder compound_builder;
-    TopoDS_Compound shape;
-    compound_builder.MakeCompound(shape);
-    if (!solids_shape.IsNull()) compound_builder.Add(shape, solids_shape);
-    if (!shells_shape.IsNull()) compound_builder.Add(shape, shells_shape);
-
     try {
         Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
-        algo->Add(shape);
+        // Add the serialized solid and shell roots independently. This keeps
+        // their source topology traversal namespaces explicit and avoids an
+        // unnecessary compound wrapper around already-compound payloads.
+        if (!solids_shape.IsNull()) algo->Add(solids_shape);
+        if (!shells_shape.IsNull()) algo->Add(shells_shape);
         algo->Projector(HLRAlgo_Projector(frame));
         algo->Update();
         algo->Hide();
