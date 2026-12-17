@@ -106,22 +106,27 @@ pub fn family_label(family: &str) -> &str {
         "turned_bodies" => "回转体/轴",
         "turned_steps" => "阶梯轴段",
         "cylindrical_profiles" => "圆柱轮廓",
-        "grooves" | "annular_grooves" | "round_grooves" => "环槽/沟槽",
+        "grooves" | "annular_grooves" => "环槽",
+        "round_grooves" => "圆底环槽",
         "face_grooves" => "端面槽",
-        "tapers" => "锥度",
+        "tapers" => "锥面/锥度",
+        "v_grooves" => "V 形槽",
         "flats" => "铣扁面",
         "helical_springs" => "螺旋弹簧",
         "slots" => "槽",
         "oriented_slots" => "斜向槽",
         "rectangular_blind_slots" => "矩形盲槽",
         "round_bottom_blind_slots" => "圆底盲槽",
-        "semicircular_blind_slots" => "半圆槽",
-        "channels" | "cylindrical_channels" | "v_channels" => "槽道",
+        "semicircular_blind_slots" => "半圆盲槽",
+        "channels" | "cylindrical_channels" => "槽道",
+        "v_channels" => "V 形槽道",
         "through_notches" | "rectangular_through_notches" => "贯通缺口",
         "slot_patterns" => "槽阵列",
         "pockets" | "prismatic_pockets" | "section_recesses" => "型腔",
-        "section_passages" | "passages" | "cylindrical_passages" => "通道",
-        "cylindrical_pockets" | "cylindrical_seats" => "圆柱型腔",
+        "section_passages" | "passages" | "cylindrical_passages" => "通道/贯穿通路",
+        "prismatic_through_cuts" => "棱柱贯通切口",
+        "cylindrical_pockets" => "圆柱型腔",
+        "cylindrical_seats" => "圆柱座孔",
         "edge_open_circular_pockets" => "开放圆形型腔",
         "edge_open_prismatic_recesses" => "开放棱柱凹腔",
         "pocket_patterns" => "型腔阵列",
@@ -313,6 +318,43 @@ fn quiddity_record_role(family: &str, record: &Value) -> QuiddityRecordRole {
             QuiddityRecordRole::Feature,
         _ => QuiddityRecordRole::Unknown,
     }
+}
+
+/// Resolve Quiddity's document-position member links to accepted machining features.
+/// Draftwright's bridge treats malformed/ambiguous member references as a refused record;
+/// never silently publish a partial pattern or fillet-chain relationship.
+fn resolve_evidence_members(
+    members: &[usize],
+    evidence_len: usize,
+    evidence_to_result: &HashMap<usize, usize>,
+    owner_result_index: usize,
+) -> Result<Vec<usize>, String> {
+    let mut seen = BTreeSet::new();
+    let mut related = Vec::with_capacity(members.len());
+    for member in members {
+        if *member >= evidence_len {
+            return Err(format!(
+                "成员索引 {member} 超出 Quiddity Evidence features 数量 {evidence_len}。"
+            ));
+        }
+        if !seen.insert(*member) {
+            return Err(format!("成员索引 {member} 重复出现。"));
+        }
+        let Some(result_index) = evidence_to_result.get(member).copied() else {
+            return Err(format!(
+                "成员索引 {member} 未映射为已接受加工特征（可能是辅助证据、拒绝记录或未知 family）。"
+            ));
+        };
+        if result_index == owner_result_index {
+            return Err("组合记录不能把自身声明为成员。".into());
+        }
+        related.push(result_index);
+    }
+    if related.is_empty() {
+        return Err("组合记录没有可解析的加工特征成员。".into());
+    }
+    related.sort_unstable();
+    Ok(related)
 }
 
 fn member_relation_kind(family: &str) -> Option<FeatureRelationKind> {
@@ -746,13 +788,21 @@ fn recognize_part(
         });
     }
     for (result_index, evidence_members, kind) in pending_members {
-        let mut related = evidence_members.iter()
-            .filter_map(|index| evidence_to_result.get(index).copied())
-            .filter(|index| *index != result_index)
-            .collect::<Vec<_>>();
-        related.sort_unstable();
-        related.dedup();
-        if related.is_empty() { continue; }
+        let related = match resolve_evidence_members(
+            &evidence_members,
+            evidence.features.len(),
+            &evidence_to_result,
+            result_index,
+        ) {
+            Ok(related) => related,
+            Err(error) => {
+                result.diagnostics.push(format!(
+                    "拒绝发布 {} 的组合关系：{error}",
+                    result.features[result_index].family,
+                ));
+                continue;
+            }
+        };
         let family = result.features[result_index].family.clone();
         let detail = match kind {
             FeatureRelationKind::PatternMember =>
@@ -2791,6 +2841,19 @@ mod tests {
             shells: Vec::new(), solids: Vec::new(), regions: Vec::new(),
             bodies: Vec::new(), compounds: Vec::new(),
         }
+    }
+
+    #[test]
+    fn quiddity_member_links_are_resolved_all_or_nothing() {
+        let mapping = HashMap::from([(0usize, 10usize), (2usize, 12usize)]);
+        assert_eq!(
+            resolve_evidence_members(&[2, 0], 3, &mapping, 10).unwrap(),
+            vec![10 + 0, 12],
+        );
+        assert!(resolve_evidence_members(&[3], 3, &mapping, 10).is_err());
+        assert!(resolve_evidence_members(&[1], 3, &mapping, 10).is_err());
+        assert!(resolve_evidence_members(&[0], 3, &mapping, 10).is_err());
+        assert!(resolve_evidence_members(&[0, 0], 3, &mapping, 10).is_err());
     }
 
     #[test]
