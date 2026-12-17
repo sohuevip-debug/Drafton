@@ -610,9 +610,9 @@ fn recognize_topology_features_unchecked(
                     detail: format!("连接两个 Face：{}、{}", a.0, b.0),
                 });
                 let (kind, arc_evidence) = match edge_adjacencies.get(&edge.id).copied().unwrap_or(crate::feature_recognition::EdgeAdjacencyKind::Unknown) {
-                    crate::feature_recognition::EdgeAdjacencyKind::Convex => (TopoGeomFeatureKind::ConvexEdge, "Quiddity 判定为凸连接"),
-                    crate::feature_recognition::EdgeAdjacencyKind::Concave => (TopoGeomFeatureKind::ConcaveEdge, "Quiddity 判定为凹连接"),
-                    crate::feature_recognition::EdgeAdjacencyKind::Smooth => (TopoGeomFeatureKind::SmoothEdge, "Quiddity 判定为法向连续/光顺连接"),
+                    crate::feature_recognition::EdgeAdjacencyKind::Convex => (TopoGeomFeatureKind::ConvexEdge, "逐边证据判定为凸连接"),
+                    crate::feature_recognition::EdgeAdjacencyKind::Concave => (TopoGeomFeatureKind::ConcaveEdge, "逐边证据判定为凹连接"),
+                    crate::feature_recognition::EdgeAdjacencyKind::Smooth => (TopoGeomFeatureKind::SmoothEdge, "逐边证据判定为法向连续/光顺连接"),
                     crate::feature_recognition::EdgeAdjacencyKind::Unknown => (TopoGeomFeatureKind::UnknownDihedralEdge, "缺少可靠逐边证据；单位未知、曲面求值失败或多边共享面歧义均不会猜测"),
                 };
                 features.push(TopoGeomFeature {
@@ -691,6 +691,15 @@ fn recognize_topology_features_unchecked(
         }
     }
 
+    // Index each shared boundary once. A face-pair aggregate must not hide
+    // conflicting dihedrals on different edges of the same two faces.
+    let mut transition_boundaries = BTreeMap::<TopologyId, BTreeMap<TopologyId, Vec<TopologyId>>>::new();
+    for (&edge, incident) in &edge_faces {
+        if incident.len()!=2 || incident[0]==incident[1] {continue;}
+        transition_boundaries.entry(incident[0]).or_default().entry(incident[1]).or_default().push(edge);
+        transition_boundaries.entry(incident[1]).or_default().entry(incident[0]).or_default().push(edge);
+    }
+
     // Transition-face candidates are evidence-based, not asserted manufacturing
     // intent. A toroidal face with at least two neighbours is a strong fillet
     // candidate. A planar face between two non-parallel planar neighbours is a
@@ -700,12 +709,19 @@ fn recognize_topology_features_unchecked(
             .into_iter().flatten().filter_map(|id| faces.get(id).copied()).collect();
         if neighbours.len() < 2 { continue; }
         match &face.surface {
-            SurfaceGeometry::Torus { .. } => {
+            SurfaceGeometry::Torus { major_radius, minor_radius, .. } => {
+                if !major_radius.is_finite() || !minor_radius.is_finite() ||
+                    *minor_radius<=0.0 || *major_radius<=*minor_radius {continue;}
+                let Some(boundaries)=transition_boundaries.get(&face.id) else{continue;};
+                // A torus connecting two hosts with G1 on every shared edge
+                // is stronger evidence than the carrier alone. Sharp or
+                // unresolved seams must not be promoted to fillets.
+                if !two_smooth_hosts(boundaries,edge_adjacencies) {continue;}
                 features.push(TopoGeomFeature {
                     kind: TopoGeomFeatureKind::FilletTransitionFace,
                     entity_id: face.id, entity_kind: "Face",
-                    related_entity_ids: neighbours.iter().map(|item| item.id).collect(),
-                    detail: format!("环面过渡区连接 {} 个相邻 Face；作为圆角候选，仍需检查半径连续性与边界闭合", neighbours.len()),
+                    related_entity_ids: boundaries.keys().copied().collect(),
+                    detail: format!("圆环面 R={:.6}；两个相邻面均具有逐边 G1 光顺证据；仍为过渡候选，未确认加工用途", minor_radius),
                 });
             }
             SurfaceGeometry::Plane { normal, .. } => {
@@ -717,7 +733,9 @@ fn recognize_topology_features_unchecked(
                     let distinct_directions = adjacent_planes.iter().enumerate().any(|(i, a)| {
                         adjacent_planes.iter().skip(i + 1).any(|b| !parallel(a.normal, b.normal, 1.0e-5))
                     });
-                    if non_parallel && distinct_directions {
+                    let sharp_boundaries=transition_boundaries.get(&face.id)
+                        .is_some_and(|boundaries|two_consistent_sharp_hosts(boundaries,edge_adjacencies));
+                    if non_parallel && distinct_directions && sharp_boundaries {
                         features.push(TopoGeomFeature {
                             kind: TopoGeomFeatureKind::ChamferTransitionFace,
                             entity_id: face.id, entity_kind: "Face",
@@ -735,6 +753,30 @@ fn recognize_topology_features_unchecked(
     features
 }
 
+fn two_smooth_hosts(
+    boundaries:&BTreeMap<TopologyId,Vec<TopologyId>>,
+    adjacency:&BTreeMap<TopologyId,crate::feature_recognition::EdgeAdjacencyKind>,
+)->bool {
+    use crate::feature_recognition::EdgeAdjacencyKind::Smooth;
+    boundaries.len()==2 && boundaries.values().all(|edges|
+        !edges.is_empty() && edges.iter().all(|e|adjacency.get(e)==Some(&Smooth)))
+}
+
+fn two_consistent_sharp_hosts(
+    boundaries:&BTreeMap<TopologyId,Vec<TopologyId>>,
+    adjacency:&BTreeMap<TopologyId,crate::feature_recognition::EdgeAdjacencyKind>,
+)->bool {
+    use crate::feature_recognition::EdgeAdjacencyKind::{Convex,Concave};
+    if boundaries.len()!=2||boundaries.values().any(Vec::is_empty){return false;}
+    let mut consensus=None;
+    for edge in boundaries.values().flatten(){
+        let Some(&kind)=adjacency.get(edge) else{return false;};
+        if !matches!(kind,Convex|Concave)||consensus.is_some_and(|previous|previous!=kind){return false;}
+        consensus=Some(kind);
+    }
+    consensus.is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,6 +786,26 @@ mod tests {
             vertices: vec![], edges: vec![], wires: vec![], loops: vec![], coedges: vec![],
             faces: vec![], shells: vec![], solids: vec![], regions: vec![], bodies: vec![], compounds: vec![],
         }
+    }
+
+    #[test]
+    fn transition_candidates_require_all_shared_edges_to_agree() {
+        use crate::feature_recognition::EdgeAdjacencyKind::{Smooth,Convex,Concave,Unknown};
+        let boundaries=BTreeMap::from([(TopologyId(1),vec![TopologyId(10),TopologyId(11)]),
+            (TopologyId(2),vec![TopologyId(12)])]);
+        let mut evidence=BTreeMap::from([(TopologyId(10),Smooth),(TopologyId(11),Smooth),(TopologyId(12),Smooth)]);
+        assert!(two_smooth_hosts(&boundaries,&evidence));
+        evidence.insert(TopologyId(11),Unknown);
+        assert!(!two_smooth_hosts(&boundaries,&evidence));
+        evidence.insert(TopologyId(11),Convex);
+        assert!(!two_smooth_hosts(&boundaries,&evidence));
+        evidence.insert(TopologyId(10),Convex);
+        evidence.insert(TopologyId(12),Convex);
+        assert!(two_consistent_sharp_hosts(&boundaries,&evidence));
+        evidence.insert(TopologyId(12),Concave);
+        assert!(!two_consistent_sharp_hosts(&boundaries,&evidence));
+        evidence.remove(&TopologyId(12));
+        assert!(!two_consistent_sharp_hosts(&boundaries,&evidence));
     }
 
     #[test]
