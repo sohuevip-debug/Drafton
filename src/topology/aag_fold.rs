@@ -275,11 +275,11 @@ fn segment_clear(a:[f64;2],b:[f64;2],c:[f64;2],d:[f64;2],t:f64)->bool{
     };
     let [u,v,w,x]=[orient(a,b,c),orient(a,b,d),orient(c,d,a),orient(c,d,b)];
     if [u,v,w,x].iter().any(|x|!x.is_finite())||
-        (u.signum()!=v.signum()&&w.signum()!=x.signum()){return false;}
+        ((u>0.&&v<0.||u<0.&&v>0.)&&(w>0.&&x<0.||w<0.&&x>0.)){return false;}
     [dist(a,c,d),dist(b,c,d),dist(c,a,b),dist(d,a,b)].iter().all(|v|v.is_finite()&&*v>t)
 }
 
-fn simple_polygon(p:&[[f64;2]],t:f64)->bool{
+pub(crate) fn simple_polygon(p:&[[f64;2]],t:f64)->bool{
     if p.len()<3||p.len()>512||!t.is_finite()||t<=0.{return false;}
     let n=p.len();let mut area=0.;
     for i in 0..n{

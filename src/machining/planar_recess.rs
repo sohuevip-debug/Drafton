@@ -214,8 +214,10 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
 
 // Convex polygon pocket, independent of the opposing-wall seed. The cyclic
 // floor loop is reconstructed from actual vertex IDs, never wire list order.
-fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId)->Option<(Vec<TopologyId>,TopologyId,Vec<TopologyId>,Vec<TopologyId>,f64,f64)>{
+fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool)->Option<(Vec<TopologyId>,TopologyId,Vec<TopologyId>,Vec<TopologyId>,f64,f64,usize)>{
     use EdgeAdjacencyKind::{Concave,Convex};
+    let cap_kind=if raised{Convex}else{Concave};
+    let host_kind=if raised{Concave}else{Convex};
     let f=plane(g,floor)?;
     if !clean(g,floor,floor){return None;}
     let n=g.nodes().get(&floor)?;
@@ -225,6 +227,7 @@ fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId)->Option<(Vec<TopologyId>
     let count=wire.edges.len();
     if !wire.is_closed||!(3..=64).contains(&count)||g.face_edges(floor).len()!=count||
         wire.edges.iter().copied().collect::<BTreeSet<_>>()!=g.face_edges(floor).iter().copied().collect(){return None;}
+    if wire.edges.iter().any(|&id|neighbour(g,floor,id,cap_kind).is_none()){return None;}
     let mut t=n.tolerance.max(1e-8);
     for &id in &wire.edges{
         let e=g.edge(b,id)?;
@@ -253,21 +256,26 @@ fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId)->Option<(Vec<TopologyId>
     }
     if current!=start{return None;}
     let dirs=(0..count).map(|i|unit(sub(verts[(i+1)%count],verts[i]))).collect::<Option<Vec<_>>>()?;
-    let turn=dot(cross(dirs[0],dirs[1]),f.normal);
-    if turn.abs()<=1e-6{return None;}
-    // Every other vertex must be strictly inside each supporting half-plane.
-    // This also excludes self-intersecting star polygons and collinear splits.
+    // Signed winding classifies each real corner, including reflex
+    // corners, independently of wire traversal and plane normal sign.
+    let x=dirs[0];let y=cross(f.normal,x);
+    let p:Vec<_>=verts.iter().map(|v|{let d=sub(*v,verts[0]);[dot(d,x),dot(d,y)]}).collect();
+    if !crate::topology::aag_fold::simple_polygon(&p,t){return None;}
+    let twice_area=(0..count).map(|i|p[i][0]*p[(i+1)%count][1]-p[i][1]*p[(i+1)%count][0]).sum::<f64>();
+    if !twice_area.is_finite()||twice_area.abs()<=200.*t*t{return None;}
+    let mut corner_kinds=Vec::new();let mut reflex=0;
     for i in 0..count{
-        for j in 0..count{
-            if j==i||j==(i+1)%count{continue;}
-            if dot(cross(dirs[i],sub(verts[j],verts[i])),f.normal)*turn.signum()<=t{return None;}
-        }
+        let turn=dot(cross(dirs[(i+count-1)%count],dirs[i]),f.normal)*twice_area.signum();
+        if !turn.is_finite()||turn.abs()<=1e-6{return None;} // no collinear split guess
+        if turn<0.{reflex+=1;corner_kinds.push(host_kind);}
+        else{corner_kinds.push(cap_kind);}
     }
-    // Rectangles are owned by the existing rectangular recognizer.
-    if count==4&&(0..4).all(|i|dot(dirs[i],dirs[(i+1)%4]).abs()<=1e-6){return None;}
+    // A sharp rectangular pocket belongs to the existing rule. A raised
+    // rectangular island is a different polarity, not a recess.
+    if !raised&&count==4&&reflex==0&&(0..4).all(|i|dot(dirs[i],dirs[(i+1)%4]).abs()<=1e-6){return None;}
     let mut walls=Vec::new();
     for i in 0..count{
-        let wall=neighbour(g,floor,rims[i],Concave)?;
+        let wall=neighbour(g,floor,rims[i],cap_kind)?;
         let p=plane(g,wall)?;
         if !clean(g,wall,floor)||g.nodes()[&wall].tolerance>t||dot(p.normal,f.normal).abs()>1e-6||
             dot(p.normal,dirs[i]).abs()>1e-6{return None;}
@@ -285,9 +293,9 @@ fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId)->Option<(Vec<TopologyId>
         let length=norm(sub(verts[(i+1)%count],verts[i]));
         if !near(r.bounds[0][0],0.,t)||!near(r.bounds[0][1],length,t)||
             !near(r.bounds[1][0],0.,t)||!near(r.bounds[1][1],depth,t)||r.edges[2]!=rims[i]||
-            neighbour(g,wall,r.edges[0],Concave)!=Some(walls[(i+count-1)%count])||
-            neighbour(g,wall,r.edges[1],Concave)!=Some(walls[(i+1)%count]){return None;}
-        let h=neighbour(g,wall,r.edges[3],Convex)?;
+            neighbour(g,wall,r.edges[0],corner_kinds[i])!=Some(walls[(i+count-1)%count])||
+            neighbour(g,wall,r.edges[1],corner_kinds[(i+1)%count])!=Some(walls[(i+1)%count]){return None;}
+        let h=neighbour(g,wall,r.edges[3],host_kind)?;
         if h==floor||walls.contains(&h)||host.is_some_and(|old|old!=h)||!clean(g,h,floor)||
             g.nodes()[&h].tolerance>t{return None;}
         let hp=plane(g,h)?;
@@ -297,29 +305,36 @@ fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId)->Option<(Vec<TopologyId>
     let host=host?;
     if !g.nodes()[&host].trim.has_one_closed_outer()||top.iter().copied().collect::<BTreeSet<_>>().len()!=count||
         !exact_inner(b,g,host,&top){return None;}
-    let area=(1..count-1).map(|i|dot(cross(sub(verts[i],verts[0]),sub(verts[i+1],verts[0])),f.normal)).sum::<f64>().abs()*0.5;
+    let owned:BTreeSet<_>=std::iter::once(floor).chain(walls.iter().copied()).collect();
+    if !complete_folded_region(b,g,&owned,host,&top){return None;}
+    let area=twice_area.abs()*0.5;
     if !area.is_finite()||area<=0.{return None;}
     walls.sort_unstable();rims.sort_unstable();top.sort_unstable();
-    Some((walls,host,rims,top,depth,area))
+    Some((walls,host,rims,top,depth,area,reflex))
 }
 fn polygon_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     let mut out=Vec::new();
     for &floor in g.nodes().keys(){
-        let Some((walls,host,rims,top,depth,area))=polygon(b,g,floor)else{continue;};
+        for raised in [false,true]{
+        let Some((walls,host,rims,top,depth,area,reflex))=polygon(b,g,floor,raised)else{continue;};
         let depth=depth*scale;let area=area*scale*scale;
         if !depth.is_finite()||depth<=0.||!area.is_finite()||area<=0.{continue;}
         let Some(d)=g.face_index(floor)else{continue;};
         let Some(h)=g.face_index(host)else{continue;};
         let Some(p)=walls.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()else{continue;};
         out.push(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
-            family:"native_convex_polygon_pocket".into(),record:serde_json::json!({
-                "backend":"OCCT/CAD-IR","side_count":walls.len(),"depth_mm":depth,"floor_area_mm2":area,
+            family:if raised{"native_polygon_boss_candidate"}else if reflex>0{"native_nonconvex_polygon_pocket"}else{"native_convex_polygon_pocket"}.into(),record:serde_json::json!({
+                "backend":"OCCT/CAD-IR","side_count":walls.len(),"reflex_corner_count":reflex,
+                "depth_mm":if raised{None}else{Some(depth)},"floor_area_mm2":if raised{None}else{Some(area)},
+                "height_mm":if raised{Some(depth)}else{None},"cap_area_mm2":if raised{Some(area)}else{None},
+                "automation_eligible":false,
                 "open_end_count":0,"floor_rim_ids":rims.iter().map(|id|id.0).collect::<Vec<_>>(),
                 "top_rim_ids":top.iter().map(|id|id.0).collect::<Vec<_>>(),
-                "scope":"closed convex polygonal flat-floor pocket; actual vertical wall trims; no tool accessibility inference"}),
+                "scope":if raised{"closed polygonal raised island candidate; no manufacturing intent inferred"}else{"closed polygonal flat-floor pocket; actual vertical wall trims; no tool accessibility inference"}}),
             defining_face_indices:vec![d],constituent_face_indices:p,host_face_indices:vec![h],
             instance_face_group_indices:Vec::new(),defining_faces:vec![floor],constituent_faces:walls,
             host_faces:vec![host],instance_face_groups:Vec::new()});
+        }
     }
     out
 }
