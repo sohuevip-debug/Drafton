@@ -2458,6 +2458,22 @@ impl MyCadApp {
                     if let Some(edges)=native_adjacency.as_ref(){
                         if graph.source()!=brep_aag::DihedralSource::Occt{Arc::make_mut(&mut graph).set_dihedrals(edges,brep_aag::DihedralSource::Occt);}
                     }
+                    let recess_candidates=match aag_rules::recess_floor_candidates(brep,&graph,
+                        aag_rules::SearchLimits{work:2_000_000,matches:20_000}){
+                        Ok(candidates)=>candidates.into_iter().filter_map(|c|{
+                            let width=c.width*unit_scale;let length=c.common_length*unit_scale;
+                            if !width.is_finite()||!length.is_finite()||width<=0.0||length<=0.0{return None;}
+                            Some(topology_features::TopoGeomFeature{
+                                kind:topology_features::TopoGeomFeatureKind::ParallelWallRecessCandidate,
+                                entity_id:c.floor,entity_kind:"Face",related_entity_ids:c.walls.to_vec(),
+                                detail:format!("AAG 凹区候选：双侧凹边、平行壁、同一实体及等长边界已复核；间距 {:.6} mm，连续长度 {:.6} mm；尚未判断开口、深度及槽/型腔归属",width,length),
+                            })
+                        }).collect::<Vec<_>>(),
+                        Err(error)=>{
+                            diagnostics.push(format!("Geometry {}：AAG 凹区搜索未完整完成（{error:?}），不发布部分候选。",geometry_id.0));
+                            Vec::new()
+                        }
+                    };
                     let native_evidence = native_hlr.map(|native| {
                         match native_machining::cylindrical_evidence_with_aag(brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
                             Ok(records) => records,
@@ -2506,6 +2522,7 @@ impl MyCadApp {
                             let projection_views = Arc::new(projection_views);
                             if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);}
                             let mut topo_features=topology_features::recognize_with_aag(brep,&graph);
+                            topo_features.extend(recess_candidates.iter().cloned());
                             topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
@@ -2552,7 +2569,8 @@ impl MyCadApp {
                                 }
                             };
                             if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&adjacency,brep_aag::DihedralSource::Legacy);}
-                            let topo_features=topology_features::recognize_with_aag(brep,&graph);
+                            let mut topo_features=topology_features::recognize_with_aag(brep,&graph);
+                            topo_features.extend(recess_candidates.iter().cloned());
                             let summary=feature_recognition::summarize_aag_topology(brep,&graph);
                             let native_evidence = Arc::new(native_evidence);
                             for model_index in model_indices {
@@ -5648,6 +5666,9 @@ impl eframe::App for MyCadApp {
                                             topology_features::TopoGeomFeatureKind::PerpendicularAxes,
                                             topology_features::TopoGeomFeatureKind::AxisParallelToPlane,
                                             topology_features::TopoGeomFeatureKind::AxisNormalToPlane,
+                                        ]),
+                                        ("AAG 加工候选", &[
+                                            topology_features::TopoGeomFeatureKind::ParallelWallRecessCandidate,
                                         ]),
                                         ("过渡特征", &[
                                             topology_features::TopoGeomFeatureKind::FilletTransitionFace,
