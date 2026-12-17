@@ -22,6 +22,7 @@ pub enum DrawingLineClass {
 pub struct DrawingCurve {
     pub source: ProjectionSource,
     pub source_topology_ids: Vec<TopologyId>,
+    pub source_entities: Vec<ProjectionSource>,
     pub view: ProjectionView,
     pub line_class: DrawingLineClass,
     pub points: Vec<[f64; 2]>,
@@ -196,7 +197,7 @@ pub fn clean_curves(
         input_curves: input.len(),
         ..Default::default()
     };
-    let mut seen = BTreeSet::<(DrawingLineClass, Vec<PointKey>)>::new();
+    let mut seen = BTreeMap::<(DrawingLineClass, Vec<PointKey>), usize>::new();
     let mut output = Vec::with_capacity(input.len());
 
     for curve in input {
@@ -215,13 +216,26 @@ pub fn clean_curves(
         }
         let class = classify(&curve);
         let key = canonical_polyline_key(&points, tolerance.duplicate_mm)?;
-        if !seen.insert((class, key)) {
+        if let Some(&existing_index) = seen.get(&(class, key.clone())) {
             diagnostics.removed_duplicates += 1;
+            let existing = &mut output[existing_index];
+            existing.original_segment_count += 1;
+            if !existing.source_entities.contains(&curve.source) {
+                existing.source_entities.push(curve.source);
+            }
+            for id in source_ids(curve.source) {
+                if !existing.source_topology_ids.contains(&id) {
+                    existing.source_topology_ids.push(id);
+                }
+            }
             continue;
         }
+        let index = output.len();
+        seen.insert((class, key), index);
         output.push(DrawingCurve {
             source: curve.source,
             source_topology_ids: source_ids(curve.source),
+            source_entities: vec![curve.source],
             view,
             line_class: class,
             points,
@@ -360,6 +374,7 @@ mod tests {
         DrawingCurve {
             source: ProjectionSource::Edge(TopologyId(1)),
             source_topology_ids: vec![TopologyId(1)],
+            source_entities: vec![ProjectionSource::Edge(TopologyId(1))],
             view: ProjectionView::Front,
             line_class: DrawingLineClass::VisibleOutline,
             points: points.to_vec(),
