@@ -738,13 +738,20 @@ fn recognize_topology_features_unchecked(
                 }
             }
             SurfaceGeometry::Cylinder{origin,axis,radius}=>{
-                if !radius.is_finite()||*radius<=0.0||!two_smooth_hosts(&smooth,edge_adjacencies){continue;}
-                let mut it=smooth.iter();
+                // G1 joins to another cylinder are potential segment seams,
+                // not additional planar supports. Their end geometry is checked
+                // below and independently again during group assembly.
+                let planar_smooth:BTreeMap<_,_>=smooth.iter().filter(|(id,_)|
+                    faces.get(id).is_some_and(|f|matches!(&f.surface,SurfaceGeometry::Plane{..})))
+                    .map(|(&id,ids)|(id,ids.clone())).collect();
+                if !radius.is_finite()||*radius<=0.0||!two_smooth_hosts(&planar_smooth,edge_adjacencies){continue;}
+                let mut it=planar_smooth.iter();
                 let Some((&a,ea))=it.next()else{continue;};
                 let Some((&b,eb))=it.next()else{continue;};
                 let (Some(ha),Some(hb))=(faces.get(&a),faces.get(&b))else{continue;};
                 let (Some(pa),Some(pb))=(surface_plane(&ha.surface),surface_plane(&hb.surface))else{continue;};
                 let Some(d)=normalized(axis.0)else{continue;};
+                if [ha.tolerance,hb.tolerance].iter().any(|t|!t.is_finite()||*t<0.0){continue;}
                 let tol=face.tolerance.max(ha.tolerance).max(hb.tolerance).max(1.0e-8)*4.0;
                 if !tol.is_finite()||tol>=*radius*0.02||parallel(pa.normal,pb.normal,1.0e-6)||
                     origin.0.iter().any(|v|!v.is_finite())||
@@ -933,8 +940,19 @@ fn continuous_transition_groups(pieces:&[StraightTransition],
         let anchor=&pieces[i];
         // Global consistency prevents incremental tolerance drift.
         if group.iter().any(|&j|!same_transition_section(anchor,&pieces[j],tol)){continue;}
+        // All spans must cover one contiguous interval, including pieces whose
+        // native axes run backwards. Do not count overlapping lengths twice.
+        let mut spans:Vec<_>=group.iter().map(|&j|{
+            let p=&pieces[j];
+            let a=dot(p.end_points(0)[0],anchor.direction);
+            let b=dot(p.end_points(1)[0],anchor.direction);
+            [a.min(b),a.max(b)]
+        }).collect();
+        if spans.iter().flatten().any(|v|!v.is_finite()){continue;}
+        spans.sort_by(|a,b|a[0].total_cmp(&b[0]));
+        if spans.windows(2).any(|w|(w[0][1]-w[1][0]).abs()>tol){continue;}
         let mut ids:Vec<_>=group.iter().map(|&j|pieces[j].face).collect();ids.sort_unstable();
-        let span=group.iter().map(|&j|pieces[j].rails[0].span[1]-pieces[j].rails[0].span[0]).sum::<f64>();
+        let span=spans.last().unwrap()[1]-spans[0][0];
         if !span.is_finite()||span<=0.0{continue;}
         let detail=match anchor.section{
             TransitionSection::Fillet{radius,..}=>format!("{} 个圆柱圆角面；恒定 R={:.6}，连续轴向长度 {:.6}；共同支撑面 {}、{}；G1 接缝及端截面复核",ids.len(),radius,span,anchor.hosts[0].0,anchor.hosts[1].0),
@@ -1211,6 +1229,75 @@ mod tests {
         e.range.end=std::f64::consts::PI;
         let ei=HashMap::from([(e.id,&e)]);
         assert!(toroidal_rim(&torus,&plane,&[e.id],&ei,&vi).is_none());
+    }
+
+    fn chamfer_piece(id:u64,start:f64,end:f64)->StraightTransition{
+        StraightTransition{face:TopologyId(id),hosts:[TopologyId(100),TopologyId(101)],
+            direction:[0.0,0.0,1.0],rails:[
+                StraightChain{origin:[0.0,2.0,start],span:[start,end]},
+                StraightChain{origin:[3.0,0.0,start],span:[start,end]}],
+            tolerance:1.0e-6,section:TransitionSection::Chamfer{width:13.0_f64.sqrt(),
+                setbacks:[2.0,3.0],angles:[33.6900675,56.3099325]}}
+    }
+    #[test]
+    fn split_chamfers_require_real_smooth_end_join_and_same_section(){
+        use cad_ir::topology::{BRepEdge,BRepVertex,Direction3,Orientation,ParameterRange};
+        use crate::feature_recognition::EdgeAdjacencyKind::{Smooth,Convex};
+        let a=chamfer_piece(1,0.0,5.0);
+        let mut b=chamfer_piece(2,5.0,10.0);
+        let vs=[BRepVertex{id:TopologyId(20),point:Point3([0.0,2.0,5.0]),tolerance:1.0e-7},
+            BRepVertex{id:TopologyId(21),point:Point3([3.0,0.0,5.0]),tolerance:1.0e-7}];
+        let e=BRepEdge{id:TopologyId(30),vertices:vec![TopologyId(20),TopologyId(21)],
+            curve:CurveGeometry::Line{origin:vs[0].point,direction:Direction3(normalized([3.0,-2.0,0.0]).unwrap())},
+            range:ParameterRange{start:0.0,end:13.0_f64.sqrt()},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:false};
+        let ei=HashMap::from([(e.id,&e)]);let vi:VertexIndex<'_>=vs.iter().map(|v|(v.id,v)).collect();
+        let mut adjacency=BTreeMap::from([(e.id,Smooth)]);
+        let bounds=BTreeMap::from([(a.face,BTreeMap::from([(b.face,vec![e.id])])),
+            (b.face,BTreeMap::from([(a.face,vec![e.id])]))]);
+        let group=|p:&[StraightTransition],adj:&BTreeMap<_,_>,bound:&BTreeMap<_,_>|
+            continuous_transition_groups(p,bound,adj,&ei,&vi);
+        let g=group(&[a,b],&adjacency,&bounds);
+        assert_eq!(g.len(),1);assert_eq!(g[0].kind,TopoGeomFeatureKind::ContinuousChamferGroup);
+        assert_eq!(g[0].entity_id,TopologyId(1));assert_eq!(g[0].related_entity_ids,vec![TopologyId(2)]);
+        assert!(group(&[a,b],&adjacency,&BTreeMap::new()).is_empty());
+        adjacency.insert(e.id,Convex);
+        assert!(group(&[a,b],&adjacency,&bounds).is_empty());
+        adjacency.insert(e.id,Smooth);
+        b.rails[0].span=[-10.0,-5.0];b.rails[1].span=[-10.0,-5.0];b.direction=[0.0,0.0,-1.0];
+        assert_eq!(group(&[a,b],&adjacency,&bounds).len(),1);
+        b.hosts[1]=TopologyId(102);
+        assert!(group(&[a,b],&adjacency,&bounds).is_empty());
+        b.hosts=a.hosts;b.section=TransitionSection::Chamfer{width:4.0,setbacks:[2.0,3.0],angles:[33.6900675,56.3099325]};
+        assert!(group(&[a,b],&adjacency,&bounds).is_empty());
+    }
+
+    #[test]
+    fn split_cylindrical_fillet_requires_same_axis_radius_and_arc(){
+        use cad_ir::topology::{BRepEdge,BRepVertex,Direction3,Orientation,ParameterRange};
+        use crate::feature_recognition::EdgeAdjacencyKind::Smooth;
+        let make=|id:u64,lo:f64,hi:f64|StraightTransition{face:TopologyId(id),
+            hosts:[TopologyId(100),TopologyId(101)],direction:[0.0,0.0,1.0],
+            rails:[StraightChain{origin:[2.0,0.0,lo],span:[lo,hi]},
+                StraightChain{origin:[0.0,2.0,lo],span:[lo,hi]}],
+            tolerance:1.0e-6,section:TransitionSection::Fillet{radius:2.0,axis_origin:[0.0;3]}};
+        let a=make(1,0.0,5.0);let mut b=make(2,5.0,10.0);
+        let vs=[BRepVertex{id:TopologyId(20),point:Point3([2.0,0.0,5.0]),tolerance:1.0e-7},
+            BRepVertex{id:TopologyId(21),point:Point3([0.0,2.0,5.0]),tolerance:1.0e-7}];
+        let mut e=BRepEdge{id:TopologyId(30),vertices:vec![TopologyId(20),TopologyId(21)],
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:2.0},
+            range:ParameterRange{start:0.0,end:std::f64::consts::FRAC_PI_2},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:false};
+        let vi:VertexIndex<'_>=vs.iter().map(|v|(v.id,v)).collect();let adjacency=BTreeMap::from([(e.id,Smooth)]);
+        {
+            let ei=HashMap::from([(e.id,&e)]);
+            assert_eq!(transition_join(&a,&b,&[e.id],&adjacency,&ei,&vi),Some((1,0)));
+            b.section=TransitionSection::Fillet{radius:2.1,axis_origin:[0.0;3]};
+            assert!(transition_join(&a,&b,&[e.id],&adjacency,&ei,&vi).is_none());
+            b.section=TransitionSection::Fillet{radius:2.0,axis_origin:[0.1,0.0,0.0]};
+            assert!(transition_join(&a,&b,&[e.id],&adjacency,&ei,&vi).is_none());
+        }
+        b=make(2,5.0,10.0);e.range.end=3.0*std::f64::consts::FRAC_PI_2;
+        let ei=HashMap::from([(e.id,&e)]);
+        assert!(transition_join(&a,&b,&[e.id],&adjacency,&ei,&vi).is_none());
     }
 
     #[test]
