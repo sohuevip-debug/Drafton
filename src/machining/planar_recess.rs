@@ -2480,6 +2480,74 @@ mod tests{
         }
     }
     #[test]
+    fn straight_rib_is_not_a_through_slot_and_keeps_native_caps(){
+        use crate::machining::feature_instances::{build,Family};
+        use EdgeAdjacencyKind::{Concave,Convex,Unknown};
+        for raised in [true,false]{
+            for reverse in [false,true]{
+                let mut section=if raised{
+                    vec![[0,0],[10,0],[10,2],[6,2],[6,5],[4,5],[4,2],[0,2]]
+                }else{
+                    vec![[0,0],[10,0],[10,5],[6,5],[6,2],[4,2],[4,5],[0,5]]
+                };
+                let reflex=[[6,2],[4,2]];
+                if reverse{section.reverse();}
+                let mut builder=Builder::new();
+                for (id,y) in [(1,0),(2,8)]{
+                    builder.face(id,if reverse{[0.,-1.,0.]}else{[0.,1.,0.]},
+                        &[section.iter().map(|p|[p[0],y,p[1]]).collect()]);
+                }
+                for i in 0..8{
+                    let p=section[i];let q=section[(i+1)%8];
+                    let n=unit([f64::from(q[1]-p[1]),0.,f64::from(p[0]-q[0])]).unwrap();
+                    builder.face(10+i as u64,n,
+                        &[vec![[p[0],0,p[1]],[q[0],0,q[1]],[q[0],8,q[1]],[p[0],8,p[1]]]]);
+                }
+                let b=builder.finish();let mut g=BrepAag::index(&b).unwrap();
+                assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+                let mut labels:BTreeMap<_,_>=g.edges().keys().map(|&id|(id,Convex)).collect();
+                for i in 0..8{
+                    if reflex.contains(&section[i]){
+                        let e=g.shared_edges(TopologyId(10+i as u64),TopologyId(10+((i+7)%8) as u64))[0];
+                        labels.insert(e,Concave);
+                    }
+                }
+                g.set_dihedrals(&labels,DihedralSource::Occt);
+                let r=straight_rib_records(&b,&g,2.,7);
+                if !raised{assert!(r.is_empty());continue;}
+                assert_eq!(r.len(),1);
+                let hit=&r[0];
+                assert_eq!(hit.evidence_index,7);
+                assert_eq!(hit.record["width_mm"].as_f64(),Some(4.));
+                assert_eq!(hit.record["span_mm"].as_f64(),Some(16.));
+                assert_eq!(hit.record["height_mm"].as_f64(),Some(6.));
+                assert_eq!(hit.host_faces[2..],[TopologyId(1),TopologyId(2)]);
+                let inv=build(&g,&r,&[],2.,100);
+                assert_eq!(inv.instances.len(),1);
+                assert_eq!(inv.instances[0].key.family,Family::StraightRibCandidate);
+                assert!(inv.instances[0].key.bottom.is_empty());
+                let mut forged=hit.clone();
+                forged.record["end_cap_ids"]=serde_json::json!([1,999]);
+                assert!(build(&g,&[forged],&[],2.,100).instances.is_empty());
+                let shoulder=g.shared_edges(hit.constituent_faces[0],hit.host_faces[0])[0];
+                let mut wrong=labels.clone();wrong.insert(shoulder,Convex);
+                g.set_dihedrals(&wrong,DihedralSource::Occt);
+                assert!(straight_rib_records(&b,&g,1.,0).is_empty());
+                assert!(build(&g,&r,&[],1.,100).instances.is_empty());
+                let edge=g.shared_edges(hit.defining_faces[0],TopologyId(2))[0];
+                let mut wrong=labels.clone();wrong.insert(edge,Unknown);
+                g.set_dihedrals(&wrong,DihedralSource::Occt);
+                assert!(straight_rib_records(&b,&g,1.,0).is_empty());
+                let mut bad=b.clone();
+                bad.faces.iter_mut().find(|f|f.id==TopologyId(2)).unwrap().surface=
+                    SurfaceGeometry::Plane{origin:Point3([0.,9.,0.]),normal:Direction3([0.,1.,0.])};
+                let mut bad_g=BrepAag::index(&bad).unwrap();
+                bad_g.set_dihedrals(&labels,DihedralSource::Occt);
+                assert!(straight_rib_records(&bad,&bad_g,1.,0).is_empty());
+            }
+        }
+    }
+    #[test]
     fn open_step_uses_complete_prismatic_section_and_rejects_missing_exterior_evidence(){
         use crate::machining::feature_instances::{build,Family,RelationKind};
         use EdgeAdjacencyKind::{Concave,Convex,Unknown};
