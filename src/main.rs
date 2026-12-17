@@ -15,6 +15,7 @@ mod topology_features;
 mod brep_aag;
 mod aag_rules;
 mod aag_fold;
+mod feature_instances;
 mod drawing_engine;
 mod native_machining;
 use feature_recognition::{
