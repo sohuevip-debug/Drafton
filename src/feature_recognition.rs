@@ -202,7 +202,9 @@ pub fn recognize_brep(
             });
         }
     };
-    classify_adjacencies(&built.part, &mut topology);
+    if !built.part.solids.is_empty() {
+        classify_adjacencies(&built.part, &mut topology);
+    }
     if built.part.solids.is_empty() {
         let mut diagnostics = built.diagnostics;
         diagnostics.push("该 B-Rep 没有闭合实体，仅完成几何/拓扑分析；本阶段暂不对开放 Shell/Sheet Body 执行加工特征识别。".into());
@@ -411,7 +413,9 @@ fn summarize_part_topology(part: &Part) -> GeometryTopologySummary {
         *summary.curve_counts.entry(label.into()).or_default() += 1;
     }
     summarize_part_adjacency(part, &mut summary);
-    summarize_adjacency(part, &mut summary);
+    if !part.solids.is_empty() {
+        summarize_adjacency(part, &mut summary);
+    }
     summary
 }
 
