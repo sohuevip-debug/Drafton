@@ -203,6 +203,172 @@ pub fn recognize(b:&BRepTopology,g:&BrepAag,inventory:&Inventory,scale:f64,limit
     Some(out)
 }
 
+// A bounded carrier group is a hypothesis over observed face IDs, not a
+// reconstructed hole. Axial bounds union is not surface coverage.
+#[derive(Clone,Debug)]
+pub struct BoreGroup{
+    pub members:Vec<usize>,pub witnesses:Vec<usize>,
+    pub source_edges:Vec<TopologyId>,pub diameter_mm:f64,
+    pub bounds_mm:Vec<[f64;2]>,pub gaps_mm:Vec<[f64;2]>,
+}
+pub fn groups(g:&BrepAag,inventory:&Inventory,scale:f64,limit:usize)->Option<Vec<BoreGroup>>{
+    if !inventory.bore_links_complete||!scale.is_finite()||scale<=0.{return None;}
+    if g.source()!=DihedralSource::Occt{return Some(Vec::new());}
+    let mut adj=BTreeMap::<usize,BTreeSet<usize>>::new();
+    let mut bridges=BTreeMap::<(usize,usize),Vec<&BoreLink>>::new();
+    for r in &inventory.bore_links{
+        if r.kind==BoreLinkKind::TransverseContact{continue;}
+        if r.a>=r.b||r.b>=inventory.instances.len()||r.edges.is_empty(){return None;}
+        adj.entry(r.a).or_default().insert(r.b);adj.entry(r.b).or_default().insert(r.a);
+        bridges.entry((r.a,r.b)).or_default().push(r);
+    }
+    let mut seen=BTreeSet::new();let mut out=Vec::new();let mut work=0usize;
+    for &start in adj.keys(){
+        if seen.contains(&start){continue;}
+        let mut stack=vec![start];let mut members=BTreeSet::new();
+        while let Some(i)=stack.pop(){
+            if seen.insert(i){members.insert(i);stack.extend(adj[&i].iter().copied());}
+        }
+        if !(2..=64).contains(&members.len()){continue;}
+        let ids:Vec<_>=members.iter().copied().collect();
+        let Some(walls)=ids.iter().map(|&i|wall(g,&inventory.instances[i],scale)).collect::<Option<Vec<_>>>()else{continue;};
+        let anchor=walls[0];let mut valid=true;let mut witnesses=BTreeSet::new();let mut edges=BTreeSet::new();
+        for (i,&a) in walls.iter().enumerate(){
+            for (j,&b) in walls.iter().enumerate().skip(i+1){
+                if work>=limit{return None;}work+=1;
+                if !same_carrier(a,b){valid=false;break;}
+                if let Some(rs)=bridges.get(&(ids[i],ids[j])){
+                    if rs.len()!=1{valid=false;break;}
+                    let r=rs[0];
+                    match (r.kind,r.through){
+                        (BoreLinkKind::SmoothContinuation,None)=>{},
+                        (BoreLinkKind::InterruptedContinuation,Some(w))=>{
+                            if w>=inventory.instances.len()||members.contains(&w){valid=false;break;}
+                            let Some(c)=wall(g,&inventory.instances[w],scale)else{valid=false;break;};
+                            if !interrupted(a,b,c){valid=false;break;}
+                            witnesses.insert(w);
+                        }
+                        _=>{valid=false;break;}
+                    }
+                    edges.extend(r.edges.iter().copied());
+                }
+            }
+            if !valid{break;}
+        }
+        if !valid||edges.is_empty(){continue;}
+        let mut spans:Vec<_>=walls.iter().map(|&w|interval(w,anchor)).collect();
+        spans.sort_by(|a,b|a[0].total_cmp(&b[0]));
+        let t=4.*walls.iter().map(|w|w.tol).fold(0.,f64::max);
+        let origin=spans[0][0];
+        let mut merged:Vec<[f64;2]>=Vec::new();
+        for x in spans{
+            if let Some(last)=merged.last_mut(){
+                if x[0]<=last[1]+t{last[1]=last[1].max(x[1]);continue;}
+            }
+            merged.push(x);
+        }
+        let gaps:Vec<_>=merged.windows(2).map(|p|[(p[0][1]-origin)*scale,(p[1][0]-origin)*scale]).collect();
+        if !gaps.is_empty()&&witnesses.is_empty(){continue;}
+        let bounds:Vec<_>=merged.iter().map(|p|[(p[0]-origin)*scale,(p[1]-origin)*scale]).collect();
+        let diameter=2.*anchor.radius*scale;
+        if !diameter.is_finite()||bounds.iter().chain(&gaps).flatten().any(|x|!x.is_finite()){continue;}
+        out.push(BoreGroup{members:ids,witnesses:witnesses.into_iter().collect(),
+            source_edges:edges.into_iter().collect(),diameter_mm:diameter,bounds_mm:bounds,gaps_mm:gaps});
+    }
+    Some(out)
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub enum BoreRecessKind{FloorMouth,SideOpening}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct BoreRecessContact{
+    pub bore:usize,pub recess:usize,pub face:TopologyId,pub kind:BoreRecessKind,pub edges:Vec<TopologyId>,
+}
+fn recess_family(f:Family)->bool{
+    use Family::*;
+    matches!(f,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|
+        RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|
+        RoundedThroughSlotCandidate|FoldedRectangularPocketCandidate|ParallelWallRecess|AxialKeyseatCandidate)
+}
+// For a planar floor require a coaxial circular rim; for a planar wall
+// require a true axial generator on a secant plane. Only native convex
+// edges are accepted as an opening witness. A blind cap is not a mouth.
+fn plane_contact(b:&BRepTopology,g:&BrepAag,w:Wall,face:TopologyId,floor:bool)->Option<Vec<TopologyId>>{
+    let n=g.nodes().get(&face)?;
+    let AnalyticSurface::Plane{origin,normal}=n.analytic? else{return None;};
+    if !n.closed_solid||n.solids.as_slice()!=[w.solid]||n.shells!=g.nodes().get(&w.id)?.shells||
+        g.has_ambiguous_boundary(face)||!n.tolerance.is_finite()||n.tolerance<0.{return None;}
+    let es=g.shared_edges(w.id,face);
+    if es.is_empty()||es.len()>64{return None;}
+    for &id in es{
+        let e=g.edge(b,id)?;let attr=g.edges().get(&id)?;
+        if attr.topology!=EdgeTopology::Manifold||!attr.analytic_valid||
+            g.dihedrals().get(&id)!=Some(&EdgeAdjacencyKind::Convex){return None;}
+        let t=4.*w.tol.max(n.tolerance).max(e.tolerance);
+        if !t.is_finite()||t>=w.radius*0.02{return None;}
+        let span=e.range.end-e.range.start;
+        if !span.is_finite()||span<=0.{return None;}
+        let points=e.vertices.iter().map(|&id|{
+            let v=g.vertex(b,id)?;
+            if !v.tolerance.is_finite()||v.tolerance<0.||v.tolerance>t||
+                !on_wall(w,v.point.0,t)||dot(sub(v.point.0,origin),normal).abs()>t{return None;}
+            Some(v.point.0)
+        }).collect::<Option<Vec<_>>>()?;
+        if floor{
+            let CurveGeometry::Circle{center,axis,radius}=&e.curve else{return None;};
+            if norm(cross(normal,w.axis))>1e-6||norm(cross(unit(axis.0)?,w.axis))>1e-6||
+                (radius-w.radius).abs()>t||norm(cross(sub(center.0,w.origin),w.axis))>t||
+                dot(sub(center.0,origin),normal).abs()>t||
+                dot(sub(center.0,w.center),w.axis).abs()>w.span*0.5+t||
+                span>std::f64::consts::TAU+1e-6||span*w.radius<=100.*t{return None;}
+            if e.is_closed{
+                if points.len()>1||(span-std::f64::consts::TAU).abs()>1e-6{return None;}
+            }else if points.len()!=2||e.vertices[0]==e.vertices[1]{return None;}
+            if points.iter().any(|&p|dot(sub(p,center.0),w.axis).abs()>t||(norm(sub(p,center.0))-radius).abs()>t){return None;}
+        }else{
+            let CurveGeometry::Line{origin:line,direction}=&e.curve else{return None;};
+            let d=unit(direction.0)?;
+            if dot(normal,w.axis).abs()>1e-6||norm(cross(d,w.axis))>1e-6||
+                dot(sub(w.center,origin),normal).abs()>=w.radius-100.*t||
+                e.is_closed||points.len()!=2||e.vertices[0]==e.vertices[1]||
+                norm(sub(points[0],points[1]))<=100.*t||
+                (norm(sub(points[0],points[1]))-span).abs()>t||
+                points.iter().any(|&p|norm(cross(sub(p,line.0),d))>t){return None;}
+        }
+    }
+    Some(es.to_vec())
+}
+pub fn recess_contacts(b:&BRepTopology,g:&BrepAag,inventory:&Inventory,scale:f64,limit:usize)->Option<Vec<BoreRecessContact>>{
+    if g.source()!=DihedralSource::Occt{return Some(Vec::new());}
+    if !scale.is_finite()||scale<=0.{return None;}
+    let mut planes=BTreeMap::<TopologyId,Vec<(usize,bool)>>::new();
+    for (i,v) in inventory.instances.iter().enumerate(){
+        if !recess_family(v.key.family)||v.inconsistent_duplicate{continue;}
+        for &id in v.key.defining.iter().chain(&v.key.constituent){
+            if g.nodes().get(&id).is_some_and(|n|matches!(n.analytic,Some(AnalyticSurface::Plane{..}))){
+                planes.entry(id).or_default().push((i,v.key.bottom.contains(&id)));
+            }
+        }
+    }
+    let mut out=Vec::new();let mut work=0usize;
+    for (i,v) in inventory.instances.iter().enumerate(){
+        let Some(w)=wall(g,v,scale)else{continue;};
+        for &face in g.neighbours().get(&w.id).into_iter().flat_map(|n|n.keys()){
+            let Some(rows)=planes.get(&face)else{continue;};
+            for &(j,floor) in rows{
+                if work>=limit{return None;}work+=1;
+                let recess=&inventory.instances[j];
+                if recess.key.solid!=w.solid||recess.key.defining.contains(&w.id)||recess.key.constituent.contains(&w.id){continue;}
+                if let Some(edges)=plane_contact(b,g,w,face,floor){
+                    out.push(BoreRecessContact{bore:i,recess:j,face,kind:if floor{BoreRecessKind::FloorMouth}else{BoreRecessKind::SideOpening},edges});
+                }
+            }
+        }
+    }
+    out.sort_by_key(|r|(r.bore,r.recess,r.face,r.kind));
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

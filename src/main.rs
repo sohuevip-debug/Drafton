@@ -2511,6 +2511,12 @@ impl MyCadApp {
                     }else{
                         diagnostics.push(format!("Geometry {}：孔壁联合证据搜索未完成，不发布部分结果。",geometry_id.0));
                     }
+                    if let Some(groups)=machining::bore_links::groups(&graph,&inventory,unit_scale,500_000){
+                        inventory.bore_groups=groups;inventory.bore_groups_complete=true;
+                    }
+                    if let Some(contacts)=machining::bore_links::recess_contacts(brep,&graph,&inventory,unit_scale,500_000){
+                        inventory.bore_recess_contacts=contacts;inventory.bore_recess_contacts_complete=true;
+                    }
                     let native_instances=Arc::new(inventory);
                     let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
                     if !hole_patterns.complete{
@@ -3545,6 +3551,41 @@ impl MyCadApp {
                                                 });
                                             }
                                             if inventory.bore_links.len()>128{ui.label("仅显示前 128 组。");}
+                                        });
+                                        ui.collapsing(format!("同轴壁联合区域：{} 组",inventory.bore_groups.len()),|ui|{
+                                            ui.label("轴向包络并集与间断区间，仅候选，不是孔深或完整覆盖。");
+                                            if !inventory.bore_groups_complete{ui.label("联合区域搜索未完成。");}
+                                            for group in inventory.bore_groups.iter().take(128){
+                                                ui.label(format!("成员 {:?}，截断证据 {:?}，载体直径 {:.6} mm",group.members,group.witnesses,group.diameter_mm));
+                                                ui.label(format!("局部轴向包络 {:?} mm；间断 {:?} mm",group.bounds_mm,group.gaps_mm));
+                                                ui.horizontal_wrapped(|ui|{
+                                                    for &id in group.source_edges.iter().take(16){
+                                                        if ui.small_button(format!("Edge {}",id.0)).clicked(){
+                                                            selected_projection_source=Some((topology_index,ProjectionSource::Edge(id)));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        });
+                                        ui.collapsing(format!("孔槽/型腔开口证据：{} 组",inventory.bore_recess_contacts.len()),|ui|{
+                                            if !inventory.bore_recess_contacts_complete{ui.label("开口搜索未完成。");}
+                                            for r in inventory.bore_recess_contacts.iter().take(128){
+                                                let label=match r.kind{
+                                                    machining::bore_links::BoreRecessKind::FloorMouth=>"槽底圆形开口",
+                                                    machining::bore_links::BoreRecessKind::SideOpening=>"侧壁轴向交界",
+                                                };
+                                                ui.horizontal_wrapped(|ui|{
+                                                    ui.label(format!("孔 #{} ↔ 凹区 #{}：{label}",r.bore+1,r.recess+1));
+                                                    if ui.small_button(format!("Face {}",r.face.0)).clicked(){
+                                                        selected_projection_source=Some((topology_index,ProjectionSource::Face(r.face)));
+                                                    }
+                                                    for &id in r.edges.iter().take(16){
+                                                        if ui.small_button(format!("Edge {}",id.0)).clicked(){
+                                                            selected_projection_source=Some((topology_index,ProjectionSource::Edge(id)));
+                                                        }
+                                                    }
+                                                });
+                                            }
                                         });
                                     });
                                 }
