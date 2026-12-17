@@ -2983,6 +2983,51 @@ impl MyCadApp {
                                 } else {
                                     ui.label(egui::RichText::new("当前输入路径尚未提供可溯源的 CAD-IR 拓扑实体明细。").weak().small());
                                 }
+                                if !topology.supporting_evidence.is_empty() {
+                                    ui.separator();
+                                    ui.collapsing(
+                                        format!("辅助识别证据（不计入加工特征）：{} 项", topology.supporting_evidence.len()),
+                                        |ui| {
+                                            for evidence in topology.supporting_evidence.iter().take(32) {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(format!(
+                                                        "{} #{}",
+                                                        feature_recognition::family_label(&evidence.family),
+                                                        evidence.family_record_index + 1,
+                                                    ));
+                                                    for face in evidence.defining_faces.iter().take(8) {
+                                                        if ui.small_button(format!("Face #{}", face.0)).clicked() {
+                                                            selected_projection_source = Some((
+                                                                topology_index,
+                                                                ProjectionSource::Face(*face),
+                                                            ));
+                                                        }
+                                                    }
+                                                    if evidence.defining_faces.is_empty() {
+                                                        ui.label(format!(
+                                                            "定义面索引：{}",
+                                                            evidence.defining_face_indices.iter().take(8)
+                                                                .map(|index| index.to_string()).collect::<Vec<_>>().join(", "),
+                                                        ));
+                                                    }
+                                                });
+                                                if !evidence.host_faces.is_empty() {
+                                                    ui.label(egui::RichText::new(format!(
+                                                        "宿主面：{}",
+                                                        evidence.host_faces.iter().take(8)
+                                                            .map(|face| face.0.to_string()).collect::<Vec<_>>().join(", "),
+                                                    )).small().weak());
+                                                }
+                                            }
+                                            if topology.supporting_evidence.len() > 32 {
+                                                ui.label(egui::RichText::new(format!(
+                                                    "另有 {} 项辅助证据未展开。",
+                                                    topology.supporting_evidence.len() - 32,
+                                                )).small().weak());
+                                            }
+                                        },
+                                    );
+                                }
                             });
                         }
                     }
