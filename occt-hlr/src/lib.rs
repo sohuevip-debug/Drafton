@@ -128,6 +128,10 @@ pub fn recognize_cylindrical_segments(payload: &[u8]) -> Result<(usize, Vec<Cyli
                 || (cone_kind==ConicalEndKind::WideningEntry && q[3]<=r[2]) {
                 return Err("Invalid conical end geometry or source".into());
             }
+            let slope=q[2]*(q[4]*0.5).tan();
+            if !slope.is_finite() || (slope-(q[3]-r[2]).abs()).abs()>8.0*r[10].max(1.0e-7) {
+                return Err("Conical end angle/radius/depth mismatch".into());
+            }
             cones[end]=Some(ConicalEnd {kind:cone_kind,face_index:q[1] as usize,length:q[2],far_radius:q[3],included_angle:q[4]});
         }
         if cones[0].is_some() && cones[1].is_some() && cones[0].unwrap().face_index==cones[1].unwrap().face_index {
@@ -382,6 +386,60 @@ mod tests {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([&part], &mut payload).unwrap();
         assert!(recognize_cylindrical_segments(&payload).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn native_drill_point_blind_bore_has_conical_bottom() {
+        let block=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::splat(20.0));
+        let tip=cadrum::Solid::cone(0.0,3.0,cadrum::DVec3::Z*4.0)
+            .translate(cadrum::DVec3::new(10.0,10.0,6.0));
+        let drill=cadrum::Solid::cylinder(3.0,cadrum::DVec3::Z*12.0)
+            .translate(cadrum::DVec3::new(10.0,10.0,10.0));
+        let cutter=(&tip+&drill).build().expect("joined drill tip and wall");
+        let part=(&block-&cutter).build().expect("pointed blind bore");
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&part],&mut payload).unwrap();
+        let (_,segments)=recognize_cylindrical_segments(&payload).unwrap();
+        let s=segments.iter().find(|s|s.kind==CylindricalKind::BoreWall).expect("bore wall");
+        let (end,cone)=s.cones.iter().enumerate().find_map(|(i,c)|c.map(|c|(i,c))).expect("conical bottom");
+        assert_eq!(cone.kind,ConicalEndKind::PointedBottom);
+        assert_eq!(s.ends[1-end],CylinderEnd::Open);
+        assert!((cone.length-4.0).abs()<1.0e-6);
+        assert!((cone.included_angle-2.0*0.75_f64.atan()).abs()<1.0e-6);
+    }
+
+    #[test]
+    fn native_countersink_has_accessible_widening_cone() {
+        let block=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::splat(20.0));
+        let drill=cadrum::Solid::cylinder(2.0,cadrum::DVec3::Z*24.0)
+            .translate(cadrum::DVec3::new(10.0,10.0,-2.0));
+        let flare=cadrum::Solid::cone(1.0,5.0,cadrum::DVec3::Z*8.0)
+            .translate(cadrum::DVec3::new(10.0,10.0,14.0));
+        let cutter=(&drill+&flare).build().expect("countersink cutter");
+        let part=(&block-&cutter).build().expect("countersunk through bore");
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&part],&mut payload).unwrap();
+        let (_,segments)=recognize_cylindrical_segments(&payload).unwrap();
+        let s=segments.iter().find(|s|s.kind==CylindricalKind::BoreWall).expect("bore wall");
+        let (end,cone)=s.cones.iter().enumerate().find_map(|(i,c)|c.map(|c|(i,c))).expect("widening mouth");
+        assert_eq!(cone.kind,ConicalEndKind::WideningEntry);
+        assert_eq!(s.ends[1-end],CylinderEnd::Open);
+        assert!((cone.far_radius-4.0).abs()<1.0e-6);
+        assert!((cone.length-4.0).abs()<1.0e-6);
+        assert!((cone.included_angle-2.0*0.5_f64.atan()).abs()<1.0e-6);
+    }
+
+    #[test]
+    fn external_cone_and_shaft_do_not_form_a_bore() {
+        let shaft=cadrum::Solid::cylinder(3.0,cadrum::DVec3::Z*10.0);
+        let cone=cadrum::Solid::cone(3.0,1.0,cadrum::DVec3::Z*4.0)
+            .translate(cadrum::DVec3::Z*10.0);
+        let part=(&shaft+&cone).build().expect("external taper");
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&part],&mut payload).unwrap();
+        let (_,segments)=recognize_cylindrical_segments(&payload).unwrap();
+        assert!(segments.iter().any(|s|s.kind==CylindricalKind::ShaftWall));
+        assert!(segments.iter().all(|s|s.cones.iter().all(Option::is_none)));
     }
 
     #[test]

@@ -458,6 +458,34 @@ mod tests {
     }
 
     #[test]
+    fn conical_combination_requires_a_complete_accessible_hole() {
+        use occt_hlr::{ConicalEnd,ConicalEndKind};
+        use CylinderEnd::*;
+        let mut b=bore(1,3.0,2.5,1.0,[Open,Unknown]);
+        let tip=ConicalEnd{kind:ConicalEndKind::PointedBottom,face_index:2,length:4.0,
+            far_radius:0.0,included_angle:2.0*0.75_f64.atan()};
+        b.segment.cones[1]=Some(tip);
+        assert!(simple_conical_combination(&b.segment).is_some());
+        b.segment.ends[0]=Unknown;
+        assert!(simple_conical_combination(&b.segment).is_none(),"closed cavity");
+        b.segment.ends[0]=FlatCap;
+        assert!(simple_conical_combination(&b.segment).is_none(),"two closed ends");
+        let flare=ConicalEnd{kind:ConicalEndKind::WideningEntry,face_index:3,length:2.0,
+            far_radius:4.0,included_angle:2.0*0.5_f64.atan()};
+        b.segment.cones[1]=Some(flare);
+        assert!(simple_conical_combination(&b.segment).is_some(),"flat blind countersink");
+        b.segment.interior_clear=false;
+        assert!(simple_conical_combination(&b.segment).is_none(),"blocked passage");
+        b.segment.interior_clear=true;
+        b.segment.kind=CylindricalKind::ShaftWall;
+        assert!(simple_conical_combination(&b.segment).is_none(),"external taper");
+        b.segment.kind=CylindricalKind::BoreWall;
+        b.segment.ends[0]=Unknown;
+        b.segment.cones[0]=Some(tip);
+        assert!(simple_conical_combination(&b.segment).is_none(),"complex dual-cone profile not yet supported");
+    }
+
+    #[test]
     fn cylinder_identity_checks_axis_line_not_only_radius() {
         let segment=occt_hlr::CylindricalSegment {
             face_index:0,kind:occt_hlr::CylindricalKind::BoreWall,radius:3.0,

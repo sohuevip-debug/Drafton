@@ -364,8 +364,9 @@ static ConeEndEvidence conical_end(
             far_rim=edge;++far_edges;
         }
         if(shared!=1||(pointed?(apex_edges!=1||far_edges!=0):(far_edges!=1||apex_edges!=0))) return {};
+        // A cone with large trimming uncertainty cannot validate a precise mouth.
         const double probe=std::max(tol*16.0,radius*1.0e-5);
-        if(probe>=std::min(radius,length)*0.02) return {};
+        if(!std::isfinite(tol)||probe>=std::min(radius,length)*0.02) return {};
         const gp_Ax2 frame(center,gp_Dir(direction));
         const gp_Vec x(frame.XDirection()),y(frame.YDirection());
         // Independent material classification throughout the cone. Validate
