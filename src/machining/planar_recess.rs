@@ -1563,6 +1563,31 @@ mod tests{
         assert!(hit.detail.contains("同一入口面完整真实内环已验证"));
         assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),
             [2,3,4,5,6,7,8].into_iter().map(TopologyId).collect());
+        let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+        let (_,records)=folded_candidates_with_records(&b,&g,&fold,1.,42);
+        assert_eq!(records.len(),1);
+        let r=&records[0];
+        assert_eq!(r.evidence_index,42);
+        assert_eq!(r.host_faces,vec![TopologyId(6)]);
+        assert_eq!(r.constituent_faces,[2,3,4,5,7,8].into_iter().map(TopologyId).collect::<Vec<_>>());
+        assert_eq!(r.record["automation_eligible"].as_bool(),Some(false));
+        use crate::machining::feature_instances::{build,Family};
+        let inventory=build(&g,&records,&[],1.,100);
+        assert_eq!(inventory.instances.len(),1);
+        assert_eq!(inventory.instances[0].key.family,Family::FoldedRectangularPocketCandidate);
+        assert_eq!(inventory.instances[0].key.bottom,vec![TopologyId(1)]);
+        let mut forged=r.clone();
+        forged.record["mouth_edge_ids"]=serde_json::json!([999u64,998,997,996]);
+        let mut unsafe_record=r.clone();
+        unsafe_record.record["automation_eligible"]=serde_json::json!(true);
+        let invalid=build(&g,&[forged,unsafe_record],&[],1.,100);
+        assert_eq!(invalid.rejected,2);
+        assert!(invalid.instances.is_empty());
+        let mut duplicate=r.clone();
+        duplicate.record["depth_mm"]=serde_json::json!(4.);
+        let conflict=build(&g,&[r.clone(),duplicate],&[],1.,100);
+        assert_eq!(conflict.instances.len(),1);
+        assert!(conflict.instances[0].inconsistent_duplicate);
         let end_edge=g.shared_edges(TopologyId(4),TopologyId(2))[0];
         let mut wrong=labels.clone();wrong.insert(end_edge,Convex);
         g.set_dihedrals(&wrong,DihedralSource::Occt);
@@ -1570,6 +1595,8 @@ mod tests{
         assert!(hit.detail.contains("真实封闭端壁验证 1/2"));
         assert!(!hit.detail.contains("同一入口面完整真实内环已验证"));
         assert!(!hit.related_entity_ids.contains(&TopologyId(4)));
+        let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+        assert!(folded_candidates_with_records(&b,&g,&fold,1.,0).1.is_empty());
         // A geometrically closed boundary classified as an outer wire
         // must never establish an inner-mouth witness.
         let mut wrong_b=b.clone();
@@ -1949,6 +1976,18 @@ mod tests{
             assert!(hit.detail.contains("实际接触公共直段 6.000000 mm"));
             assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),
                 [2,3,4,5,6,7,8].into_iter().map(TopologyId).collect());
+            let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+            let (_,records)=folded_candidates_with_records(&b,&g,&fold,1.,0);
+            assert_eq!(records.len(),1);
+            let seed=RecessFloorCandidate{floor:TopologyId(1),walls:[TopologyId(2),TopologyId(3)],
+                rims:[g.shared_edges(TopologyId(1),TopologyId(2))[0],g.shared_edges(TopologyId(1),TopologyId(3))[0]],
+                width:4.,common_length:6.};
+            use crate::machining::feature_instances::{build,Family,RelationKind};
+            let inv=build(&g,&records,&[seed],1.,100);
+            assert_eq!(inv.instances.len(),2);
+            assert_eq!(inv.relations.len(),1);
+            assert_eq!(inv.relations[0].kind,RelationKind::Contains);
+            assert_eq!(inv.instances[inv.relations[0].a].key.family,Family::FoldedRectangularPocketCandidate);
             assert!(inspect(&g,&features[..1]).is_none());
             let corner=g.shared_edges(TopologyId(7),TopologyId(2))[0];
             let mut wrong=labels.clone();wrong.insert(corner,Convex);
