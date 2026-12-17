@@ -2161,7 +2161,7 @@ fn visit_occurrence(
 mod occurrence_viewport_transform_tests {
     use super::*;
     use cad_ir::{
-        GeometryData, MeshQuality, ProductDefinitionKind, SourceDocument, TriangleMesh,
+        MeshQuality, ProductDefinitionKind, SourceDocument, TriangleMesh,
     };
     use cad_ir::import::DocumentBuilder;
 
