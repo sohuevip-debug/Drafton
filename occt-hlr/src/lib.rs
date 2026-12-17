@@ -492,6 +492,29 @@ mod tests {
     }
 
     #[test]
+    fn exterior_v_recess_has_two_full_frusta() {
+        let left=cadrum::Solid::cylinder(4.0,cadrum::DVec3::Z*5.0);
+        let a=cadrum::Solid::cone(4.0,2.0,cadrum::DVec3::Z*2.0)
+            .translate(cadrum::DVec3::Z*5.0);
+        let b=cadrum::Solid::cone(2.0,4.0,cadrum::DVec3::Z*2.0)
+            .translate(cadrum::DVec3::Z*7.0);
+        let right=cadrum::Solid::cylinder(4.0,cadrum::DVec3::Z*5.0)
+            .translate(cadrum::DVec3::Z*9.0);
+        let first=(&left+&a).build().expect("first joined flank");
+        let middle=(&first+&b).build().expect("second joined flank");
+        let part=(&middle+&right).build().expect("V recess fixture");
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&part],&mut payload).unwrap();
+        let (_,frusta)=recognize_external_frusta(&payload).unwrap();
+        assert_eq!(frusta.len(),2,"{frusta:?}");
+        for f in frusta {
+            assert!((f.length-2.0).abs()<1.0e-6);
+            assert!((f.radii[0].min(f.radii[1])-2.0).abs()<1.0e-6);
+            assert!((f.radii[0].max(f.radii[1])-4.0).abs()<1.0e-6);
+        }
+    }
+
+    #[test]
     fn native_cylinder_box_has_no_cylindrical_segments() {
         let solid = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0));
         let mut payload = Vec::new();

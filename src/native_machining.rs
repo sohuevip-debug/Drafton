@@ -258,7 +258,7 @@ pub fn cylindrical_evidence(
                     evidence_index:records.len(),family_record_index:v_groove_count,family:"native_v_annular_recess".into(),
                     record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"v_annular_recess",
                         "diameter_mm":root,"axial_span_mm":length,"flank_diameter_mm":flank,"radial_depth_mm":depth,
-                        "groove_angle_deg":180.0-(x.cone.included_angle+y.cone.included_angle).to_degrees()*0.5,
+                        "groove_angle_deg":v_groove_angle_deg(&x.cone,&y.cone),
                         "scope":"two full conical flanks sharing one root rim; sampled material-side evidence"}),
                     defining_face_indices:vec![x.index,y.index],constituent_face_indices:Vec::new(),
                     host_face_indices:vec![shafts[si].index,shafts[ti].index],instance_face_group_indices:Vec::new(),
@@ -387,7 +387,7 @@ struct VerifiedFrustum {
     tolerance:f64,
 }
 impl VerifiedFrustum {
-    fn large_end(&self)->usize {usize::from(self.cone.radii[1]>self.cone.radii[0])}
+    fn large_end(&self)->usize {if self.cone.radii[1]>self.cone.radii[0] {1} else {0}}
 }
 fn verify_external_frustum(brep:&BRepTopology,id:TopologyId,index:usize,source_tol:f64,
     cone:occt_hlr::ExternalFrustum,shafts:&[MappedBore],solid_faces:&HashSet<TopologyId>)->Option<VerifiedFrustum>{
@@ -406,12 +406,17 @@ fn verify_external_frustum(brep:&BRepTopology,id:TopologyId,index:usize,source_t
     let edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
     let mut rims=[None;2];
     let mut neighbors=[None;2];
+    let mut seam_count=0;
     for inc in brep.edge_incidence() {
         if !inc.faces.contains(&id){continue;}
         let edge=edges.get(&inc.edge)?;
         // A seam belongs to only one distinct face. Other boundary edges must
         // be the two exact full circular rims, each with a single neighbor.
-        if inc.faces.len()==1{continue;}
+        if inc.faces.len()==1{
+            seam_count+=1;
+            if seam_count>1 || matches!(&edge.curve,CurveGeometry::Circle{..}) {return None;}
+            continue;
+        }
         if inc.faces.len()!=2{return None;}
         let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{return None;};
         if !edge.is_closed||!edge.tolerance.is_finite()||edge.tolerance<0.0||edge.tolerance>tol||
@@ -448,6 +453,10 @@ fn verify_external_frustum(brep:&BRepTopology,id:TopologyId,index:usize,source_t
     Some(VerifiedFrustum{id,index,cone,rims,neighbors,shaft_ends,tolerance:tol})
 }
 
+fn v_groove_angle_deg(a:&occt_hlr::ExternalFrustum,b:&occt_hlr::ExternalFrustum)->f64 {
+    180.0-(a.included_angle+b.included_angle).to_degrees()*0.5
+}
+
 fn v_groove_pairs(tapers:&[VerifiedFrustum],shafts:&[MappedBore])->Vec<(usize,usize)>{
     let by_id:HashMap<_,_>=tapers.iter().enumerate().map(|(i,t)|(t.id,i)).collect();
     let mut out=Vec::new();
@@ -458,6 +467,8 @@ fn v_groove_pairs(tapers:&[VerifiedFrustum],shafts:&[MappedBore])->Vec<(usize,us
         let b=&tapers[j];let be=b.large_end();let br=1-be;
         let (Some((si,_)),Some((ti,_)))=(a.shaft_ends[ae],b.shaft_ends[be]) else{continue;};
         if si==ti||si>=shafts.len()||ti>=shafts.len()||b.neighbors[br]!=a.id||
+            shafts[si].segment.kind!=CylindricalKind::ShaftWall||shafts[ti].segment.kind!=CylindricalKind::ShaftWall||
+            !v_groove_angle_deg(&a.cone,&b.cone).is_finite()||
             a.rims[ar]!=b.rims[br]||a.shaft_ends[ar].is_some()||b.shaft_ends[br].is_some(){continue;}
         let tol=a.tolerance.max(b.tolerance).max(shafts[si].tolerance*4.0).max(shafts[ti].tolerance*4.0);
         let x=a.cone.axis.map(|v|if ar==0{-v}else{v});
@@ -773,6 +784,57 @@ mod tests {
         s.segment.kind=CylindricalKind::ShaftWall;
         s.segment.interior_clear=false;
         s
+    }
+
+    fn groove_fixture()->([MappedBore;2],[VerifiedFrustum;2]) {
+        let shafts=[shaft(1,4.0,2.5,1.0),shaft(2,4.0,11.5,1.0)];
+        let a=VerifiedFrustum{id:TopologyId(3),index:3,
+            cone:occt_hlr::ExternalFrustum{face_index:3,radii:[4.0,2.0],length:2.0,
+                axis:[0.0,0.0,1.0],start:[0.0,0.0,5.0],tolerance:1.0e-7,
+                included_angle:std::f64::consts::FRAC_PI_2},
+            rims:[TopologyId(10),TopologyId(11)],neighbors:[TopologyId(1),TopologyId(4)],
+            shaft_ends:[Some((0,1)),None],tolerance:4.0e-7};
+        let b=VerifiedFrustum{id:TopologyId(4),index:4,
+            cone:occt_hlr::ExternalFrustum{face_index:4,radii:[2.0,4.0],length:2.0,
+                axis:[0.0,0.0,1.0],start:[0.0,0.0,7.0],tolerance:1.0e-7,
+                included_angle:std::f64::consts::FRAC_PI_2},
+            rims:[TopologyId(11),TopologyId(12)],neighbors:[TopologyId(3),TopologyId(2)],
+            shaft_ends:[None,Some((1,0))],tolerance:4.0e-7};
+        (shafts,[a,b])
+    }
+
+    #[test]
+    fn v_recess_joins_two_cones_at_the_same_root_rim() {
+        let (shafts,tapers)=groove_fixture();
+        assert_eq!(v_groove_pairs(&tapers,&shafts),vec![(0,1)]);
+        assert!((v_groove_angle_deg(&tapers[0].cone,&tapers[1].cone)-90.0).abs()<1.0e-9);
+        let mut reversed=tapers;
+        let b=&mut reversed[1];
+        b.cone.start=[0.0,0.0,9.0];b.cone.axis=[0.0,0.0,-1.0];
+        b.cone.radii.reverse();b.rims.reverse();b.neighbors.reverse();b.shaft_ends.reverse();
+        assert_eq!(v_groove_pairs(&reversed,&shafts),vec![(0,1)]);
+    }
+
+    #[test]
+    fn v_recess_rejects_wrong_rim_offset_and_unequal_flanks() {
+        let (shafts,mut tapers)=groove_fixture();
+        tapers[1].rims[0]=TopologyId(99);
+        assert!(v_groove_pairs(&tapers,&shafts).is_empty());
+        tapers[1].rims[0]=TopologyId(11);
+        tapers[1].cone.start[0]=0.1;
+        assert!(v_groove_pairs(&tapers,&shafts).is_empty());
+        tapers[1].cone.start[0]=0.0;
+        tapers[1].cone.radii[1]=3.0;
+        assert!(v_groove_pairs(&tapers,&shafts).is_empty());
+    }
+
+    #[test]
+    fn v_recess_rejects_missing_or_reused_outer_shaft() {
+        let (shafts,mut tapers)=groove_fixture();
+        tapers[1].shaft_ends[1]=None;
+        assert!(v_groove_pairs(&tapers,&shafts).is_empty());
+        tapers[1].shaft_ends[1]=Some((0,0));
+        assert!(v_groove_pairs(&tapers,&shafts).is_empty());
     }
 
     #[test]
