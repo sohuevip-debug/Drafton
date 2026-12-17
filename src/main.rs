@@ -2288,7 +2288,7 @@ impl MyCadApp {
         self.active_feature_category = Some(item.feature.category);
         self.feature_highlight_models.clear();
         self.feature_highlight_models.insert(model_index);
-        self.mark_model_dirty(model_index);
+        self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.status = format!(
