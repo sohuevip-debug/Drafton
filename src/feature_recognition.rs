@@ -86,7 +86,8 @@ impl FeatureCategory {
             | "blends" | "fillet_chains" | "fillet_groups" => Self::EdgeTreatments,
 
             "hole_patterns" | "slot_patterns" | "pocket_patterns"
-            | "circular_face_patterns" | "repeating_radial_profiles"
+            | "circular_face_patterns" | "oriented_slot_patterns"
+            | "section_recess_patterns" | "repeating_radial_profiles"
             | "gusset_rib_patterns" => Self::Patterns,
 
             _ => Self::Other,
