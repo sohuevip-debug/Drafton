@@ -510,7 +510,6 @@ struct ModelRecognizedFeature {
     feature: RecognizedFeature,
 }
 
-#[derive(Clone)]
 struct NativeHlrInput {
     solids: Vec<Solid>,
     occt_face_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
