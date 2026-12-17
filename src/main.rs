@@ -2947,7 +2947,7 @@ impl MyCadApp {
                                     ui.separator();
                                     ui.label(egui::RichText::new(format!("可溯源拓扑与几何关系：{} 项（点击条目精确定位）", topology.topo_features.len())).strong());
                                     for group in [
-                                        "曲面类型", "曲线类型", "边界与轮廓",
+                                        "顶点与连接", "拓扑结构", "曲面类型", "曲线类型", "边界与轮廓",
                                         "面邻接与二面角", "几何关系", "过渡特征",
                                     ] {
                                         let items: Vec<_> = topology.topo_features.iter().enumerate()
