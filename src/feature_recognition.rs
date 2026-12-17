@@ -476,7 +476,7 @@ fn recognize_part(
         result.features[result_index].relations.push(FeatureRelation {
             kind: FeatureRelationKind::PatternMember,
             related_feature_indices: related.clone(),
-            detail: format!("{family} 的成员关系来自 Quiddity 已接受的阵列证据。"),
+            detail: format!("{family} 的成员关系来自 Quiddity 已接受的组合证据。"),
         });
         for member in related {
             result.features[member].relations.push(FeatureRelation {
