@@ -960,16 +960,23 @@ pub fn build_drawing_annotation_candidates(
                             [anchor[0], anchor[1] - half], [anchor[0], anchor[1] + half],
                         ]
                     };
-                    candidates.push(DrawingAnnotationCandidate {
-                        feature_index: Some(feature_index),
-                        feature_family: feature.family.clone(),
-                        view: *view,
-                        kind: DrawingAnnotationKind::HoleCenterline,
-                        text: String::new(),
-                        anchor,
-                        geometry: center_geometry,
-                        source,
-                    });
+                    let is_primary_coaxial = feature.relations.iter()
+                        .find(|relation| relation.kind == FeatureRelationKind::CoaxialHoleAxis)
+                        .map(|relation| relation.related_feature_indices.iter()
+                            .all(|related_index| *related_index > feature_index))
+                        .unwrap_or(true);
+                    if is_primary_coaxial {
+                        candidates.push(DrawingAnnotationCandidate {
+                            feature_index: Some(feature_index),
+                            feature_family: feature.family.clone(),
+                            view: *view,
+                            kind: DrawingAnnotationKind::HoleCenterline,
+                            text: String::new(),
+                            anchor,
+                            geometry: center_geometry,
+                            source,
+                        });
+                    }
                     let mut text = format!("⌀{}", format_mm(diameter));
                     if depth > 0.0 {
                         text.push_str(&format!(" 深{}", format_mm(depth)));
