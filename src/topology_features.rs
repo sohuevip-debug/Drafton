@@ -302,11 +302,28 @@ pub fn recognize_topology_features(
     // Pairwise analytic surface relations. All tests are invariant under a
     // uniform change of length unit; positional tolerance is taken from the
     // two source faces and a scale-relative numerical floor.
-    let mut relation_pairs = BTreeSet::new();
-    for (face_a, neighbours) in &face_neighbours {
-        for face_b in neighbours {
-            let pair = if face_a < face_b { (*face_a, *face_b) } else { (*face_b, *face_a) };
-            if !relation_pairs.insert(pair) { continue; }
+    // Search all analytic face pairs for modest B-reps so coaxial hole walls
+    // and parallel datum faces are found even when they do not share an edge.
+    // For very large models, keep the background pass bounded and use the
+    // adjacency graph as the candidate set rather than an unbounded O(F^2) scan.
+    let relation_pairs: Vec<(TopologyId, TopologyId)> = if brep.faces.len() <= 2048 {
+        let mut pairs = Vec::new();
+        for i in 0..brep.faces.len() {
+            for j in (i + 1)..brep.faces.len() {
+                let a = brep.faces[i].id;
+                let b = brep.faces[j].id;
+                pairs.push(if a < b { (a, b) } else { (b, a) });
+            }
+        }
+        pairs
+    } else {
+        face_neighbours.iter().flat_map(|(face_a, neighbours)| {
+            neighbours.iter().filter_map(move |face_b| {
+                (face_a < face_b).then_some((*face_a, *face_b))
+            })
+        }).collect()
+    };
+    for pair in relation_pairs {
             let (Some(a), Some(b)) = (faces.get(&pair.0), faces.get(&pair.1)) else { continue };
             let linear_tol = a.tolerance.max(b.tolerance).max(1.0e-8);
             let angular_tol = 1.0e-6;
