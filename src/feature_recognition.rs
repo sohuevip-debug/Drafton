@@ -176,6 +176,12 @@ pub struct BRepRecognition {
     pub recognizer_failure_count: usize,
 }
 
+/// Geometry/topology-only pass for B-Reps whose length unit is unknown.
+/// It deliberately does not run dimensional machining recognisers.
+pub fn analyze_topology_only(brep: &BRepTopology) -> GeometryTopologySummary {
+    summarize_raw_cad_ir_topology(brep)
+}
+
 /// Run Quiddity on one CAD-IR B-Rep definition. The caller must supply a verified
 /// conversion from the definition's native length unit to millimetres.
 pub fn recognize_brep(
