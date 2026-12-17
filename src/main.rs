@@ -1314,7 +1314,7 @@ struct MyCadApp {
     /// the consumer's unambiguous CAD-IR TopologyId mapping.
     feature_highlight_face_ids: std::collections::HashMap<usize, std::collections::HashSet<u64>>,
     /// Exact OCCT TShape edge IDs highlighted as overlaid 3D polylines.
-    feature_highlight_edge_ids: std::collections::HashMap<usize, std::collections::HashSet<u64>>,
+    feature_highlight_edge_ids: std::collections::HashMap<(usize, cad_ir::GeometryId), std::collections::HashSet<u64>>,
     active_feature_category: Option<FeatureCategory>,
     dirty_models: Vec<bool>,
     gpu_dirty_models: Vec<bool>,
@@ -2443,7 +2443,9 @@ impl MyCadApp {
                 self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
             }
             if !edge_ids.is_empty() {
-                self.feature_highlight_edge_ids.insert(model_index, edge_ids.clone());
+                if let Some(geometry_id) = geometry_id {
+                    self.feature_highlight_edge_ids.insert((model_index, geometry_id), edge_ids.clone());
+                }
             }
         }
         self.mark_all_models_dirty();
