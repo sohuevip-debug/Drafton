@@ -3081,6 +3081,75 @@ mod tests{
         assert!(perforated_pocket_records(&b,&g,&[bore],1.,0).is_empty());
     }
     #[test]
+    fn nested_pockets_require_each_child_to_be_closed_and_below_parent_floor(){
+        use crate::machining::feature_instances::{build,Family,RelationKind};
+        use EdgeAdjacencyKind::{Concave,Convex,Unknown};
+        let mut builder=Builder::new();
+        builder.face(1,[0.,0.,1.],&[xy(0,12,0,10,0),xy(2,4,2,5,0),xy(7,10,4,7,0)]);
+        builder.face(2,[1.,0.,0.],&[yz(0,0,10,0,5)]);
+        builder.face(3,[1.,0.,0.],&[yz(12,0,10,0,5)]);
+        builder.face(4,[0.,1.,0.],&[xz(0,0,12,0,5)]);
+        builder.face(5,[0.,1.,0.],&[xz(10,0,12,0,5)]);
+        builder.face(6,[0.,0.,1.],&[xy(-2,14,-2,12,5),xy(0,12,0,10,5)]);
+        for (id,x0,x1,y0,y1,z) in [(20,2,4,2,5,-2),(30,7,10,4,7,-3)]{
+            builder.face(id,[0.,0.,1.],&[xy(x0,x1,y0,y1,z)]);
+            builder.face(id+1,[1.,0.,0.],&[yz(x0,y0,y1,z,0)]);
+            builder.face(id+2,[1.,0.,0.],&[yz(x1,y0,y1,z,0)]);
+            builder.face(id+3,[0.,1.,0.],&[xz(y0,x0,x1,z,0)]);
+            builder.face(id+4,[0.,1.,0.],&[xz(y1,x0,x1,z,0)]);
+        }
+        builder.face(10,[1.,0.,0.],&[yz(-2,-2,12,-6,5)]);
+        builder.face(11,[1.,0.,0.],&[yz(14,-2,12,-6,5)]);
+        builder.face(12,[0.,1.,0.],&[xz(-2,-2,14,-6,5)]);
+        builder.face(13,[0.,1.,0.],&[xz(12,-2,14,-6,5)]);
+        builder.face(14,[0.,0.,1.],&[xy(-2,14,-2,12,-6)]);
+        let b=builder.finish();let mut g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let labels:BTreeMap<_,_>=g.edges().iter().map(|(&id,e)|{
+            let kind=if e.faces.iter().all(|f|(1..=5).contains(&f.0))||
+                e.faces.iter().all(|f|(20..=24).contains(&f.0))||
+                e.faces.iter().all(|f|(30..=34).contains(&f.0)){Concave}else{Convex};
+            (id,kind)
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let rr=records(&b,&g,&[],2.,11);
+        let parents:Vec<_>=rr.iter().filter(|r|r.family=="native_nested_pocket_candidate").collect();
+        assert_eq!(parents.len(),1);
+        let parent=parents[0];
+        assert_eq!(parent.defining_faces,vec![TopologyId(1)]);
+        assert_eq!(parent.host_faces,vec![TopologyId(6)]);
+        assert_eq!(parent.constituent_faces.len(),14);
+        assert_eq!(parent.record["child_count"].as_u64(),Some(2));
+        assert_eq!(parent.record["depth_mm"].as_f64(),Some(10.));
+        assert_eq!(parent.record["floor_area_mm2"].as_f64(),Some(420.));
+        let children=parent.record["children"].as_array().unwrap();
+        assert_eq!(children[0]["additional_depth_mm"].as_f64(),Some(4.));
+        assert_eq!(children[1]["additional_depth_mm"].as_f64(),Some(6.));
+        let inv=build(&g,&rr,&[],2.,1000);
+        let idx=inv.instances.iter().position(|v|v.key.family==Family::NestedPocketCandidate).unwrap();
+        assert_eq!(inv.instances[idx].key.bottom,vec![TopologyId(1)]);
+        // Independently certified child record is a component, not a conflict.
+        let child=crate::machining::recess_seed::recess_floor_candidates(&b,&g,
+            crate::topology::aag_rules::SearchLimits{work:100_000,matches:1000}).unwrap();
+        let rr=records(&b,&g,&child,2.,0);
+        let inv=build(&g,&rr,&child,2.,1000);
+        let idx=inv.instances.iter().position(|v|v.key.family==Family::NestedPocketCandidate).unwrap();
+        assert!(inv.relations.iter().any(|r|r.a==idx&&r.kind==RelationKind::Contains&&
+            inv.instances[r.b].key.family==Family::RectangularPocket));
+        let mut forged=parent.clone();
+        forged.record["children"][0]["mouth_edge_ids"]=serde_json::json!([1,2,3,4]);
+        assert!(build(&g,&[forged],&[],2.,100).instances.is_empty());
+        let mut forged=parent.clone();
+        forged.record["children"][0]["additional_depth_mm"]=serde_json::json!(-1.);
+        assert!(build(&g,&[forged],&[],2.,100).instances.is_empty());
+        let mut wrong=labels.clone();
+        wrong.insert(g.shared_edges(TopologyId(20),TopologyId(21))[0],Unknown);
+        g.set_dihedrals(&wrong,DihedralSource::Occt);
+        assert!(nested_pocket_records(&b,&g,1.,0).is_empty());
+        assert!(build(&g,&[parent.clone()],&[],2.,100).instances.is_empty());
+    }
+
+    #[test]
     fn island_pocket_owns_every_inner_loop_and_contains_its_bosses(){
         use crate::machining::feature_instances::{build,Family,RelationKind};
         use EdgeAdjacencyKind::{Concave,Convex};
