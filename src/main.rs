@@ -687,38 +687,103 @@ struct CameraUniform {
     section_max: [f32; 4],
 }
 
-struct ModelRenderBuffer {
-    triangle_buffer: wgpu::Buffer,
-    line_buffer: wgpu::Buffer,
-    triangle_capacity: u64,
-    line_capacity: u64,
-    triangle_count: u32,
-    line_count: u32,
+struct GpuVertexBufferChunk {
+    buffer: wgpu::Buffer,
+    capacity: u64,
+    vertex_count: u32,
 }
 
-impl ModelRenderBuffer {
+impl GpuVertexBufferChunk {
     fn new(device: &wgpu::Device) -> Self {
-        let empty_buffer = || device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Drafton per-solid vertex buffer"),
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Drafton vertex chunk"),
             size: 4,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self {
-            triangle_buffer: empty_buffer(),
-            line_buffer: empty_buffer(),
-            triangle_capacity: 4,
-            line_capacity: 4,
-            triangle_count: 0,
-            line_count: 0,
-        }
+        Self { buffer, capacity: 4, vertex_count: 0 }
     }
 
-    fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, triangles: &[GpuVertex], lines: &[GpuVertex]) {
-        RenderBuffers::upload(device, queue, &mut self.triangle_buffer, &mut self.triangle_capacity, triangles, "Drafton solid vertices");
-        RenderBuffers::upload(device, queue, &mut self.line_buffer, &mut self.line_capacity, lines, "Drafton solid edge vertices");
-        self.triangle_count = triangles.len() as u32;
-        self.line_count = lines.len() as u32;
+    fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[GpuVertex],
+        label: &'static str,
+        max_chunk_bytes: u64,
+    ) {
+        let bytes = bytemuck::cast_slice(vertices);
+        let required = bytes.len() as u64;
+        debug_assert!(required <= max_chunk_bytes);
+        if required > self.capacity {
+            const ALLOCATION_GRANULARITY: u64 = 64 * 1024;
+            let grown = required.div_ceil(ALLOCATION_GRANULARITY) * ALLOCATION_GRANULARITY;
+            self.capacity = grown.min(max_chunk_bytes).max(required);
+            self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: self.capacity,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.buffer, 0, bytes);
+        }
+        self.vertex_count = vertices.len() as u32;
+    }
+}
+
+struct ModelRenderBuffer {
+    triangle_chunks: Vec<GpuVertexBufferChunk>,
+    line_chunks: Vec<GpuVertexBufferChunk>,
+}
+
+impl ModelRenderBuffer {
+    fn new() -> Self {
+        Self { triangle_chunks: Vec::new(), line_chunks: Vec::new() }
+    }
+
+    fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        triangles: &[GpuVertex],
+        lines: &[GpuVertex],
+    ) {
+        const TARGET_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
+        const ALIGNMENT_BYTES: u64 = 64 * 1024;
+        let adapter_limit = device.limits().max_buffer_size;
+        let available = adapter_limit.min(TARGET_CHUNK_BYTES);
+        let max_chunk_bytes = (available / ALIGNMENT_BYTES * ALIGNMENT_BYTES)
+            .max(available.min(ALIGNMENT_BYTES));
+        let vertex_bytes = std::mem::size_of::<GpuVertex>() as u64;
+        let max_vertices = (max_chunk_bytes / vertex_bytes) as usize;
+        let triangle_chunk_vertices = (max_vertices / 3 * 3).max(3);
+        let line_chunk_vertices = (max_vertices / 2 * 2).max(2);
+
+        Self::update_chunks(device, queue, &mut self.triangle_chunks, triangles,
+            triangle_chunk_vertices, max_chunk_bytes, "Drafton solid vertices");
+        Self::update_chunks(device, queue, &mut self.line_chunks, lines,
+            line_chunk_vertices, max_chunk_bytes, "Drafton solid edge vertices");
+    }
+
+    fn update_chunks(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        chunks: &mut Vec<GpuVertexBufferChunk>,
+        vertices: &[GpuVertex],
+        vertices_per_chunk: usize,
+        max_chunk_bytes: u64,
+        label: &'static str,
+    ) {
+        let required_chunks = vertices.len().div_ceil(vertices_per_chunk);
+        chunks.truncate(required_chunks);
+        while chunks.len() < required_chunks {
+            chunks.push(GpuVertexBufferChunk::new(device));
+        }
+        for (chunk, slice) in chunks.iter_mut().zip(vertices.chunks(vertices_per_chunk)) {
+            chunk.update(device, queue, slice, label, max_chunk_bytes);
+        }
     }
 }
 
