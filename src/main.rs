@@ -371,6 +371,9 @@ struct ModelRecognizedFeature {
 struct ModelGeometryTopology {
     model_index: usize,
     summary: feature_recognition::GeometryTopologySummary,
+    candidate_count: usize,
+    rejected_candidate_count: usize,
+    recognizer_failure_count: usize,
 }
 
 enum FeatureRecognitionMessage {
@@ -2054,6 +2057,9 @@ impl MyCadApp {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,
                                     summary: recognition.topology.clone(),
+                                    candidate_count: recognition.candidate_count,
+                                    rejected_candidate_count: recognition.rejected_candidate_count,
+                                    recognizer_failure_count: recognition.recognizer_failure_count,
                                 });
                                 for feature in &recognition.features {
                                     results.push(ModelRecognizedFeature {
@@ -2128,6 +2134,9 @@ impl MyCadApp {
                         topology_results.push(ModelGeometryTopology {
                             model_index: 0,
                             summary: recognition.topology.clone(),
+                            candidate_count: recognition.candidate_count,
+                            rejected_candidate_count: recognition.rejected_candidate_count,
+                            recognizer_failure_count: recognition.recognizer_failure_count,
                         });
                         for feature in recognition.features {
                             results.push(ModelRecognizedFeature {
@@ -2313,7 +2322,13 @@ impl MyCadApp {
                             .find(|item| item.model_index == selected_model)
                         {
                             egui::CollapsingHeader::new("几何与拓扑特征").default_open(true).show(ui, |ui| {
-                                draw_geometry_topology_summary(ui, &topology.summary);
+                                draw_geometry_topology_summary(
+                                    ui,
+                                    &topology.summary,
+                                    topology.candidate_count,
+                                    topology.rejected_candidate_count,
+                                    topology.recognizer_failure_count,
+                                );
                             });
                         } else {
                             ui.label(egui::RichText::new("当前构件没有可用的精确 B-Rep 拓扑；Mesh-only 几何已跳过。").weak());
@@ -4658,7 +4673,13 @@ impl eframe::App for MyCadApp {
 
 
 
-fn draw_geometry_topology_summary(ui: &mut egui::Ui, summary: &feature_recognition::GeometryTopologySummary) {
+fn draw_geometry_topology_summary(
+    ui: &mut egui::Ui,
+    summary: &feature_recognition::GeometryTopologySummary,
+    candidate_count: usize,
+    rejected_candidate_count: usize,
+    recognizer_failure_count: usize,
+) {
     egui::Grid::new("feature_geometry_topology_summary")
         .num_columns(2)
         .striped(true)
@@ -4701,6 +4722,9 @@ fn draw_geometry_topology_summary(ui: &mut egui::Ui, summary: &feature_recogniti
                 summary.non_manifold_edges,
                 summary.unreferenced_edges,
             ));
+            ui.end_row();
+            ui.label("候选 / 拒绝 / 识别器失败");
+            ui.label(format!("{} / {} / {}", candidate_count, rejected_candidate_count, recognizer_failure_count));
             ui.end_row();
         });
     ui.label(egui::RichText::new("曲面类型").strong().small());
