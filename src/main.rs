@@ -17,6 +17,7 @@ mod aag_rules;
 mod aag_fold;
 mod feature_instances;
 mod revolved_profile;
+mod hole_patterns;
 mod drawing_engine;
 mod native_machining;
 use feature_recognition::{
