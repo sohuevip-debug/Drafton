@@ -1982,6 +1982,24 @@ mod tests {
         assert!(!features[2].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
     }
 
+    #[test]
+    fn turned_steps_group_only_when_the_profile_proof_matches() {
+        let shared_profile = serde_json::json!({
+            "axis": "z", "axis_origin": [0.0, 0.0, 0.0], "profile_id": "main"
+        });
+        let mut features = vec![
+            empty_recognized_feature("turned_steps", serde_json::json!({"profile": shared_profile})),
+            empty_recognized_feature("turned_steps", serde_json::json!({"profile": shared_profile})),
+            empty_recognized_feature("turned_steps", serde_json::json!({
+                "profile": {"axis": "z", "axis_origin": [1.0, 0.0, 0.0], "profile_id": "other"}
+            })),
+        ];
+        derive_cross_face_relations(&mut features, 1.0e-3);
+        assert!(features[0].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
+        assert!(features[1].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
+        assert!(!features[2].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
+    }
+
     fn two_edge_transition_brep(second_direction: [f64; 3]) -> BRepTopology {
         use cad_ir::topology::{
             BRepEdge, BRepFace, BRepVertex, Direction3, ParameterRange, WireRole,
