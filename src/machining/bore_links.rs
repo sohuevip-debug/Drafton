@@ -299,7 +299,7 @@ fn recess_family(f:Family)->bool{
     use Family::*;
     matches!(f,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|
         RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|PerforatedPocketCandidate|
-        RoundedThroughSlotCandidate|FoldedRectangularPocketCandidate|ParallelWallRecess|AxialKeyseatCandidate|PerforatedPocketCandidate|NestedPocketCandidate)
+        RoundedThroughSlotCandidate|FoldedRectangularPocketCandidate|ParallelWallRecess|AxialKeyseatCandidate|PerforatedPocketCandidate|NestedPocketCandidate|MixedPocketCandidate)
 }
 // For a planar floor require a coaxial circular rim; for a planar wall
 // require a true axial generator on a secant plane. Only native convex

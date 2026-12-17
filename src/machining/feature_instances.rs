@@ -11,7 +11,7 @@ use crate::machining::recess_seed::RecessFloorCandidate;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub enum Family{
     BoreWall,ShaftWall,ConicalBlind,Countersink,CompoundBlind,Counterbore,SteppedBore,
-    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,AxialKeyseatCandidate,FoldedRectangularPocketCandidate,NonconvexPolygonPocket,PolygonBossCandidate,OpenStepCandidate,StraightRibCandidate,IslandPocketCandidate,MultilevelStepCandidate,PartialBoreWallCandidate,PerforatedPocketCandidate,NestedPocketCandidate,
+    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,AxialKeyseatCandidate,FoldedRectangularPocketCandidate,NonconvexPolygonPocket,PolygonBossCandidate,OpenStepCandidate,StraightRibCandidate,IslandPocketCandidate,MultilevelStepCandidate,PartialBoreWallCandidate,PerforatedPocketCandidate,NestedPocketCandidate,MixedPocketCandidate,
 }
 impl Family{
     fn parse(s:&str)->Option<Self>{
@@ -24,7 +24,7 @@ impl Family{
             "native_v_annular_recess"=>Self::VRecess,"native_round_annular_recess"=>Self::RoundRecess,
             "native_internal_round_recess"=>Self::InternalRoundRecess,
             "native_mixed_external_profile"=>Self::MixedExternalProfile,"native_mixed_internal_profile"=>Self::MixedInternalProfile,
-            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,"native_multilevel_step_candidate"=>Self::MultilevelStepCandidate,"native_partial_bore_wall_candidate"=>Self::PartialBoreWallCandidate,"native_perforated_pocket_candidate"=>Self::PerforatedPocketCandidate,"native_nested_pocket_candidate"=>Self::NestedPocketCandidate,_=>return None
+            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,"native_multilevel_step_candidate"=>Self::MultilevelStepCandidate,"native_partial_bore_wall_candidate"=>Self::PartialBoreWallCandidate,"native_perforated_pocket_candidate"=>Self::PerforatedPocketCandidate,"native_nested_pocket_candidate"=>Self::NestedPocketCandidate,"native_mixed_pocket_candidate"=>Self::MixedPocketCandidate,_=>return None
         })
     }
     pub fn label(self)->&'static str{
@@ -35,7 +35,7 @@ impl Family{
             Self::RectangularRing=>"矩形环槽",Self::VRecess=>"V 形环槽",Self::RoundRecess=>"外圆底环槽",
             Self::InternalRoundRecess=>"内圆底环槽",Self::ParallelWallRecess=>"平行双壁凹区候选",
             Self::MixedExternalProfile=>"混合外回转轮廓",Self::MixedInternalProfile=>"混合内回转轮廓",
-            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",Self::AxialKeyseatCandidate=>"轴向键槽几何候选",Self::FoldedRectangularPocketCandidate=>"折叠封闭矩形型腔候选",Self::NonconvexPolygonPocket=>"封闭非凸多边形型腔",Self::PolygonBossCandidate=>"多边形凸台候选",Self::OpenStepCandidate=>"开放式台阶候选",Self::StraightRibCandidate=>"直线筋板候选",Self::IslandPocketCandidate=>"带岛型腔候选",Self::MultilevelStepCandidate=>"多级台阶候选",Self::PartialBoreWallCandidate=>"局部内圆柱壁候选",Self::PerforatedPocketCandidate=>"带孔底型腔候选",Self::NestedPocketCandidate=>"多层嵌套型腔候选",
+            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",Self::AxialKeyseatCandidate=>"轴向键槽几何候选",Self::FoldedRectangularPocketCandidate=>"折叠封闭矩形型腔候选",Self::NonconvexPolygonPocket=>"封闭非凸多边形型腔",Self::PolygonBossCandidate=>"多边形凸台候选",Self::OpenStepCandidate=>"开放式台阶候选",Self::StraightRibCandidate=>"直线筋板候选",Self::IslandPocketCandidate=>"带岛型腔候选",Self::MultilevelStepCandidate=>"多级台阶候选",Self::PartialBoreWallCandidate=>"局部内圆柱壁候选",Self::PerforatedPocketCandidate=>"带孔底型腔候选",Self::NestedPocketCandidate=>"多层嵌套型腔候选",Self::MixedPocketCandidate=>"混合内环型腔候选",
         }
     }
 }
@@ -153,6 +153,66 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     let d=&r.defining_faces;let p=&r.constituent_faces;let h=&r.host_faces;
     let types=|ids:&[TopologyId],kind:SurfaceKind|ids.iter().all(|id|g.nodes().get(id).is_some_and(|n|n.surface==kind));
     let valid=match family{
+        Family::MixedPocketCandidate=>{
+            use EdgeAdjacencyKind::{Concave,Convex};
+            if g.source()!=DihedralSource::Occt||d.len()!=1||h.is_empty()||h.len()>9||p.len()>640||
+                !types(d,SurfaceKind::Plane)||!types(p,SurfaceKind::Plane){return None;}
+            let host=TopologyId(r.record.get("mouth_host_id")?.as_u64()?);
+            if !h.contains(&host)||!types(&[host],SurfaceKind::Plane){return None;}
+            let ids=|v:&serde_json::Value|->Option<Vec<TopologyId>>{v.as_array()?.iter().map(|x|x.as_u64().map(TopologyId)).collect()};
+            let outer=ids(r.record.get("outer_wall_ids")?)?;
+            let rim=ids(r.record.get("floor_outer_rim_ids")?)?;
+            let mouth=ids(r.record.get("mouth_edge_ids")?)?;
+            let branches=r.record.get("branches")?.as_array()?;
+            let openings=r.record.get("openings")?.as_array()?;
+            let depth=r.record.get("depth_mm")?.as_f64()?;
+            let positive=|v:&serde_json::Value,n:&str|v.get(n).and_then(|x|x.as_f64()).is_some_and(|x|x.is_finite()&&x>0.);
+            if !(3..=64).contains(&outer.len())||rim.len()!=outer.len()||mouth.len()!=outer.len()||
+                !(2..=8).contains(&(branches.len()+openings.len()))||openings.len()+1!=h.len()||
+                !positive(&r.record,"depth_mm")||!positive(&r.record,"floor_area_mm2")||
+                r.record.get("branch_count")?.as_u64()!=Some(branches.len() as u64)||
+                r.record.get("opening_count")?.as_u64()!=Some(openings.len() as u64){return None;}
+            let native=|edge:TopologyId,anchor:TopologyId,walls:&[TopologyId],kind|{
+                let fs=g.edge_faces(edge);fs.len()==2&&fs.contains(&anchor)&&fs.iter().any(|f|walls.contains(f))&&g.dihedrals().get(&edge)==Some(&kind)
+            };
+            let mut parts:BTreeSet<_>=outer.iter().copied().collect();
+            let mut floor_edges:BTreeSet<_>=rim.iter().copied().collect();
+            let mut boundary:BTreeSet<_>=mouth.iter().copied().collect();
+            let mut supports=BTreeSet::from([host]);let mut kinds=BTreeSet::new();
+            if parts.len()!=outer.len()||floor_edges.len()!=rim.len()||boundary.len()!=mouth.len()||
+                !rim.iter().all(|&id|native(id,d[0],&outer,Concave))||
+                !mouth.iter().all(|&id|native(id,host,&outer,Convex)){return None;}
+            for v in branches{
+                let cap=TopologyId(v.get("cap_face_id")?.as_u64()?);
+                let walls=ids(v.get("wall_ids")?)?;let base=ids(v.get("rim_edge_ids")?)?;
+                let top=ids(v.get("cap_edge_ids")?)?;let signed=v.get("relative_height_mm")?.as_f64()?;
+                let (base_kind,cap_kind)=match v.get("kind")?.as_str()?{
+                    "island" if signed>0.&&signed<depth=>{kinds.insert(0);(Concave,Convex)},
+                    "child_pocket" if signed<0.=>{kinds.insert(1);(Convex,Concave)},
+                    _=>return None,
+                };
+                if !signed.is_finite()||!positive(v,"footprint_area_mm2")||
+                    !(3..=64).contains(&walls.len())||base.len()!=walls.len()||top.len()!=walls.len()||
+                    !parts.insert(cap)||walls.iter().any(|&id|!parts.insert(id))||
+                    base.iter().any(|&id|!floor_edges.insert(id)||!native(id,d[0],&walls,base_kind))||
+                    top.iter().copied().collect::<BTreeSet<_>>()!=g.face_edges(cap).iter().copied().collect()||
+                    !top.iter().all(|&id|native(id,cap,&walls,cap_kind)){return None;}
+            }
+            for o in openings{
+                kinds.insert(2);
+                let bore=TopologyId(o.get("bore_face_id")?.as_u64()?);let edge=TopologyId(o.get("rim_edge_id")?.as_u64()?);
+                if !h.contains(&bore)||!types(&[bore],SurfaceKind::Cylinder)||!supports.insert(bore)||
+                    !floor_edges.insert(edge)||!boundary.insert(edge)||!native(edge,d[0],&[bore],Convex)||
+                    !g.edges().get(&edge).is_some_and(|e|e.closed&&e.analytic_valid&&e.curve==crate::topology::brep_aag::CurveKind::Circle)||
+                    !positive(o,"diameter_mm"){return None;}
+            }
+            let owned:BTreeSet<_>=d.iter().chain(p).copied().collect();
+            let actual:BTreeSet<_>=owned.iter().flat_map(|id|g.face_edges(*id).iter().copied())
+                .filter(|id|g.edge_faces(*id).iter().filter(|f|owned.contains(f)).count()==1).collect();
+            kinds.len()>=2&&parts==p.iter().copied().collect()&&supports==h.iter().copied().collect()&&
+                floor_edges==g.face_edges(d[0]).iter().copied().collect()&&actual==boundary&&
+                r.record.get("automation_eligible").and_then(|v|v.as_bool())==Some(false)
+        }
         Family::NestedPocketCandidate=>{
             use EdgeAdjacencyKind::{Concave,Convex};
             if g.source()!=DihedralSource::Occt||d.len()!=1||h.len()!=1||p.len()>640||
@@ -431,10 +491,10 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     let bottom=match family{
         Family::ConicalBlind if r.defining_faces.len()==2=>vec![r.defining_faces[1]],
         Family::CompoundBlind if r.defining_faces.len()==3=>vec![r.defining_faces[2]],
-        Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::NestedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate=>vec![r.defining_faces[0]],
+        Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::NestedPocketCandidate|Family::MixedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate=>vec![r.defining_faces[0]],
         _=>Vec::new(),
     };
-    let bottom_type=if matches!(family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::NestedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate){SurfaceKind::Plane}else{SurfaceKind::Cone};
+    let bottom_type=if matches!(family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::NestedPocketCandidate|Family::MixedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate){SurfaceKind::Plane}else{SurfaceKind::Cone};
     if bottom.iter().any(|id|g.nodes().get(id).map(|n|n.surface)!=Some(bottom_type)){return None;}
     let key=key(g,family,&r.defining_faces,&r.constituent_faces,&r.host_faces,&bottom)?;
     Some(Instance{key,parameters:r.record.clone(),evidence:vec![r.evidence_index],inconsistent_duplicate:false})
@@ -460,12 +520,13 @@ fn insert(map:&mut BTreeMap<InstanceKey,Instance>,v:Instance,duplicates:&mut usi
 }
 fn contains(parent:&Instance,child:&Instance,p:&BTreeSet<TopologyId>,c:&BTreeSet<TopologyId>)->bool{
     use Family::*;
-    let refined=matches!(parent.key.family,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|PerforatedPocketCandidate|NestedPocketCandidate|AxialKeyseatCandidate|FoldedRectangularPocketCandidate)&&child.key.family==ParallelWallRecess&&parent.key.defining==child.key.defining;
+    let refined=matches!(parent.key.family,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|PerforatedPocketCandidate|NestedPocketCandidate|MixedPocketCandidate|AxialKeyseatCandidate|FoldedRectangularPocketCandidate)&&child.key.family==ParallelWallRecess&&parent.key.defining==child.key.defining;
     if parent.key.solid!=child.key.solid||parent.inconsistent_duplicate||child.inconsistent_duplicate||(!refined&&p.len()<=c.len())||
         !c.is_subset(p)||!child.key.hosts.iter().all(|id|p.contains(id)||parent.key.hosts.contains(id)){return false;}
     refined||matches!((parent.key.family,child.key.family),
         (IslandPocketCandidate,PolygonBossCandidate)|
-        (NestedPocketCandidate,RectangularPocket|ConvexPolygonPocket|NonconvexPolygonPocket)|
+        (NestedPocketCandidate|MixedPocketCandidate,RectangularPocket|ConvexPolygonPocket|NonconvexPolygonPocket)|
+        (MixedPocketCandidate,PolygonBossCandidate)|
         (ConicalBlind|Countersink|CompoundBlind|Counterbore|SteppedBore,BoreWall)|
         (CompoundBlind,ConicalBlind|Countersink)|
         (SteppedShaft,ShaftWall|RectangularRing)|

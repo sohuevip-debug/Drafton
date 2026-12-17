@@ -478,6 +478,17 @@ fn island_pocket_records(b:&BRepTopology,g:&BrepAag,polygons:&[SupportingEvidenc
 // A perforated floor can retain its complete outer pocket geometry even
 // though it is not a disk. Each inner loop must be an actual full circle
 // opening onto an independently sampled inward cylinder, not a capped island.
+// Exact circle-to-segment distance; no polygonal approximation of the rim.
+fn circle_clear_polygon(c:[f64;2],r:f64,p:&[[f64;2]],t:f64)->bool{
+    if inside_chart(c,p){return false;}
+    (0..p.len()).all(|i|{
+        let a=p[i];let b=p[(i+1)%p.len()];let v=[b[0]-a[0],b[1]-a[1]];
+        let l=v[0]*v[0]+v[1]*v[1];
+        if l<=t*t{return false;}
+        let u=(((c[0]-a[0])*v[0]+(c[1]-a[1])*v[1])/l).clamp(0.,1.);
+        (c[0]-a[0]-u*v[0]).hypot(c[1]-a[1]-u*v[1])>r+t
+    })
+}
 pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingEvidenceRecord],
     scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.{return Vec::new();}
@@ -488,6 +499,15 @@ pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingE
         if bores.insert(id,r).is_some(){ambiguous.insert(id);}
     }
     for id in ambiguous{bores.remove(&id);}
+    // Build independent leaf candidates once, indexed by their actual host.
+    let mut leaves=BTreeMap::<TopologyId,Vec<(TopologyId,bool,Vec<TopologyId>,Vec<TopologyId>,f64,f64)>>::new();
+    for &id in g.nodes().keys(){
+        for raised in [false,true]{
+            if let Some((walls,host,_,rim,height,area,_))=polygon_outer_impl(b,g,id,raised,false,true){
+                leaves.entry(host).or_default().push((id,raised,walls,rim,height,area));
+            }
+        }
+    }
     let mut out=Vec::new();
     for (&floor,node) in g.nodes(){
         if !(1..=8).contains(&node.trim.inner){continue;}
@@ -504,11 +524,42 @@ pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingE
             let source=g.face(b,floor)?;
             let mut openings=Vec::new();let mut circles:Vec<([f64;2],f64,f64)>=Vec::new();
             let mut hosts=vec![host];let mut floor_edges:BTreeSet<_>=outer.iter().copied().collect();
+            let mut parts:BTreeSet<_>=walls.iter().copied().collect();
+            let mut polygon_charts:Vec<(Vec<[f64;2]>,f64)>=Vec::new();
+            let mut branches=Vec::new();
             let mut removed=0.;
             for (&wid,&role) in source.wires.iter().zip(&source.wire_roles){
                 if role!=WireRole::Inner{continue;}
                 let w=g.wire(b,wid)?;
-                if !w.is_closed||w.edges.len()!=1{return None;}
+                if !w.is_closed{return None;}
+                if w.edges.len()!=1{
+                    let mut rim=w.edges.clone();rim.sort_unstable();
+                    let mut hits=leaves.get(&floor)?.iter().filter(|row|row.3==rim);
+                    let (cap,raised,leaf_walls,_,height,leaf_area)=hits.next()?;
+                    if hits.next().is_some()||*cap==floor||*cap==host{return None;}
+                    let local=t.max(4.*g.nodes()[cap].tolerance);
+                    let cp=plane(g,*cap)?;
+                    let signed=dot(sub(cp.origin,f.origin),z);
+                    if !local.is_finite()||!parallel(cp.normal,z)||*height<=200.*local||
+                        !near(signed,if *raised{*height}else{-*height},local)||
+                        (*raised&&*height>=depth-200.*local){return None;}
+                    let loop_chart=planar_loop_chart(b,g,&rim,f,x,y,local)?;
+                    if !loop_chart.iter().all(|&p|inside_chart(p,&chart))||!charts_disjoint(&loop_chart,&chart,local)||
+                        polygon_charts.iter().any(|(p,pt)|!charts_disjoint(p,&loop_chart,local.max(*pt))||
+                            inside_chart(p[0],&loop_chart)||inside_chart(loop_chart[0],p))||
+                        circles.iter().any(|(c,r,ct)|!circle_clear_polygon(*c,*r,&loop_chart,local.max(*ct))){return None;}
+                    let a=chart_area(&loop_chart);
+                    if !a.is_finite()||a<=200.*local*local||!near(a,*leaf_area,local*a.sqrt().max(1.)){return None;}
+                    if rim.iter().any(|&id|!floor_edges.insert(id))||!parts.insert(*cap)||
+                        leaf_walls.iter().any(|&id|!parts.insert(id)){return None;}
+                    removed+=a;polygon_charts.push((loop_chart,local));
+                    branches.push(serde_json::json!({"kind":if *raised{"island"}else{"child_pocket"},
+                        "cap_face_id":cap.0,"wall_ids":leaf_walls.iter().map(|id|id.0).collect::<Vec<_>>(),
+                        "rim_edge_ids":rim.iter().map(|id|id.0).collect::<Vec<_>>(),
+                        "cap_edge_ids":g.face_edges(*cap).iter().map(|id|id.0).collect::<Vec<_>>(),
+                        "relative_height_mm":signed*scale,"footprint_area_mm2":a*scale*scale}));
+                    continue;
+                }
                 let id=w.edges[0];let edge=g.edge(b,id)?;
                 let attr=g.edges().get(&id)?;
                 let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{return None;};
@@ -555,20 +606,27 @@ pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingE
                     let u=(((c[0]-a[0])*v[0]+(c[1]-a[1])*v[1])/len).clamp(0.,1.);
                     if (c[0]-a[0]-u*v[0]).hypot(c[1]-a[1]-u*v[1])<=radius+local{return None;}
                 }
-                if circles.iter().any(|(p,r,t)| (p[0]-c[0]).hypot(p[1]-c[1])<=r+radius+local.max(*t)){return None;}
+                if circles.iter().any(|(p,r,t)| (p[0]-c[0]).hypot(p[1]-c[1])<=r+radius+local.max(*t))||
+                    polygon_charts.iter().any(|(p,pt)|!circle_clear_polygon(c,*radius,p,local.max(*pt))){return None;}
                 circles.push((c,*radius,local));removed+=std::f64::consts::PI*radius*radius;
                 hosts.push(bore);
                 openings.push(serde_json::json!({"bore_face_id":bore.0,"rim_edge_id":id.0,"diameter_mm":2.*radius*scale}));
             }
-            if openings.is_empty()||floor_edges!=g.face_edges(floor).iter().copied().collect(){return None;}
-            let owned:BTreeSet<_>=std::iter::once(floor).chain(walls.iter().copied()).collect();
+            let has_island=branches.iter().any(|v|v["kind"]=="island");
+            let has_child=branches.iter().any(|v|v["kind"]=="child_pocket");
+            let kinds=usize::from(has_island)+usize::from(has_child)+usize::from(!openings.is_empty());
+            let mixed=kinds>=2;
+            if (!mixed&&openings.is_empty())||parts.contains(&floor)||hosts.iter().any(|id|parts.contains(id))||
+                floor_edges!=g.face_edges(floor).iter().copied().collect(){return None;}
+            let owned:BTreeSet<_>=std::iter::once(floor).chain(parts.iter().copied()).collect();
             let mut expected:BTreeSet<_>=mouth.iter().copied().collect();
-            expected.extend(floor_edges.iter().filter(|id|!outer.contains(id)).copied());
+            for opening in &openings{expected.insert(TopologyId(opening["rim_edge_id"].as_u64()?));}
+            if openings.is_empty()&&!complete_island_region(b,g,floor,&owned,host,&mouth,branches.len()){return None;}
             let mut boundary=BTreeSet::new();
             for &id in &owned{
                 for &edge in g.face_edges(id){
                     let fs=g.edge_faces(edge);
-                    if fs.len()!=2||!fs.contains(&id){return None;}
+                    if fs.len()!=2||!fs.contains(&id)||g.edges().get(&edge)?.topology!=EdgeTopology::Manifold{return None;}
                     let other=if fs[0]==id{fs[1]}else{fs[0]};
                     if !owned.contains(&other){
                         if !hosts.contains(&other){return None;}
@@ -579,16 +637,19 @@ pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingE
             if boundary!=expected{return None;}
             let net=(area-removed)*scale*scale;let depth=depth*scale;
             if !net.is_finite()||net<=0.||!depth.is_finite()||depth<=0.{return None;}
+            let parts:Vec<_>=parts.into_iter().collect();
             Some(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
-                family:"native_perforated_pocket_candidate".into(),record:serde_json::json!({
+                family:if mixed{"native_mixed_pocket_candidate".into()}else{"native_perforated_pocket_candidate".into()},record:serde_json::json!({
                     "depth_mm":depth,"floor_area_mm2":net,"opening_count":openings.len(),"openings":openings,
+                    "branches":branches,"branch_count":branches.len(),
+                    "outer_wall_ids":walls.iter().map(|id|id.0).collect::<Vec<_>>(),
                     "mouth_host_id":host.0,"mouth_edge_ids":mouth.iter().map(|id|id.0).collect::<Vec<_>>(),
                     "floor_outer_rim_ids":outer.iter().map(|id|id.0).collect::<Vec<_>>(),
-                    "automation_eligible":false,"scope":"complete outer pocket with individually verified circular floor openings; no removal history"}),
+                    "automation_eligible":false,"scope":"complete outer pocket with independently verified floor inner loops; no removal history"}),
                 defining_face_indices:vec![g.face_index(floor)?],
-                constituent_face_indices:walls.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
+                constituent_face_indices:parts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
                 host_face_indices:hosts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
-                defining_faces:vec![floor],constituent_faces:walls,host_faces:hosts,
+                defining_faces:vec![floor],constituent_faces:parts,host_faces:hosts,
                 instance_face_groups:Vec::new(),instance_face_group_indices:Vec::new()})
         };
         if let Some(r)=inspect(){out.push(r);}
