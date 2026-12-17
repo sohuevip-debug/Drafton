@@ -1029,6 +1029,9 @@ pub enum ProjectionView {
 }
 
 impl ProjectionView {
+    pub const ORTHOGRAPHIC: [Self; 3] = [Self::Front, Self::Top, Self::Right];
+    pub const ALL: [Self; 4] = [Self::Front, Self::Top, Self::Right, Self::Isometric];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Front => "主视图",
