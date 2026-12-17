@@ -153,11 +153,14 @@ rust::Vec<double> project_brep(
         append_extracted(out, filters.VCompound(source), 0, index, 0, frame, chord_tolerance, angular_tolerance);
         append_extracted(out, filters.HCompound(source), 0, index, 1, frame, chord_tolerance, angular_tolerance);
         append_extracted(out, filters.Rg1LineVCompound(source), 0, index, 2, frame, chord_tolerance, angular_tolerance);
+        append_extracted(out, filters.Rg1LineHCompound(source), 0, index, 3, frame, chord_tolerance, angular_tolerance);
+        append_extracted(out, filters.RgNLineVCompound(source), 0, index, 6, frame, chord_tolerance, angular_tolerance);
+        append_extracted(out, filters.RgNLineHCompound(source), 0, index, 7, frame, chord_tolerance, angular_tolerance);
     }
     for (size_t face_index = 0; face_index < source_faces.size(); ++face_index) {
         const TopoDS_Shape& source = source_faces[face_index];
-        append_extracted(out, filters.OutLineVCompound(source), 1, face_index, 3, frame, chord_tolerance, angular_tolerance);
-        append_extracted(out, filters.OutLineHCompound(source), 1, face_index, 4, frame, chord_tolerance, angular_tolerance);
+        append_extracted(out, filters.OutLineVCompound(source), 1, face_index, 4, frame, chord_tolerance, angular_tolerance);
+        append_extracted(out, filters.OutLineHCompound(source), 1, face_index, 5, frame, chord_tolerance, angular_tolerance);
     }
     return out;
 }
