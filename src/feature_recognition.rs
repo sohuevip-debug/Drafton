@@ -1066,7 +1066,7 @@ pub fn build_drawing_annotation_candidates(
                     ];
                     let diameter = members.first()
                         .and_then(|member| member.parameters.get("diameter"))
-                        .and_then(Value::as_f64);
+                        .and_then(|value| json_f64(Some(value)));
                     let uniform_diameter = diameter.filter(|diameter| members.iter().all(|member| {
                         json_f64(member.parameters.get("diameter"))
                             .is_some_and(|other| (other - *diameter).abs() <= 1.0e-6)
@@ -1090,7 +1090,7 @@ pub fn build_drawing_annotation_candidates(
                 "turned_steps" => {
                     let (Some(profile), Some(diameter), Some(lo), Some(hi)) = (
                         feature.parameters.get("profile").filter(|value| !value.is_null()),
-                        feature.parameters.get("diameter").and_then(Value::as_f64),
+                        json_f64(feature.parameters.get("diameter")),
                         json_f64(feature.parameters.get("lo")),
                         json_f64(feature.parameters.get("hi")),
                     ) else { continue };
