@@ -377,6 +377,7 @@ fn summarize_part_topology(part: &Part) -> GeometryTopologySummary {
             Surface::Torus { .. } => "环面",
             Surface::Freeform { .. } => "自由曲面",
             Surface::Other { .. } => "其他曲面",
+            _ => "其他曲面",
         };
         *summary.surface_counts.entry(label.into()).or_default() += 1;
     }
@@ -386,6 +387,7 @@ fn summarize_part_topology(part: &Part) -> GeometryTopologySummary {
             Curve::Circle { .. } => "圆弧/圆",
             Curve::Ellipse { .. } => "椭圆",
             Curve::Nurbs(_) => "NURBS 曲线",
+            _ => "其他曲线",
         };
         *summary.curve_counts.entry(label.into()).or_default() += 1;
     }
@@ -593,20 +595,26 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
             _ => return Err(format!("Face {} 使用 Internal/External 方向，拒绝猜测法向。", source.id.0)),
         };
 
-        // Preserve analytic straight p-curves where available. Other p-curve kinds
-        // remain represented by their exact 3D edge and owning surface; we do not
-        // invent a spline control polygon from sampled points.
-        for edge_curve in &source.edge_curves {
-            if let (Some(edge_index), Curve2D::Line { origin, direction }) =
-                (edge_indices.get(&edge_curve.edge), &edge_curve.curve)
-            {
-                face.pcurves.push((*edge_index, Pcurve::Line {
-                    point: (origin.0[0], origin.0[1]),
-                    dir: (direction.0[0], direction.0[1]),
-                }));
-            } else {
-                unsupported_pcurves += 1;
+        // P-curves affect UV bounds as a set. Only attach them when every
+        // p-curve on this face can be represented exactly; a partial set could
+        // shrink UV bounds and silently distort recognition.
+        let all_linear_pcurves = source.edge_curves.iter()
+            .all(|edge_curve| matches!(edge_curve.curve, Curve2D::Line { .. }));
+        if all_linear_pcurves {
+            for edge_curve in &source.edge_curves {
+                if let (Some(edge_index), Curve2D::Line { origin, direction }) =
+                    (edge_indices.get(&edge_curve.edge), &edge_curve.curve)
+                {
+                    face.pcurves.push((*edge_index, Pcurve::Line {
+                        point: (origin.0[0], origin.0[1]),
+                        dir: (direction.0[0], direction.0[1]),
+                    }));
+                } else {
+                    unsupported_pcurves += 1;
+                }
             }
+        } else {
+            unsupported_pcurves += source.edge_curves.len();
         }
         faces.push(face);
     }
