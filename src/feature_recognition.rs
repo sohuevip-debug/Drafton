@@ -786,9 +786,12 @@ fn edge_same_sense(
     if matches!(curve, Curve::Circle { .. }) {
         return Ok(fallback);
     }
-    match (curve.parameter(start), curve.parameter(end)) {
-        (Some(a), Some(b)) if (a - b).abs() > 1.0e-10 => Ok(b > a),
-        _ => Ok(fallback),
+    let a = curve.parameter(start);
+    let b = curve.parameter(end);
+    if a.is_finite() && b.is_finite() && (a - b).abs() > 1.0e-10 {
+        Ok(b > a)
+    } else {
+        Ok(fallback)
     }
 }
 
