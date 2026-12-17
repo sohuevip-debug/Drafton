@@ -2979,7 +2979,7 @@ impl MyCadApp {
                                             });
                                         }
                                     }
-                                    ui.collapsing(format!("Drawing Engine · {} 个视图", topology.projection_views.len()), |ui| {
+                                    ui.collapsing(format!("OCCT 原生 HLR · Drawing Engine · {} 个视图", topology.projection_views.len()), |ui| {
                                         for projection in topology.projection_views.iter() {
                                             let edge_count = projection.curves.iter()
                                                 .filter(|curve| matches!(curve.source, ProjectionSource::Edge(_))).count();
