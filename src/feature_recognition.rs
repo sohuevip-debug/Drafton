@@ -105,6 +105,8 @@ pub fn family_label(family: &str) -> &str {
         "native_countersunk_drill_blind" => "OCCT 扩口锥底盲孔组合证据",
         "native_shaft_wall" => "OCCT 圆柱轴壁证据",
         "native_stepped_shaft" => "OCCT 阶梯轴外轮廓证据",
+        "native_mixed_external_profile" => "OCCT 混合外回转轮廓",
+        "native_mixed_internal_profile" => "OCCT 混合内回转轮廓",
         "native_annular_recess" => "OCCT 矩形环槽几何证据",
         "native_external_taper" => "OCCT 外圆锥过渡证据",
         "native_v_annular_recess" => "OCCT V 形环槽几何证据",

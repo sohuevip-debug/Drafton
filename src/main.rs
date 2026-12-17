@@ -3605,6 +3605,8 @@ impl MyCadApp {
                                                         Some("stepped_through") => "阶梯通孔证据",
                                                         Some("stepped_blind") => "阶梯盲孔证据",
                                                         Some("stepped_shaft") => "阶梯轴外轮廓证据",
+                                                        Some("mixed_external_profile") => "混合外回转轮廓证据",
+                                                        Some("mixed_internal_profile") => "混合内回转轮廓证据",
                                                         Some("annular_recess") => "矩形环形凹槽证据",
                                                         Some("external_taper") => "外圆锥过渡证据（用途未定）",
                                                         Some("v_annular_recess") => "V 形环槽几何证据",

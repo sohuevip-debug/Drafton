@@ -5,6 +5,7 @@ use cad_ir::topology::{BRepTopology, CurveGeometry, SurfaceGeometry, TopologyId,
 use occt_hlr::{CylinderEnd, CylindricalKind, CylindricalSegment};
 use crate::feature_recognition::SupportingEvidenceRecord;
 use crate::brep_aag::{BrepAag,EdgeTopology};
+use crate::revolved_profile::{self,Stage,Shape,Side,Terminal,Joint};
 
 pub fn cylindrical_evidence(
     brep: &BRepTopology,
@@ -33,6 +34,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
     let mut taper_count=0usize;
     let mut v_groove_count=0usize;
     let mut round_groove_counts=[0usize;2];
+    let mut mixed_profile_counts=[0usize;2];
     for solid in solids {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
@@ -215,6 +217,8 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             });
             profile_counts[slot]+=1;
         }
+        let mut external_stages:Vec<_>=shafts.iter().map(|s|profile_cylinder(s,Side::External)).collect();
+        let mut internal_stages:Vec<_>=mapped.iter().map(|s|profile_cylinder(s,Side::Internal)).collect();
         // External profiles are deliberately separate from inward bore chains.
         // A capped stepped exterior is a geometric description, not proof that
         // the complete solid was produced by turning.
@@ -249,6 +253,9 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
                         taper_count+=1;
                     }
                 }
+                external_stages.push(Stage{face:id,side:Side::External,shape:Shape::Cone,
+                    ends:[taper.cone.endpoint(0),taper.cone.endpoint(1)],radii:taper.cone.radii,
+                    tolerance:taper.tolerance.max(taper.cone.tolerance),terminal:[Terminal::Unknown;2]});
                 tapers.push(taper);
             }
             for (a,b) in v_groove_pairs(&tapers,&shafts) {
@@ -303,12 +310,29 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
                     host_face_indices:hosts.iter().map(|&i|walls[i].index).collect(),instance_face_group_indices:Vec::new(),
                     defining_faces:vec![id],constituent_faces:Vec::new(),host_faces:hosts.iter().map(|&i|walls[i].id).collect(),instance_face_groups:Vec::new(),
                 });
+                let stage=Stage{face:id,side:if slot==0{Side::External}else{Side::Internal},
+                    shape:Shape::Round{root:groove.root_radius,minor:groove.minor_radius},
+                    ends:[groove.endpoint(0),groove.endpoint(1)],radii:[groove.flank_radius;2],
+                    tolerance:source.tolerance.max(groove.tolerance).max(1.0e-7),terminal:[Terminal::Unknown;2]};
+                if slot==0{external_stages.push(stage);}else{internal_stages.push(stage);}
                 round_groove_counts[slot]+=1;
             }
         }
         let links=annular_links(brep,graph,&shafts).into_iter()
             .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>();
         let caps=shaft_caps(brep,graph,&shafts,&solid_faces);
+        for (&(i,end),ids) in &caps{
+            if ids.len()==1&&i<shafts.len()&&end<2{external_stages[i].terminal[end]=Terminal::Disk(ids[0]);}
+        }
+        let inner_links=annular_links(brep,graph,&mapped).into_iter()
+            .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>();
+        for (slot,stages,connections) in [(0,&external_stages,&links),(1,&internal_stages,&inner_links)]{
+            for profile in revolved_profile::assemble(brep,graph,stages,connections){
+                if let Some(record)=mixed_profile_record(graph,stages,&profile,scale,records.len(),mixed_profile_counts[slot]){
+                    records.push(record);mixed_profile_counts[slot]+=1;
+                }
+            }
+        }
         for profile in assemble_shafts(&shafts,&links,&caps) {
             let (i,entry)=profile.order[0];
             let axis=shafts[i].segment.axis.map(|v|if entry==0 {v}else{-v});
@@ -366,6 +390,59 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
     Ok(records)
 }
 
+fn profile_cylinder(s:&MappedBore,side:Side)->Stage{
+    let terminal=std::array::from_fn(|i|{
+        if side==Side::External||s.segment.cones[i].is_some(){return Terminal::Unknown;}
+        match s.segment.ends[i]{
+            CylinderEnd::Open=>Terminal::Open,CylinderEnd::FlatCap=>Terminal::FlatBottom,CylinderEnd::Unknown=>Terminal::Unknown,
+        }
+    });
+    Stage{face:s.id,side,shape:Shape::Cylinder,ends:[endpoint(&s.segment,0),endpoint(&s.segment,1)],
+        radii:[s.segment.radius;2],tolerance:s.tolerance,terminal}
+}
+fn mixed_profile_record(graph:&BrepAag,stages:&[Stage],p:&revolved_profile::Profile,scale:f64,
+    evidence_index:usize,family_record_index:usize)->Option<SupportingEvidenceRecord>{
+    let side=stages[p.order.first()?.0].side;
+    let mut ids=Vec::new();let mut rows=Vec::new();
+    for &(i,e) in &p.order{
+        let s=stages.get(i)?;
+        let entry=s.ends[e].map(|v|v*scale);let exit=s.ends[1-e].map(|v|v*scale);
+        let diameter=[2.0*s.radii[e]*scale,2.0*s.radii[1-e]*scale];
+        let length=norm(sub(s.ends[e],s.ends[1-e]))*scale;
+        if entry.iter().chain(exit.iter()).any(|v|!v.is_finite())||
+            diameter.iter().chain([length].iter()).any(|v|!v.is_finite()||*v<=0.0){return None;}
+        let (kind,root,minor)=match s.shape{
+            Shape::Cylinder=>("cylinder",None,None),Shape::Cone=>("cone",None,None),
+            Shape::Round{root,minor}=>("round_recess",Some(2.0*root*scale),Some(minor*scale)),
+        };
+        if root.into_iter().chain(minor).any(|v|!v.is_finite()||v<=0.0){return None;}
+        ids.push(s.face);rows.push(serde_json::json!({"kind":kind,"face_id":s.face.0,
+            "entry_mm":entry,"exit_mm":exit,"diameter_mm":diameter[0],"exit_diameter_mm":diameter[1],
+            "length_mm":length,"root_diameter_mm":root,"groove_radius_mm":minor}));
+    }
+    let shoulders:Vec<_>=p.joints.iter().filter_map(|j|match j{Joint::Shoulder(id)=>Some(*id),_=>None}).collect();
+    let caps:Vec<_>=p.terminals.iter().filter_map(|t|match t{Terminal::Disk(id)=>Some(*id),_=>None}).collect();
+    let mut parts=shoulders.clone();parts.extend(caps.iter().copied());
+    let distinct:HashSet<_>=ids.iter().chain(&parts).copied().collect();
+    if distinct.len()!=ids.len()+parts.len(){return None;}
+    let indices=ids.iter().map(|id|graph.face_index(*id)).collect::<Option<Vec<_>>>()?;
+    let part_indices=parts.iter().map(|id|graph.face_index(*id)).collect::<Option<Vec<_>>>()?;
+    let labels=p.terminals.map(|t|match t{Terminal::Disk(_)=>"disk",Terminal::Open=>"open",
+        Terminal::FlatBottom=>"flat_bottom_unmapped",Terminal::Unknown=>"unknown"});
+    let range=p.diameter_range.map(|v|v*scale);let span=p.length*scale;
+    if range.iter().chain([span].iter()).any(|v|!v.is_finite()||*v<=0.0){return None;}
+    let family=if side==Side::External{"native_mixed_external_profile"}else{"native_mixed_internal_profile"};
+    Some(SupportingEvidenceRecord{evidence_index,family_record_index,family:family.into(),
+        record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":if side==Side::External{"mixed_external_profile"}else{"mixed_internal_profile"},
+            "diameter_mm":range[1],"small_diameter_mm":range[0],"axial_span_mm":span,"axis":p.axis,
+            "stages":rows,"end_conditions":labels,"shoulder_face_ids":shoulders.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "cap_face_ids":caps.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "joints":p.joints.iter().map(|j|match j{Joint::Rim(id)=>serde_json::json!({"kind":"rim","edge_id":id.0}),
+                Joint::Shoulder(id)=>serde_json::json!({"kind":"shoulder","face_id":id.0})}).collect::<Vec<_>>(),
+            "scope":"verified axial chain of native material-side stages; not whole-solid rotational symmetry or machining intent"}),
+        defining_face_indices:indices,constituent_face_indices:part_indices,host_face_indices:Vec::new(),instance_face_group_indices:Vec::new(),
+        defining_faces:ids,constituent_faces:parts,host_faces:Vec::new(),instance_face_groups:Vec::new()})
+}
 fn simple_conical_combination(s:&CylindricalSegment)->Option<(usize,occt_hlr::ConicalEnd)> {
     if s.kind!=CylindricalKind::BoreWall || !s.interior_clear {return None;}
     let (end,cone)=match s.cones {
@@ -656,7 +733,7 @@ fn annular_links(brep:&BRepTopology,graph:&BrepAag,bores:&[MappedBore])->Vec<Pro
             let normal_len=norm(normal.0);
             if !normal_len.is_finite() || normal_len<=1.0e-12 ||
                 dot(sub(center.0,origin.0),normal.0).abs()/normal_len>tol {return None;}
-            let valid:Vec<_>=(0..2).filter(|&end|b.segment.ends[end]==CylinderEnd::Unknown &&
+            let valid:Vec<_>=(0..2).filter(|&end|b.segment.ends[end]==CylinderEnd::Unknown && b.segment.cones[end].is_none() &&
                 norm(sub(endpoint(&b.segment,end),center.0))<=tol).collect();
             if valid.len()!=1 {return None;}
             Some((i,valid[0]))

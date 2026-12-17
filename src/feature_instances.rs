@@ -10,7 +10,7 @@ use crate::aag_rules::RecessFloorCandidate;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub enum Family{
     BoreWall,ShaftWall,ConicalBlind,Countersink,CompoundBlind,Counterbore,SteppedBore,
-    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,
+    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,
 }
 impl Family{
     fn parse(s:&str)->Option<Self>{
@@ -21,7 +21,8 @@ impl Family{
             "native_stepped_bore"=>Self::SteppedBore,"native_external_taper"=>Self::ExternalTaper,
             "native_stepped_shaft"=>Self::SteppedShaft,"native_annular_recess"=>Self::RectangularRing,
             "native_v_annular_recess"=>Self::VRecess,"native_round_annular_recess"=>Self::RoundRecess,
-            "native_internal_round_recess"=>Self::InternalRoundRecess,_=>return None
+            "native_internal_round_recess"=>Self::InternalRoundRecess,
+            "native_mixed_external_profile"=>Self::MixedExternalProfile,"native_mixed_internal_profile"=>Self::MixedInternalProfile,_=>return None
         })
     }
     pub fn label(self)->&'static str{
@@ -31,6 +32,7 @@ impl Family{
             Self::SteppedBore=>"阶梯孔",Self::ExternalTaper=>"外圆锥过渡",Self::SteppedShaft=>"阶梯轴",
             Self::RectangularRing=>"矩形环槽",Self::VRecess=>"V 形环槽",Self::RoundRecess=>"外圆底环槽",
             Self::InternalRoundRecess=>"内圆底环槽",Self::ParallelWallRecess=>"平行双壁凹区候选",
+            Self::MixedExternalProfile=>"混合外回转轮廓",Self::MixedInternalProfile=>"混合内回转轮廓",
         }
     }
 }
@@ -117,6 +119,12 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
         Family::ExternalTaper=>d.len()==1&&p.is_empty()&&(1..=2).contains(&h.len())&&types(d,SurfaceKind::Cone)&&types(h,SurfaceKind::Cylinder),
         Family::VRecess=>d.len()==2&&p.is_empty()&&h.len()==2&&types(d,SurfaceKind::Cone)&&types(h,SurfaceKind::Cylinder),
         Family::RoundRecess|Family::InternalRoundRecess=>d.len()==1&&p.is_empty()&&h.len()==2&&types(d,SurfaceKind::Torus)&&types(h,SurfaceKind::Cylinder),
+        Family::MixedExternalProfile|Family::MixedInternalProfile=>{
+            d.len()>=2&&h.is_empty()&&types(p,SurfaceKind::Plane)&&d.iter().any(|id|g.nodes().get(id).is_some_and(|n|n.surface==SurfaceKind::Cylinder))&&
+                d.iter().any(|id|g.nodes().get(id).is_some_and(|n|matches!(n.surface,SurfaceKind::Cone|SurfaceKind::Torus)))&&
+                d.iter().all(|id|g.nodes().get(id).is_some_and(|n|match n.surface{SurfaceKind::Cylinder|SurfaceKind::Torus=>true,SurfaceKind::Cone=>family==Family::MixedExternalProfile,_=>false}))&&
+                (family!=Family::MixedExternalProfile||p.len()>=2)
+        }
         Family::ParallelWallRecess=>false,
     };
     if !valid||!r.record.is_object(){return None;}
@@ -162,7 +170,9 @@ fn contains(parent:&Instance,child:&Instance,p:&BTreeSet<TopologyId>,c:&BTreeSet
         (ConicalBlind|Countersink|CompoundBlind|Counterbore|SteppedBore,BoreWall)|
         (CompoundBlind,ConicalBlind|Countersink)|
         (SteppedShaft,ShaftWall|RectangularRing)|
-        (VRecess,ExternalTaper))
+        (VRecess,ExternalTaper)|
+        (MixedExternalProfile,ShaftWall|ExternalTaper|SteppedShaft|RectangularRing|VRecess|RoundRecess)|
+        (MixedInternalProfile,BoreWall|SteppedBore|Counterbore|InternalRoundRecess))
 }
 pub fn build(g:&BrepAag,records:&[SupportingEvidenceRecord],recesses:&[RecessFloorCandidate],scale:f64,
     pair_limit:usize)->Inventory{
