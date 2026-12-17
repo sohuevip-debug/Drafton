@@ -2042,8 +2042,18 @@ impl MyCadApp {
                         }
                     };
                     let Some(unit_scale) = unit_scale else {
+                        let summary = feature_recognition::analyze_topology_only(brep);
+                        for model_index in model_indices {
+                            topology_results.push(ModelGeometryTopology {
+                                model_index,
+                                summary: summary.clone(),
+                                candidate_count: 0,
+                                rejected_candidate_count: 0,
+                                recognizer_failure_count: 0,
+                            });
+                        }
                         diagnostics.push(format!(
-                            "Geometry {}：长度单位未知，拒绝猜测单位并跳过识别。",
+                            "Geometry {}：长度单位未知；已完成无量纲几何/拓扑分析，但拒绝猜测单位并跳过加工特征识别。",
                             geometry_id.0
                         ));
                         continue;
