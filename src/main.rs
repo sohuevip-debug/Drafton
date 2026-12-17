@@ -2191,12 +2191,16 @@ impl MyCadApp {
                     .map(|item| item.model_index).collect();
                 let component_count = self.feature_highlight_models.len();
                 let feature_count = self.feature_results.len();
+                let analysed_components = self.geometry_topology_results.len();
                 self.feature_status = if feature_count == 0 {
-                    format!("识别完成：没有发现通过证据验证的加工特征（{:.2}s）。请查看识别诊断。", elapsed.as_secs_f32())
+                    format!(
+                        "几何/拓扑分析完成：{} 个 B-Rep 构件；没有发现通过证据验证的加工特征（{:.2}s）。",
+                        analysed_components, elapsed.as_secs_f32()
+                    )
                 } else {
                     format!(
-                        "识别完成：{} 项 B-Rep 特征，覆盖 {} 个构件（{:.2}s）。",
-                        feature_count, component_count, elapsed.as_secs_f32()
+                        "分析 {} 个 B-Rep 构件；识别 {} 项加工特征，覆盖 {} 个构件（{:.2}s）。",
+                        analysed_components, feature_count, component_count, elapsed.as_secs_f32()
                     )
                 };
                 self.status = self.feature_status.clone();
