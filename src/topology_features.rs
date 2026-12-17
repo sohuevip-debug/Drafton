@@ -694,7 +694,12 @@ fn recognize_topology_features_unchecked(
     // Index each shared boundary once. A face-pair aggregate must not hide
     // conflicting dihedrals on different edges of the same two faces.
     let mut transition_boundaries = BTreeMap::<TopologyId, BTreeMap<TopologyId, Vec<TopologyId>>>::new();
+    let mut ambiguous_transition_faces=BTreeSet::new();
     for (&edge, incident) in &edge_faces {
+        if incident.len()>2 {
+            ambiguous_transition_faces.extend(incident.iter().copied());
+            continue;
+        }
         if incident.len()!=2 || incident[0]==incident[1] {continue;}
         transition_boundaries.entry(incident[0]).or_default().entry(incident[1]).or_default().push(edge);
         transition_boundaries.entry(incident[1]).or_default().entry(incident[0]).or_default().push(edge);
@@ -704,6 +709,7 @@ fn recognize_topology_features_unchecked(
     let transition_edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
     let transition_vertices:HashMap<_,_>=brep.vertices.iter().map(|v|(v.id,v)).collect();
     for face in &brep.faces {
+        if ambiguous_transition_faces.contains(&face.id)||!face.tolerance.is_finite()||face.tolerance<0.0{continue;}
         let Some(boundaries)=transition_boundaries.get(&face.id) else{continue;};
         let smooth: BTreeMap<_,_>=boundaries.iter()
             .filter(|(_,edges)|!edges.is_empty()&&edges.iter().all(|e|edge_adjacencies.get(e)==Some(&crate::feature_recognition::EdgeAdjacencyKind::Smooth)))
@@ -757,7 +763,7 @@ fn recognize_topology_features_unchecked(
                 for i in 0..candidates.len(){
                     for j in i+1..candidates.len(){
                         let (a,ea,ha,pa)=candidates[i];let (b,eb,hb,pb)=candidates[j];
-                        let pair=BTreeMap::from([(a,ea.clone()),(b,eb.clone())]);
+                        let pair=BTreeMap::from([(a,ea.to_vec()),(b,eb.to_vec())]);
                         if !two_consistent_sharp_hosts(&pair,edge_adjacencies){continue;}
                         let tol=face.tolerance.max(ha.tolerance).max(hb.tolerance).max(1.0e-8)*4.0;
                         let Some(d)=normalized(cross(pa.normal,pb.normal))else{continue;};
@@ -797,7 +803,7 @@ fn chain_connected(ids:&[TopologyId],edges:&EdgeIndex<'_>,closed:bool)->bool{
         if !unique.insert(*id){return false;}
         let Some(e)=edges.get(id)else{return false;};
         match e.vertices.as_slice(){
-            [v] if e.is_closed&&ids.len()==1=>return closed&&graph.is_empty(),
+            [_] if e.is_closed&&ids.len()==1=>return closed&&graph.is_empty(),
             [a,b] if a==b&&e.is_closed&&ids.len()==1=>return closed&&graph.is_empty(),
             [a,b] if a!=b&&!e.is_closed=>{
                 graph.entry(*a).or_default().push(*b);graph.entry(*b).or_default().push(*a);
@@ -806,7 +812,8 @@ fn chain_connected(ids:&[TopologyId],edges:&EdgeIndex<'_>,closed:bool)->bool{
         }
     }
     let end_count=graph.values().filter(|v|v.len()==1).count();
-    if graph.values().any(|v|v.len()>2)||end_count!=if closed{0}else{2}{return false;}
+    let expected_ends=if closed{0}else{2};
+    if graph.values().any(|v|v.len()>2)||end_count!=expected_ends{return false;}
     let Some(&first)=graph.keys().next()else{return false;};
     let mut pending=vec![first];let mut seen=BTreeSet::new();
     while let Some(v)=pending.pop(){
@@ -899,6 +906,10 @@ fn toroidal_rim(face:&cad_ir::topology::BRepFace,host:&cad_ir::topology::BRepFac
     if !tol.is_finite()||tol>=*minor_radius*0.02||center.0.iter().any(|v|!v.is_finite())||
         !chain_connected(ids,edges,true){return None;}
     let mut rim:Option<CircleRim>=None;let mut sweep=0.0;
+    // Initial strict implementation accepts one full circle only. Summing
+    // arc lengths and vertex connectivity cannot prove non-overlapping coverage
+    // without a consistent per-curve parameter frame and oriented arc intervals.
+    if ids.len()!=1{return None;}
     for id in ids{
         let e=edges.get(id)?;
         let CurveGeometry::Circle{center:ec,axis:ea,radius}=&e.curve else{return None;};
@@ -988,6 +999,67 @@ mod tests {
         assert!(!two_consistent_sharp_hosts(&boundaries,&evidence));
         evidence.remove(&TopologyId(12));
         assert!(!two_consistent_sharp_hosts(&boundaries,&evidence));
+    }
+
+    #[test]
+    fn straight_boundary_rejects_disconnected_branch_and_overlapping_segments(){
+        use cad_ir::topology::{BRepEdge,BRepVertex,Direction3,Orientation,ParameterRange};
+        let vertices:Vec<_>=[0.0,1.0,2.0,3.0].into_iter().enumerate().map(|(i,z)|BRepVertex{
+            id:TopologyId(i as u64+1),point:Point3([0.0,0.0,z]),tolerance:1.0e-7
+        }).collect();
+        let edge=|id:u64,a:u64,b:u64|BRepEdge{
+            id:TopologyId(id),vertices:vec![TopologyId(a),TopologyId(b)],
+            curve:CurveGeometry::Line{origin:Point3([0.0,0.0,0.0]),direction:Direction3([0.0,0.0,1.0])},
+            range:ParameterRange{start:0.0,end:1.0},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:false,
+        };
+        let es=[edge(10,1,2),edge(11,2,3),edge(12,2,4),edge(13,3,4),edge(14,1,3)];
+        let ei:EdgeIndex<'_>=es.iter().map(|e|(e.id,e)).collect();
+        let vi:VertexIndex<'_>=vertices.iter().map(|v|(v.id,v)).collect();
+        let check=|ids:&[TopologyId]|straight_chain(ids,[0.0,0.0,1.0],1.0e-6,&ei,&vi);
+        assert_eq!(check(&[TopologyId(11),TopologyId(10)]).unwrap().span,[0.0,2.0]);
+        assert!(check(&[TopologyId(10),TopologyId(13)]).is_none());
+        assert!(check(&[TopologyId(10),TopologyId(11),TopologyId(12)]).is_none());
+        assert!(check(&[TopologyId(14),TopologyId(11)]).is_none());
+        assert!(check(&[TopologyId(10),TopologyId(10)]).is_none());
+    }
+
+    #[test]
+    fn planar_chamfer_measures_unequal_setbacks_without_assuming_45_degrees(){
+        let a=Plane{origin:[0.0;3],normal:[1.0,0.0,0.0]};
+        let b=Plane{origin:[0.0;3],normal:[0.0,1.0,0.0]};
+        let c=Plane{origin:[0.0,2.0,0.0],normal:normalized([2.0,3.0,0.0]).unwrap()};
+        let la=StraightChain{origin:[0.0,2.0,0.0],span:[0.0,10.0]};
+        let lb=StraightChain{origin:[3.0,0.0,0.0],span:[0.0,10.0]};
+        let (w,da,db,aa,ab)=chamfer_section(c,a,b,&la,&lb,[0.0,0.0,1.0],1.0e-6).unwrap();
+        assert!((w-13.0_f64.sqrt()).abs()<1.0e-9);
+        assert!((da-2.0).abs()<1.0e-9&&(db-3.0).abs()<1.0e-9);
+        assert!((aa+ab-90.0).abs()<1.0e-9);
+        let mut shifted=lb;shifted.span=[1.0,11.0];
+        assert!(!matched_spans(&la,&shifted,1.0e-6));
+        shifted.origin[0]=4.0;
+        assert!(chamfer_section(c,a,b,&la,&shifted,[0.0,0.0,1.0],1.0e-6).is_none());
+    }
+
+    #[test]
+    fn toroidal_fillet_rim_requires_constant_radius_and_tangent_host(){
+        use cad_ir::topology::{BRepEdge,BRepVertex,Direction3,Orientation,ParameterRange};
+        let torus=analytic_face(1,SurfaceGeometry::Torus{center:Point3([0.0;3]),axis:Direction3([0.0,0.0,1.0]),
+            major_radius:5.0,minor_radius:1.0});
+        let plane=analytic_face(2,SurfaceGeometry::Plane{origin:Point3([0.0,0.0,1.0]),normal:Direction3([0.0,0.0,1.0])});
+        let wrong=analytic_face(3,SurfaceGeometry::Plane{origin:Point3([0.0,0.0,0.8]),normal:Direction3([0.0,0.0,1.0])});
+        let vertices=[BRepVertex{id:TopologyId(10),point:Point3([5.0,0.0,1.0]),tolerance:1.0e-7}];
+        let mut e=BRepEdge{id:TopologyId(11),vertices:vec![TopologyId(10)],
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,1.0]),axis:Direction3([0.0,0.0,1.0]),radius:5.0},
+            range:ParameterRange{start:0.0,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:true};
+        let vi:VertexIndex<'_>=vertices.iter().map(|v|(v.id,v)).collect();
+        {
+            let ei=HashMap::from([(e.id,&e)]);
+            assert!(toroidal_rim(&torus,&plane,&[e.id],&ei,&vi).is_some());
+            assert!(toroidal_rim(&torus,&wrong,&[e.id],&ei,&vi).is_none());
+        }
+        e.range.end=std::f64::consts::PI;
+        let ei=HashMap::from([(e.id,&e)]);
+        assert!(toroidal_rim(&torus,&plane,&[e.id],&ei,&vi).is_none());
     }
 
     #[test]
