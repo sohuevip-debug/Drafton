@@ -86,11 +86,11 @@ impl DrawingSheet {
                 }
             }
             svg.push_str(&format!(
-                r#"<g transform="translate({ox:.3} {oy:.3})"><rect x="0.5" y="0.5" width="{:.3}" height="{:.3}" fill="none" stroke="#b8b8b8" stroke-width="0.7"/>"#,
+                r##"<g transform="translate({ox:.3} {oy:.3})"><rect x="0.5" y="0.5" width="{:.3}" height="{:.3}" fill="none" stroke="#b8b8b8" stroke-width="0.7"/>"##,
                 cell_w - 1.0, cell_h - 1.0
             ));
             svg.push_str(&format!(
-                r#"<text x="12" y="20" font-family="sans-serif" font-size="12" fill="#333">{}</text>"#,
+                r##"<text x="12" y="20" font-family="sans-serif" font-size="12" fill="#333">{}</text>"##,
                 view.view.map(|v| v.label()).unwrap_or("工程视图")
             ));
             if min[0].is_finite() && min[1].is_finite() && max[0].is_finite() && max[1].is_finite() {
@@ -103,7 +103,7 @@ impl DrawingSheet {
                 let draw_h = span_y * scale;
                 let tx = (cell_w - draw_w) * 0.5 - min[0] * scale;
                 let ty = (cell_h - draw_h) * 0.5 + max[1] * scale;
-                svg.push_str(&format!(r#"<g transform="translate({tx:.6} {ty:.6}) scale({scale:.8} {-scale:.8})">"#));
+                let inverse_scale = -scale;\n                svg.push_str(&format!(r#"<g transform="translate({tx:.6} {ty:.6}) scale({scale:.8} {inverse_scale:.8})">"#));
                 for curve in &view.curves {
                     if curve.points.len() < 2 { continue; }
                     let (stroke, dash, stroke_width) = match curve.line_class {
@@ -126,7 +126,7 @@ impl DrawingSheet {
                 }
                 svg.push_str("</g>");
             } else {
-                svg.push_str(r#"<text x="12" y="42" font-family="sans-serif" font-size="10" fill="#888">无可绘制曲线</text>"#);
+                svg.push_str(r##"<text x="12" y="42" font-family="sans-serif" font-size="10" fill="#888">无可绘制曲线</text>"##);
             }
             svg.push_str("</g>");
         }
