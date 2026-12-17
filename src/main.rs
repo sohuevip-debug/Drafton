@@ -2083,6 +2083,78 @@ impl MyCadApp {
         }
     }
 
+
+    fn start_step_feature_recognition(&mut self) {
+        let Some(path) = self.current_file.clone() else {
+            self.feature_status = "请先打开一个 STEP B-Rep 文件，或通过“导入”载入 CAD-IR B-Rep。".into();
+            self.status = self.feature_status.clone();
+            return;
+        };
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        let is_step = lower.ends_with(".step") || lower.ends_with(".stp")
+            || lower.ends_with(".step.gz") || lower.ends_with(".stp.gz");
+        if !is_step {
+            self.feature_status = "当前模型没有 CAD-IR B-Rep；原生直接打开模式仅支持 STEP。其他格式请使用“导入”保留 CAD-IR B-Rep。".into();
+            self.status = self.feature_status.clone();
+            return;
+        }
+        if self.models.len() != 1 {
+            self.feature_status = "直接打开的 STEP 包含多个独立构件，当前 OCCT 路线没有可靠的 Quiddity Face→构件映射。请使用“导入”走 CAD-IR 路线，以按 Definition/Occurrence 分类识别。".into();
+            self.status = self.feature_status.clone();
+            self.log(self.feature_status.clone());
+            return;
+        }
+
+        self.feature_results.clear();
+        self.geometry_topology_results.clear();
+        self.feature_diagnostics.clear();
+        self.feature_highlight_models.clear();
+        self.active_feature_category = None;
+        self.feature_running = true;
+        self.feature_status = "正在读取 STEP B-Rep 并运行 Quiddity…".into();
+        self.status = self.feature_status.clone();
+
+        let (sender, receiver) = mpsc::channel();
+        self.feature_receiver = Some(receiver);
+        let worker = thread::Builder::new()
+            .name("drafton-step-feature-recognition".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut results = Vec::new();
+                let mut topology_results = Vec::new();
+                let mut diagnostics = Vec::new();
+                match feature_recognition::recognize_step_file(&path) {
+                    Ok(recognition) => {
+                        topology_results.push(ModelGeometryTopology {
+                            model_index: 0,
+                            summary: recognition.topology.clone(),
+                        });
+                        for feature in recognition.features {
+                            results.push(ModelRecognizedFeature {
+                                model_index: 0,
+                                feature,
+                            });
+                        }
+                        diagnostics = recognition.diagnostics;
+                    }
+                    Err(error) => diagnostics.push(error),
+                }
+                let _ = sender.send(FeatureRecognitionMessage::Completed {
+                    results,
+                    topology_results,
+                    diagnostics,
+                    elapsed: started.elapsed(),
+                });
+            });
+        if let Err(error) = worker {
+            self.feature_receiver = None;
+            self.feature_running = false;
+            self.feature_status = format!("无法启动 STEP 特征识别线程：{error}");
+            self.status = self.feature_status.clone();
+            self.log(self.feature_status.clone());
+        }
+    }
+
     fn poll_feature_recognition(&mut self, ctx: &egui::Context) {
         let received = match self.feature_receiver.as_ref() {
             Some(receiver) => receiver.try_recv(),
