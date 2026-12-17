@@ -700,57 +700,239 @@ fn recognize_topology_features_unchecked(
         transition_boundaries.entry(incident[1]).or_default().entry(incident[0]).or_default().push(edge);
     }
 
-    // Transition-face candidates are evidence-based, not asserted manufacturing
-    // intent. A toroidal face with at least two neighbours is a strong fillet
-    // candidate. A planar face between two non-parallel planar neighbours is a
-    // chamfer candidate; ambiguous cases are left unclassified.
+    // Keep analytic evidence separate from accepted manufacturing intent.
+    let transition_edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
+    let transition_vertices:HashMap<_,_>=brep.vertices.iter().map(|v|(v.id,v)).collect();
     for face in &brep.faces {
-        let neighbours: Vec<_> = face_neighbours.get(&face.id)
-            .into_iter().flatten().filter_map(|id| faces.get(id).copied()).collect();
-        if neighbours.len() < 2 { continue; }
+        let Some(boundaries)=transition_boundaries.get(&face.id) else{continue;};
+        let smooth: BTreeMap<_,_>=boundaries.iter()
+            .filter(|(_,edges)|!edges.is_empty()&&edges.iter().all(|e|edge_adjacencies.get(e)==Some(&crate::feature_recognition::EdgeAdjacencyKind::Smooth)))
+            .map(|(&id,edges)|(id,edges.clone())).collect();
         match &face.surface {
-            SurfaceGeometry::Torus { major_radius, minor_radius, .. } => {
-                if !major_radius.is_finite() || !minor_radius.is_finite() ||
-                    *minor_radius<=0.0 || *major_radius<=*minor_radius {continue;}
-                let Some(boundaries)=transition_boundaries.get(&face.id) else{continue;};
-                // A torus connecting two hosts with G1 on every shared edge
-                // is stronger evidence than the carrier alone. Sharp or
-                // unresolved seams must not be promoted to fillets.
-                if !two_smooth_hosts(boundaries,edge_adjacencies) {continue;}
-                features.push(TopoGeomFeature {
-                    kind: TopoGeomFeatureKind::FilletTransitionFace,
-                    entity_id: face.id, entity_kind: "Face",
-                    related_entity_ids: boundaries.keys().copied().collect(),
-                    detail: format!("圆环面 R={:.6}；两个相邻面均具有逐边 G1 光顺证据；仍为过渡候选，未确认加工用途", minor_radius),
-                });
-            }
-            SurfaceGeometry::Plane { normal, .. } => {
-                let adjacent_planes: Vec<_> = neighbours.iter()
-                    .filter_map(|other| surface_plane(&other.surface)).collect();
-                if neighbours.len() == 2 && adjacent_planes.len() == 2 {
-                    let n = normalized(normal.0);
-                    let non_parallel = n.is_some_and(|n| adjacent_planes.iter().any(|p| !parallel(n, p.normal, 1.0e-5)));
-                    let distinct_directions = adjacent_planes.iter().enumerate().any(|(i, a)| {
-                        adjacent_planes.iter().skip(i + 1).any(|b| !parallel(a.normal, b.normal, 1.0e-5))
-                    });
-                    let sharp_boundaries=transition_boundaries.get(&face.id)
-                        .is_some_and(|boundaries|two_consistent_sharp_hosts(boundaries,edge_adjacencies));
-                    if non_parallel && distinct_directions && sharp_boundaries {
-                        features.push(TopoGeomFeature {
-                            kind: TopoGeomFeatureKind::ChamferTransitionFace,
-                            entity_id: face.id, entity_kind: "Face",
-                            related_entity_ids: neighbours.iter().map(|item| item.id).collect(),
-                            detail: format!("平面过渡区连接 {} 个相互不平行的邻接面；作为倒角候选，需结合截面宽度进一步确认", neighbours.len()),
-                        });
-                    }
+            SurfaceGeometry::Torus{major_radius,minor_radius,..}=>{
+                if !major_radius.is_finite()||!minor_radius.is_finite()||*minor_radius<=0.0||*major_radius<=*minor_radius||
+                    !two_smooth_hosts(boundaries,edge_adjacencies){continue;}
+                let mut hosts=smooth.iter();
+                let Some((&a,ea))=hosts.next()else{continue;};
+                let Some((&b,eb))=hosts.next()else{continue;};
+                let (Some(ha),Some(hb))=(faces.get(&a),faces.get(&b))else{continue;};
+                if let (Some(ra),Some(rb))=(toroidal_rim(face,ha,ea,&transition_edges,&transition_vertices),
+                    toroidal_rim(face,hb,eb,&transition_edges,&transition_vertices)){
+                    let tol=face.tolerance.max(ha.tolerance).max(hb.tolerance).max(1.0e-8)*4.0;
+                    if length(sub(ra.center,rb.center))<=tol&&(ra.radius-rb.radius).abs()<=tol{continue;}
+                    features.push(TopoGeomFeature{kind:TopoGeomFeatureKind::FilletTransitionFace,entity_id:face.id,
+                        entity_kind:"Face",related_entity_ids:vec![a,b],
+                        detail:format!("圆环过渡 R={:.6}；两条闭合圆边链、恒定解析半径及两侧相切载体已复核；用途未定",minor_radius)});
                 }
             }
-            _ => {}
+            SurfaceGeometry::Cylinder{origin,axis,radius}=>{
+                if !radius.is_finite()||*radius<=0.0||!two_smooth_hosts(&smooth,edge_adjacencies){continue;}
+                let mut it=smooth.iter();
+                let Some((&a,ea))=it.next()else{continue;};
+                let Some((&b,eb))=it.next()else{continue;};
+                let (Some(ha),Some(hb))=(faces.get(&a),faces.get(&b))else{continue;};
+                let (Some(pa),Some(pb))=(surface_plane(&ha.surface),surface_plane(&hb.surface))else{continue;};
+                let Some(d)=normalized(axis.0)else{continue;};
+                let tol=face.tolerance.max(ha.tolerance).max(hb.tolerance).max(1.0e-8)*4.0;
+                if !tol.is_finite()||tol>=*radius*0.02||parallel(pa.normal,pb.normal,1.0e-6)||
+                    origin.0.iter().any(|v|!v.is_finite())||
+                    [pa,pb].iter().any(|p|p.origin.iter().any(|v|!v.is_finite())||
+                        dot(p.normal,d).abs()>1.0e-6||
+                        (dot(sub(origin.0,p.origin),p.normal).abs()-*radius).abs()>tol){continue;}
+                let (Some(la),Some(lb))=(straight_chain(ea,d,tol,&transition_edges,&transition_vertices),
+                    straight_chain(eb,d,tol,&transition_edges,&transition_vertices))else{continue;};
+                if !matched_spans(&la,&lb,tol)||!point_on_plane(la.origin,pa,tol)||!point_on_plane(lb.origin,pb,tol)||
+                    !cylinder_line_matches(la.origin,origin.0,d,*radius,tol)||
+                    !cylinder_line_matches(lb.origin,origin.0,d,*radius,tol)||
+                    !terminal_boundaries(boundaries,&[a,b],d,la.span,tol,&transition_edges,&transition_vertices){continue;}
+                features.push(TopoGeomFeature{kind:TopoGeomFeatureKind::FilletTransitionFace,entity_id:face.id,
+                    entity_kind:"Face",related_entity_ids:vec![a,b],
+                    detail:format!("圆柱圆角 R={:.6}；两条连续直线边链、双侧相切平面及轴向范围已复核；用途未定",radius)});
+            }
+            SurfaceGeometry::Plane{..}=>{
+                let Some(chamfer)=surface_plane(&face.surface)else{continue;};
+                let mut measured=Vec::new();
+                let candidates:Vec<_>=boundaries.iter().filter_map(|(&id,edges)|
+                    faces.get(&id).and_then(|host|surface_plane(&host.surface).map(|plane|(id,edges,*host,plane)))).collect();
+                for i in 0..candidates.len(){
+                    for j in i+1..candidates.len(){
+                        let (a,ea,ha,pa)=candidates[i];let (b,eb,hb,pb)=candidates[j];
+                        let pair=BTreeMap::from([(a,ea.clone()),(b,eb.clone())]);
+                        if !two_consistent_sharp_hosts(&pair,edge_adjacencies){continue;}
+                        let tol=face.tolerance.max(ha.tolerance).max(hb.tolerance).max(1.0e-8)*4.0;
+                        let Some(d)=normalized(cross(pa.normal,pb.normal))else{continue;};
+                        if !tol.is_finite()||parallel(pa.normal,pb.normal,1.0e-6)||
+                            parallel(chamfer.normal,pa.normal,1.0e-6)||parallel(chamfer.normal,pb.normal,1.0e-6)||
+                            dot(chamfer.normal,d).abs()>1.0e-6{continue;}
+                        let (Some(la),Some(lb))=(straight_chain(ea,d,tol,&transition_edges,&transition_vertices),
+                            straight_chain(eb,d,tol,&transition_edges,&transition_vertices))else{continue;};
+                        if !matched_spans(&la,&lb,tol)||
+                            !terminal_boundaries(boundaries,&[a,b],d,la.span,tol,&transition_edges,&transition_vertices){continue;}
+                        let Some((width,da,db,aa,ab))=chamfer_section(chamfer,pa,pb,&la,&lb,d,tol)else{continue;};
+                        measured.push(TopoGeomFeature{kind:TopoGeomFeatureKind::ChamferTransitionFace,entity_id:face.id,
+                            entity_kind:"Face",related_entity_ids:vec![a,b],
+                            detail:format!("平面倒角候选：截面斜宽 {:.6}；两侧退距 {:.6}/{:.6}；锐角 {:.3}°/{:.3}°；连续边链和端截面已复核",
+                                width,da,db,aa,ab)});
+                    }
+                }
+                // Multiple plausible host pairs are not a reliable chamfer.
+                if measured.len()==1 {features.extend(measured);}
+            }
+            _=>{}
         }
     }
 
     features.sort_by_key(|feature| (feature.kind, feature.entity_id, feature.related_entity_ids.clone()));
     features
+}
+
+type EdgeIndex<'a>=HashMap<TopologyId,&'a cad_ir::topology::BRepEdge>;
+type VertexIndex<'a>=HashMap<TopologyId,&'a cad_ir::topology::BRepVertex>;
+
+fn chain_connected(ids:&[TopologyId],edges:&EdgeIndex<'_>,closed:bool)->bool{
+    if ids.is_empty(){return false;}
+    let mut unique=BTreeSet::new();
+    let mut graph=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
+    for id in ids{
+        if !unique.insert(*id){return false;}
+        let Some(e)=edges.get(id)else{return false;};
+        match e.vertices.as_slice(){
+            [v] if e.is_closed&&ids.len()==1=>return closed&&graph.is_empty(),
+            [a,b] if a==b&&e.is_closed&&ids.len()==1=>return closed&&graph.is_empty(),
+            [a,b] if a!=b&&!e.is_closed=>{
+                graph.entry(*a).or_default().push(*b);graph.entry(*b).or_default().push(*a);
+            }
+            _=>return false,
+        }
+    }
+    let end_count=graph.values().filter(|v|v.len()==1).count();
+    if graph.values().any(|v|v.len()>2)||end_count!=if closed{0}else{2}{return false;}
+    let Some(&first)=graph.keys().next()else{return false;};
+    let mut pending=vec![first];let mut seen=BTreeSet::new();
+    while let Some(v)=pending.pop(){
+        if seen.insert(v){pending.extend(graph[&v].iter().copied());}
+    }
+    seen.len()==graph.len()
+}
+
+#[derive(Clone,Copy)]
+struct StraightChain{origin:[f64;3],span:[f64;2]}
+fn point_on_plane(p:[f64;3],plane:Plane,tol:f64)->bool{
+    p.iter().chain(plane.origin.iter()).all(|v|v.is_finite())&&dot(sub(p,plane.origin),plane.normal).abs()<=tol
+}
+fn cylinder_line_matches(p:[f64;3],o:[f64;3],d:[f64;3],r:f64,tol:f64)->bool{
+    (length(cross(sub(p,o),d))-r).abs()<=tol
+}
+fn straight_chain(ids:&[TopologyId],d:[f64;3],tol:f64,edges:&EdgeIndex<'_>,vertices:&VertexIndex<'_>)->Option<StraightChain>{
+    if !tol.is_finite()||tol<=0.0||!chain_connected(ids,edges,false){return None;}
+    let mut origin=None;let mut spans=Vec::new();
+    for id in ids{
+        let e=edges.get(id)?;
+        let CurveGeometry::Line{origin:line,direction}=&e.curve else{return None;};
+        if !e.tolerance.is_finite()||e.tolerance<0.0||e.tolerance>tol||!parallel(direction.0,d,1.0e-6)||
+            line.0.iter().any(|v|!v.is_finite()){return None;}
+        let p=vertices.get(&e.vertices[0])?.point.0;
+        let q=vertices.get(&e.vertices[1])?.point.0;
+        let reference=*origin.get_or_insert(p);
+        if [p,q].iter().any(|v|v.iter().any(|x|!x.is_finite())||
+            length(cross(sub(*v,reference),d))>tol||length(cross(sub(*v,line.0),d))>tol){return None;}
+        let (a,b)=(dot(p,d),dot(q,d));
+        if (a-b).abs()<=tol*2.0{return None;}
+        spans.push([a.min(b),a.max(b)]);
+    }
+    spans.sort_by(|a,b|a[0].total_cmp(&b[0]));
+    if spans.windows(2).any(|w|(w[0][1]-w[1][0]).abs()>tol){return None;}
+    Some(StraightChain{origin:origin?,span:[spans.first()?[0],spans.last()?[1]]})
+}
+fn matched_spans(a:&StraightChain,b:&StraightChain,tol:f64)->bool{
+    (a.span[0]-b.span[0]).abs()<=tol&&(a.span[1]-b.span[1]).abs()<=tol&&a.span[1]-a.span[0]>tol*100.0
+}
+fn terminal_boundaries(boundaries:&BTreeMap<TopologyId,Vec<TopologyId>>,hosts:&[TopologyId;2],
+    d:[f64;3],span:[f64;2],tol:f64,edges:&EdgeIndex<'_>,vertices:&VertexIndex<'_>)->bool{
+    // Other manifold neighbours may cap the transition at its two ends,
+    // but may not interrupt the lengthwise host chains.
+    for (&id,ids) in boundaries{
+        if hosts.contains(&id){continue;}
+        for edge_id in ids{
+            let Some(edge)=edges.get(edge_id)else{return false;};
+            if edge.vertices.is_empty(){return false;}
+            let mut side=None;
+            for v in &edge.vertices{
+                let Some(vertex)=vertices.get(v)else{return false;};
+                let z=dot(vertex.point.0,d);
+                let end=if (z-span[0]).abs()<=tol{0}else if (z-span[1]).abs()<=tol{1}else{return false;};
+                if side.is_some_and(|s|s!=end){return false;}
+                side=Some(end);
+            }
+            // End edges must lie in the section plane, not just end there.
+            match &edge.curve{
+                CurveGeometry::Line{direction,..} if normalized(direction.0).is_some_and(|v|dot(v,d).abs()<=1.0e-6)=>{},
+                CurveGeometry::Circle{axis,..} if parallel(axis.0,d,1.0e-6)=>{},
+                _=>return false,
+            }
+        }
+    }
+    true
+}
+fn chamfer_section(chamfer:Plane,a:Plane,b:Plane,la:&StraightChain,lb:&StraightChain,
+    d:[f64;3],tol:f64)->Option<(f64,f64,f64,f64,f64)>{
+    if !point_on_plane(la.origin,a,tol)||!point_on_plane(lb.origin,b,tol)||
+        !point_on_plane(la.origin,chamfer,tol)||!point_on_plane(lb.origin,chamfer,tol){return None;}
+    let delta=sub(lb.origin,la.origin);
+    let width=length(cross(delta,d));
+    let da=dot(sub(la.origin,b.origin),b.normal).abs()/length(cross(a.normal,b.normal));
+    let db=dot(sub(lb.origin,a.origin),a.normal).abs()/length(cross(a.normal,b.normal));
+    let aa=dot(chamfer.normal,a.normal).abs().clamp(0.0,1.0).acos().to_degrees();
+    let ab=dot(chamfer.normal,b.normal).abs().clamp(0.0,1.0).acos().to_degrees();
+    if [width,da,db].iter().any(|x|!x.is_finite()||*x<=tol*100.0)||
+        !aa.is_finite()||!ab.is_finite()||aa<=1.0e-4||ab<=1.0e-4{return None;}
+    Some((width,da,db,aa,ab))
+}
+
+#[derive(Clone,Copy)]
+struct CircleRim{center:[f64;3],radius:f64}
+fn toroidal_rim(face:&cad_ir::topology::BRepFace,host:&cad_ir::topology::BRepFace,ids:&[TopologyId],
+    edges:&EdgeIndex<'_>,vertices:&VertexIndex<'_>)->Option<CircleRim>{
+    let SurfaceGeometry::Torus{center,axis,major_radius,minor_radius}=&face.surface else{return None;};
+    let d=normalized(axis.0)?;
+    let tol=face.tolerance.max(host.tolerance).max(1.0e-8)*4.0;
+    if !tol.is_finite()||tol>=*minor_radius*0.02||center.0.iter().any(|v|!v.is_finite())||
+        !chain_connected(ids,edges,true){return None;}
+    let mut rim:Option<CircleRim>=None;let mut sweep=0.0;
+    for id in ids{
+        let e=edges.get(id)?;
+        let CurveGeometry::Circle{center:ec,axis:ea,radius}=&e.curve else{return None;};
+        if !e.tolerance.is_finite()||e.tolerance<0.0||e.tolerance>tol||!radius.is_finite()||*radius<=tol*100.0||
+            !parallel(ea.0,d,1.0e-6)||ec.0.iter().any(|v|!v.is_finite())||
+            !e.range.start.is_finite()||!e.range.end.is_finite(){return None;}
+        let r=*rim.get_or_insert(CircleRim{center:ec.0,radius:*radius});
+        if length(sub(ec.0,r.center))>tol||(*radius-r.radius).abs()>tol{return None;}
+        let angle=(e.range.end-e.range.start).abs();
+        if !angle.is_finite()||angle<=1.0e-8||angle>std::f64::consts::TAU+1.0e-6{return None;}
+        for id in &e.vertices{
+            let p=vertices.get(id)?.point.0;
+            let v=sub(p,ec.0);
+            if p.iter().any(|x|!x.is_finite())||dot(v,d).abs()>tol||(length(v)-*radius).abs()>tol{return None;}
+        }
+        sweep+=angle;
+    }
+    if (sweep-std::f64::consts::TAU).abs()>1.0e-6{return None;}
+    let r=rim?;let offset=sub(r.center,center.0);let z=dot(offset,d);
+    if length(cross(offset,d))>tol||((r.radius-*major_radius).hypot(z)-*minor_radius).abs()>tol{return None;}
+    match &host.surface{
+        SurfaceGeometry::Plane{..}=>{
+            let p=surface_plane(&host.surface)?;
+            if !parallel(p.normal,d,1.0e-6)||!point_on_plane(r.center,p,tol)||
+                (r.radius-*major_radius).abs()>tol||(z.abs()-*minor_radius).abs()>tol{return None;}
+        }
+        SurfaceGeometry::Cylinder{origin,axis,radius}=>{
+            if !radius.is_finite()||(*radius-r.radius).abs()>tol||!parallel(axis.0,d,1.0e-6)||
+                origin.0.iter().any(|v|!v.is_finite())||length(cross(sub(origin.0,r.center),d))>tol||
+                z.abs()>tol||((r.radius-*major_radius).abs()-*minor_radius).abs()>tol{return None;}
+        }
+        _=>return None,
+    }
+    Some(r)
 }
 
 fn two_smooth_hosts(
