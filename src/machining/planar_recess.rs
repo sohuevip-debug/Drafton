@@ -604,7 +604,15 @@ fn end_mouth_chamfer(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     let height=|p:[f64;3]|dot(sub(p,f.origin),f.normal)*sign;
     let outward=if end==0{-1.}else{1.};
     let low_height=height(lower[0].1);
-    if low_height<=200.*t||low_height>=a.depth-200.*t{return None;}
+    if !low_height.is_finite()||low_height<=200.*t||low_height>=a.depth-200.*t{return None;}
+    let blend_plane=plane(g,blend)?;
+    // The underlying carrier must agree with all four real trim vertices,
+    // not merely have a plausible AAG label or the right endpoint IDs.
+    if lower.iter().chain(upper.iter()).any(|v|
+        !near(dot(sub(v.1,blend_plane.origin),blend_plane.normal),0.,t)){return None;}
+    if dot(blend_plane.normal,cross_axis).abs()>1e-6||
+        dot(blend_plane.normal,axis).abs()<=1e-6||
+        dot(blend_plane.normal,f.normal).abs()<=1e-6{return None;}
     for i in 0..2{
         if !near(dot(sub(lower[i].1,f.origin),axis),station,t)||
             (dot(sub(upper[i].1,f.origin),axis)-station)*outward<=t||
@@ -1537,8 +1545,8 @@ mod tests{
         for (id,y) in [(4,0),(5,8)]{
             builder.face(id,[0.,1.,0.],&[xz(y,0,4,0,3)]);
         }
-        builder.face(7,[0.,-1.,1.],&[vec![[0,0,3],[4,0,3],[4,-1,4],[0,-1,4]]]);
-        builder.face(8,[0.,1.,1.],&[vec![[0,8,3],[4,8,3],[4,9,4],[0,9,4]]]);
+        builder.face(7,[0.,1.,1.],&[vec![[0,0,3],[4,0,3],[4,-1,4],[0,-1,4]]]);
+        builder.face(8,[0.,-1.,1.],&[vec![[0,8,3],[4,8,3],[4,9,4],[0,9,4]]]);
         builder.face(6,[0.,0.,1.],&[xy(-2,6,-3,11,4),xy(0,4,-1,9,4)]);
         builder.face(10,[1.,0.,0.],&[yz(-2,-3,11,-2,4)]);
         builder.face(11,[1.,0.,0.],&[yz(6,-3,11,-2,4)]);
@@ -1569,6 +1577,14 @@ mod tests{
             [2,3,4,5,6,7,8].into_iter().map(TopologyId).collect());
         // Missing one independent transition cannot certify the longer rim.
         assert!(inspect(&g,&features[..1]).is_none());
+        let mut bad_carrier=b.clone();
+        bad_carrier.faces.iter_mut().find(|f|f.id==TopologyId(7)).unwrap().surface=
+            SurfaceGeometry::Plane{origin:Point3([0.,0.,3.]),normal:Direction3([0.,-1.,1.])};
+        if let Ok(mut bad_g)=BrepAag::index(&bad_carrier){
+            bad_g.set_dihedrals(&labels,DihedralSource::Occt);
+            let fold=FoldedAag::from_native_transitions(Arc::new(bad_g.clone()),&features);
+            assert!(folded_candidates(&bad_carrier,&bad_g,&fold,1.).iter().all(|f|f.entity_id!=TopologyId(1)));
+        }
         let corner=g.shared_edges(TopologyId(7),TopologyId(2))[0];
         let mut wrong=labels.clone();wrong.insert(corner,Convex);
         g.set_dihedrals(&wrong,DihedralSource::Occt);
