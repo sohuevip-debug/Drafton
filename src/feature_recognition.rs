@@ -186,6 +186,8 @@ pub struct TransitionBoundaryChain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeatureRelationKind {
     PatternMember,
+    FilletChainMember,
+    FilletGroupMember,
     CoaxialHoleAxis,
     TurnedStepProfile,
 }
@@ -193,7 +195,9 @@ pub enum FeatureRelationKind {
 impl FeatureRelationKind {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::PatternMember => "组合成员",
+            Self::PatternMember => "阵列成员",
+            Self::FilletChainMember => "圆角链成员",
+            Self::FilletGroupMember => "圆角组成员",
             Self::CoaxialHoleAxis => "同轴孔组",
             Self::TurnedStepProfile => "同轴阶梯轮廓",
         }
@@ -262,9 +266,74 @@ pub struct GeometryTopologySummary {
     pub connected_face_regions: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuiddityRecordRole {
+    Feature,
+    SupportingEvidence,
+    Refusal,
+    Unknown,
+}
+
+fn quiddity_record_role(family: &str, record: &Value) -> QuiddityRecordRole {
+    match family {
+        "step_levels" | "risers" | "repeating_radial_profiles" =>
+            QuiddityRecordRole::SupportingEvidence,
+        "section_recess_source_refusals" => QuiddityRecordRole::Refusal,
+        "section_recesses" if record.get("reason").is_some() =>
+            QuiddityRecordRole::Refusal,
+        "countersinks" | "holes" | "double_d_bores" | "bosses"
+        | "polygonal_bosses" | "polygonal_stock" | "channels" | "slots"
+        | "rectangular_blind_slots" | "round_bottom_blind_slots" | "grooves"
+        | "flats" | "pockets" | "prismatic_pockets" | "edge_open_circular_pockets"
+        | "edge_open_prismatic_recesses" | "section_recesses" | "pads"
+        | "circular_face_patterns" | "turned_steps" | "chamfers"
+        | "oriented_chamfers" | "angled_steps" | "paired_ramp_steps"
+        | "gusset_ribs" | "through_steps" | "internal_bevels" | "local_steps"
+        | "oblique_through_steps" | "polygonal_oblique_through_steps"
+        | "circular_blind_steps" | "passages" | "oriented_slots" | "blends"
+        | "fillets" | "plates" | "turned_bodies" | "thin_wall_bodies"
+        | "interior_voids" | "freeform_surfaces" | "sheet_metal_bodies"
+        | "modelled_threads" | "helical_springs" | "hole_patterns"
+        | "gusset_rib_patterns" | "slot_patterns" | "pocket_patterns"
+        | "oriented_slot_patterns" | "section_recess_patterns"
+        | "fillet_chains" | "fillet_groups" =>
+            QuiddityRecordRole::Feature,
+        _ => QuiddityRecordRole::Unknown,
+    }
+}
+
+fn member_relation_kind(family: &str) -> Option<FeatureRelationKind> {
+    match family {
+        "fillet_chains" => Some(FeatureRelationKind::FilletChainMember),
+        "fillet_groups" => Some(FeatureRelationKind::FilletGroupMember),
+        "hole_patterns" | "gusset_rib_patterns" | "slot_patterns"
+        | "pocket_patterns" | "oriented_slot_patterns" | "section_recess_patterns" =>
+            Some(FeatureRelationKind::PatternMember),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SupportingEvidenceRecord {
+    pub evidence_index: usize,
+    pub family_record_index: usize,
+    pub family: String,
+    pub record: Value,
+    pub defining_face_indices: Vec<usize>,
+    pub constituent_face_indices: Vec<usize>,
+    pub host_face_indices: Vec<usize>,
+    pub instance_face_group_indices: Vec<Vec<usize>>,
+    pub defining_faces: Vec<TopologyId>,
+    pub constituent_faces: Vec<TopologyId>,
+    pub host_faces: Vec<TopologyId>,
+    pub instance_face_groups: Vec<Vec<TopologyId>>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BRepRecognition {
     pub features: Vec<RecognizedFeature>,
+    /// Evidence-only records (levels, risers, radial profiles) kept separate from features.
+    pub supporting_evidence: Vec<SupportingEvidenceRecord>,
     pub topology: GeometryTopologySummary,
     pub diagnostics: Vec<String>,
     pub face_count: usize,
