@@ -2317,8 +2317,11 @@ impl MyCadApp {
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
-        let count = self.feature_highlight_models.len();
-        self.status = format!("{}：高亮 {} 个构件", category.label(), count);
+        let count = self.feature_highlight_models.len()
+            + self.feature_highlight_face_ids.len()
+            + self.feature_highlight_edge_ids.keys().map(|(model_index, _)| *model_index)
+                .collect::<std::collections::HashSet<_>>().len();
+        self.status = format!("{}：高亮 {} 个构件/实体集合", category.label(), count);
     }
 
     fn clear_feature_highlights(&mut self) {
@@ -2439,6 +2442,9 @@ impl MyCadApp {
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
         self.feature_highlight_edge_ids.clear();
+        if !edge_ids.is_empty() {
+            self.display_mode = DisplayMode::ShadedWithEdges;
+        }
         if edge_ids.is_empty() && face_ids.is_empty() {
             self.feature_highlight_models.insert(model_index);
         } else {
