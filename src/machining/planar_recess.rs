@@ -1155,6 +1155,66 @@ mod tests{
         let mut duplicate=outer.clone();duplicate.push(outer[0]);
         assert!(!source_wire_cycle(&b,&g,&duplicate));
     }
+    #[test]
+    fn folded_chamfer_pocket_requires_two_real_end_walls_and_one_inner_loop(){
+        use std::sync::Arc;
+        use crate::topology::aag_fold::FoldedAag;
+        use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
+        use EdgeAdjacencyKind::{Concave,Convex};
+        let mut builder=Builder::new();
+        builder.face(1,[0.,0.,1.],&[xy(1,3,0,8,0)]);
+        builder.face(2,[1.,0.,0.],&[yz(0,0,8,1,3)]);
+        builder.face(3,[1.,0.,0.],&[yz(4,0,8,1,3)]);
+        builder.face(7,[1.,0.,1.],&[vec![[0,0,1],[1,0,0],[1,8,0],[0,8,1]]]);
+        builder.face(8,[-1.,0.,1.],&[vec![[3,0,0],[4,0,1],[4,8,1],[3,8,0]]]);
+        for (id,y) in [(4,0),(5,8)]{
+            builder.face(id,[0.,1.,0.],&[vec![[0,y,3],[0,y,1],[1,y,0],[3,y,0],[4,y,1],[4,y,3]]]);
+        }
+        builder.face(6,[0.,0.,1.],&[xy(-2,6,-2,10,3),xy(0,4,0,8,3)]);
+        builder.face(10,[1.,0.,0.],&[yz(-2,-2,10,-2,3)]);
+        builder.face(11,[1.,0.,0.],&[yz(6,-2,10,-2,3)]);
+        builder.face(12,[0.,1.,0.],&[xz(-2,-2,6,-2,3)]);
+        builder.face(13,[0.,1.,0.],&[xz(10,-2,6,-2,3)]);
+        builder.face(14,[0.,0.,1.],&[xy(-2,6,-2,10,-2)]);
+        let b=builder.finish();let mut g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let interior=[1,2,3,4,5,7,8];
+        let labels:BTreeMap<_,_>=g.edges().iter().map(|(&id,e)|{
+            let kind=if e.faces.iter().all(|f|interior.contains(&f.0)){Concave}else{Convex};
+            (id,kind)
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let features:Vec<_>=[(7,2),(8,3)].into_iter().map(|(face,wall)|TopoGeomFeature{
+            kind:TopoGeomFeatureKind::ChamferTransitionFace,entity_id:TopologyId(face),entity_kind:"Face",
+            related_entity_ids:vec![TopologyId(1),TopologyId(wall)],detail:String::new()}).collect();
+        let inspect=|g:&BrepAag|{
+            let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+            folded_candidates(&b,g,&fold,1.).into_iter().find(|f|f.entity_id==TopologyId(1)).unwrap()
+        };
+        let hit=inspect(&g);
+        assert!(hit.detail.contains("真实封闭端壁验证 2/2"));
+        assert!(hit.detail.contains("同一入口面完整真实内环已验证"));
+        assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),
+            [2,3,4,5,6,7,8].into_iter().map(TopologyId).collect());
+        let end_edge=g.shared_edges(TopologyId(4),TopologyId(2))[0];
+        let mut wrong=labels.clone();wrong.insert(end_edge,Convex);
+        g.set_dihedrals(&wrong,DihedralSource::Occt);
+        let hit=inspect(&g);
+        assert!(hit.detail.contains("真实封闭端壁验证 1/2"));
+        assert!(!hit.detail.contains("同一入口面完整真实内环已验证"));
+        assert!(!hit.related_entity_ids.contains(&TopologyId(4)));
+        // A geometrically closed boundary classified as an outer wire
+        // must never establish an inner-mouth witness.
+        let mut wrong_b=b.clone();
+        let face=wrong_b.faces.iter_mut().find(|f|f.id==TopologyId(6)).unwrap();
+        face.wire_roles[1]=WireRole::Outer;
+        if let Ok(mut wrong_g)=BrepAag::index(&wrong_b){
+            wrong_g.set_dihedrals(&labels,DihedralSource::Occt);
+            let fold=FoldedAag::from_native_transitions(Arc::new(wrong_g.clone()),&features);
+            assert!(folded_candidates(&wrong_b,&wrong_g,&fold,1.).iter().all(|f|
+                !f.detail.contains("同一入口面完整真实内环已验证")));
+        }
+    }
     fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
     fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
         let mut b=Builder::new();
