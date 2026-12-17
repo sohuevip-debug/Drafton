@@ -320,9 +320,18 @@ pub fn project_occt_views_with_source(
             0.02 / unit_scale_to_mm,
             0.08,
         ).map_err(|error| format!("{} native OCCT HLR failed: {error}", view.label()))?;
+        if native.source_edge_count != edge_sources.len()
+            || native.source_face_count != face_sources.len()
+        {
+            return Err(format!(
+                "{} OCCT source traversal mismatch: native has {} Edges / {} Faces, CAD-IR identity map has {} Edges / {} Faces; refusing positional ID mapping.",
+                view.label(), native.source_edge_count, native.source_face_count,
+                edge_sources.len(), face_sources.len(),
+            ));
+        }
         let mut segment_counts = BTreeMap::<ProjectionSource, usize>::new();
-        let mut curves = Vec::with_capacity(native.len());
-        for curve in native {
+        let mut curves = Vec::with_capacity(native.curves.len());
+        for curve in native.curves {
             let source = match curve.source_kind {
                 occt_hlr::SourceKind::Edge => ProjectionSource::Edge(*edge_sources.get(curve.source_index)
                     .ok_or_else(|| format!("OCCT HLR returned out-of-range Edge source index {}.", curve.source_index))?),
