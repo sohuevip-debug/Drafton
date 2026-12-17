@@ -3,7 +3,7 @@
 //! A relation is not proof of machining order or intent.
 use std::collections::{BTreeMap,BTreeSet};
 use cad_ir::topology::TopologyId;
-use crate::brep_aag::{BrepAag,DihedralSource,SurfaceKind};
+use crate::brep_aag::{BrepAag,DihedralSource,SurfaceKind,EdgeTopology};
 use crate::feature_recognition::SupportingEvidenceRecord;
 use crate::aag_rules::RecessFloorCandidate;
 
@@ -79,8 +79,9 @@ fn indices_match(g:&BrepAag,ids:&[TopologyId],indices:&[usize])->bool{
     ids.len()==indices.len()&&ids.iter().zip(indices).all(|(&id,&i)|g.face_index(id)==Some(i))
 }
 fn key(g:&BrepAag,family:Family,def:&[TopologyId],parts:&[TopologyId],hosts:&[TopologyId],bottom:&[TopologyId])->Option<InstanceKey>{
+    let host_count=hosts.len();
     let defining=sorted_unique(def);let constituent=sorted_unique(parts);let hosts=sorted_unique(hosts);let bottom=sorted_unique(bottom);
-    if defining.is_empty()||defining.len()!=def.len()||constituent.len()!=parts.len()||
+    if defining.is_empty()||defining.len()!=def.len()||constituent.len()!=parts.len()||hosts.len()!=host_count||
         defining.iter().any(|id|constituent.contains(id)||hosts.contains(id))||
         constituent.iter().any(|id|hosts.contains(id))||
         bottom.iter().any(|id|!defining.contains(id)&&!constituent.contains(id)){return None;}
@@ -91,13 +92,34 @@ fn key(g:&BrepAag,family:Family,def:&[TopologyId],parts:&[TopologyId],hosts:&[To
     for id in &all{
         let n=g.nodes().get(id)?;
         if !n.closed_solid||n.solids!=anchor.solids||n.shells!=anchor.shells||
-            n.analytic.is_none()||!n.tolerance.is_finite()||n.tolerance<0.0||g.has_ambiguous_boundary(*id){return None;}
+            n.analytic.is_none()||!n.tolerance.is_finite()||n.tolerance<0.0||g.face_edges(*id).is_empty()||
+            g.face_edges(*id).iter().any(|e|!matches!(g.edges()[e].topology,EdgeTopology::Manifold|EdgeTopology::Seam)){return None;}
     }
     if g.subgraph_components(&all).len()!=1{return None;}
     Some(InstanceKey{family,solid,defining,constituent,hosts,bottom})
 }
 fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     let family=Family::parse(&r.family)?;
+    // Typed producer contract: reject malformed records rather than treating
+    // arbitrary face sets as valid instances. Dimensions remain evidence.
+    let d=&r.defining_faces;let p=&r.constituent_faces;let h=&r.host_faces;
+    let types=|ids:&[TopologyId],kind:SurfaceKind|ids.iter().all(|id|g.nodes().get(id).is_some_and(|n|n.surface==kind));
+    let valid=match family{
+        Family::BoreWall|Family::ShaftWall=>d.len()==1&&p.is_empty()&&h.is_empty()&&types(d,SurfaceKind::Cylinder),
+        Family::ConicalBlind|Family::Countersink|Family::CompoundBlind=>{
+            let expected=if family==Family::CompoundBlind{3}else{2};
+            d.len()==expected&&p.is_empty()&&h.is_empty()&&types(&d[..1],SurfaceKind::Cylinder)&&types(&d[1..],SurfaceKind::Cone)
+        }
+        Family::Counterbore|Family::SteppedBore=>d.len()>=2&&p.len()+1==d.len()&&h.is_empty()&&
+            types(d,SurfaceKind::Cylinder)&&types(p,SurfaceKind::Plane),
+        Family::SteppedShaft=>d.len()>=2&&p.len()==d.len()+1&&h.is_empty()&&types(d,SurfaceKind::Cylinder)&&types(p,SurfaceKind::Plane),
+        Family::RectangularRing=>d.len()==1&&p.len()==2&&h.len()==2&&types(d,SurfaceKind::Cylinder)&&types(p,SurfaceKind::Plane)&&types(h,SurfaceKind::Cylinder),
+        Family::ExternalTaper=>d.len()==1&&p.is_empty()&&(1..=2).contains(&h.len())&&types(d,SurfaceKind::Cone)&&types(h,SurfaceKind::Cylinder),
+        Family::VRecess=>d.len()==2&&p.is_empty()&&h.len()==2&&types(d,SurfaceKind::Cone)&&types(h,SurfaceKind::Cylinder),
+        Family::RoundRecess|Family::InternalRoundRecess=>d.len()==1&&p.is_empty()&&h.len()==2&&types(d,SurfaceKind::Torus)&&types(h,SurfaceKind::Cylinder),
+        Family::ParallelWallRecess=>false,
+    };
+    if !valid||!r.record.is_object(){return None;}
     if !indices_match(g,&r.defining_faces,&r.defining_face_indices)||
         !indices_match(g,&r.constituent_faces,&r.constituent_face_indices)||
         !indices_match(g,&r.host_faces,&r.host_face_indices)||
@@ -134,7 +156,7 @@ fn insert(map:&mut BTreeMap<InstanceKey,Instance>,v:Instance,duplicates:&mut usi
 }
 fn contains(parent:&Instance,child:&Instance,p:&BTreeSet<TopologyId>,c:&BTreeSet<TopologyId>)->bool{
     use Family::*;
-    if parent.inconsistent_duplicate||child.inconsistent_duplicate||p.len()<=c.len()||
+    if parent.key.solid!=child.key.solid||parent.inconsistent_duplicate||child.inconsistent_duplicate||p.len()<=c.len()||
         !c.is_subset(p)||!child.key.hosts.iter().all(|id|p.contains(id)||parent.key.hosts.contains(id)){return false;}
     matches!((parent.key.family,child.key.family),
         (ConicalBlind|Countersink|CompoundBlind|Counterbore|SteppedBore,BoreWall)|
@@ -201,6 +223,52 @@ mod tests{
             hosts:ids(hosts),bottom:Vec::new()},parameters:serde_json::json!({"diameter_mm":4.0}),
             evidence:vec![0],inconsistent_duplicate:false}
     }
+    fn graph()->BrepAag{
+        use cad_ir::topology::{BRepTopology,BRepFace,BRepEdge,BRepWire,BRepShell,BRepSolid,CurveGeometry,SurfaceGeometry,Point3,Direction3,Orientation,ParameterRange,WireRole};
+        let ids=[1u64,2,3];
+        let wires=vec![
+            BRepWire{id:TopologyId(21),edges:vec![TopologyId(10),TopologyId(11)],edge_uses:Vec::new(),is_closed:true},
+            BRepWire{id:TopologyId(22),edges:vec![TopologyId(10),TopologyId(12)],edge_uses:Vec::new(),is_closed:true},
+            BRepWire{id:TopologyId(23),edges:vec![TopologyId(11),TopologyId(12)],edge_uses:Vec::new(),is_closed:true},
+        ];
+        let faces=ids.iter().map(|&i|BRepFace{id:TopologyId(i),wires:vec![TopologyId(i+20)],wire_roles:vec![WireRole::Outer],
+            edge_curves:Vec::new(),uv_bounds:None,u_periodic:false,v_periodic:false,
+            surface:if i==1{SurfaceGeometry::Cylinder{origin:Point3([0.0;3]),axis:Direction3([0.0,0.0,1.0]),radius:2.0}}
+                else if i==2{SurfaceGeometry::Cone{origin:Point3([0.0;3]),axis:Direction3([0.0,0.0,1.0]),semi_angle:0.5}}
+                else{SurfaceGeometry::Plane{origin:Point3([0.0;3]),normal:Direction3([0.0,0.0,1.0])}},
+            orientation:Orientation::Forward,tolerance:1.0e-7,material_index:None}).collect();
+        let edges=(10..13).map(|id|BRepEdge{id:TopologyId(id),vertices:Vec::new(),
+            curve:CurveGeometry::Line{origin:Point3([0.0;3]),direction:Direction3([1.0,0.0,0.0])},
+            range:ParameterRange{start:0.0,end:1.0},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:false}).collect();
+        let brep=BRepTopology{vertices:Vec::new(),edges,wires,faces,loops:Vec::new(),coedges:Vec::new(),
+            shells:vec![BRepShell{id:TopologyId(40),faces:ids.into_iter().map(TopologyId).collect(),is_closed:true}],
+            solids:vec![BRepSolid{id:TopologyId(41),shells:vec![TopologyId(40)]}],
+            regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()};
+        BrepAag::index(&brep).unwrap()
+    }
+    fn record(family:&str,faces:Vec<TopologyId>,indices:Vec<usize>,evidence_index:usize)->SupportingEvidenceRecord{
+        SupportingEvidenceRecord{evidence_index,family_record_index:0,family:family.into(),
+            record:serde_json::json!({"diameter_mm":4.0}),
+            defining_face_indices:indices,constituent_face_indices:Vec::new(),host_face_indices:Vec::new(),
+            instance_face_group_indices:Vec::new(),defining_faces:faces,constituent_faces:Vec::new(),
+            host_faces:Vec::new(),instance_face_groups:Vec::new()}
+    }
+    #[test]
+    fn inventory_checks_source_indices_roles_and_relation_budget(){
+        let g=graph();
+        let wall=record("native_bore_wall",vec![TopologyId(1)],vec![0],0);
+        let blind=record("native_conical_blind",vec![TopologyId(1),TopologyId(2)],vec![0,1],1);
+        let wrong=record("native_bore_wall",vec![TopologyId(1)],vec![2],2);
+        let wrong_surface=record("native_conical_blind",vec![TopologyId(1),TopologyId(3)],vec![0,2],3);
+        let inventory=build(&g,&[wall.clone(),blind.clone(),wrong,wrong_surface],&[],1.0,100);
+        assert_eq!(inventory.instances.len(),2);assert_eq!(inventory.rejected,2);
+        assert_eq!(inventory.relations.len(),1);assert_eq!(inventory.relations[0].kind,RelationKind::Contains);
+        let parent=&inventory.instances[inventory.relations[0].a];
+        assert_eq!(parent.key.bottom,vec![TopologyId(2)]);
+        let no_relations=build(&g,&[wall,blind],&[],1.0,0);
+        assert_eq!(no_relations.instances.len(),2);assert!(!no_relations.relations_complete);
+        assert!(no_relations.relations.is_empty());
+    }
     #[test]
     fn known_parent_contains_component_but_not_unrelated_overlap(){
         let p=instance(Family::SteppedShaft,&[1,2,3],&[4,5],&[]);
@@ -208,6 +276,8 @@ mod tests{
         assert!(contains(&p,&c,&p.owned(),&c.owned()));
         let other=instance(Family::SteppedBore,&[2],&[],&[]);
         assert!(!contains(&p,&other,&p.owned(),&other.owned()));
+        let mut cross=c.clone();cross.key.solid=TopologyId(999);
+        assert!(!contains(&p,&cross,&p.owned(),&cross.owned()));
         let wrong=instance(Family::RectangularRing,&[2],&[4,5],&[1,9]);
         assert!(!contains(&p,&wrong,&p.owned(),&wrong.owned()));
     }
