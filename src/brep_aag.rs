@@ -3,17 +3,84 @@
 //! One undirected arc per distinct face pair; all source edges retain identity.
 //! No tessellation, world-coordinate copies, or external graph dependencies.
 use std::collections::{BTreeMap,BTreeSet,HashMap};
-use cad_ir::topology::{BRepTopology,BRepFace,BRepEdge,BRepVertex,BRepWire,TopologyId};
+use cad_ir::topology::{BRepTopology,BRepFace,BRepEdge,BRepVertex,BRepWire,TopologyId,SurfaceGeometry,CurveGeometry,WireRole};
 use crate::feature_recognition::EdgeAdjacencyKind;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum DihedralSource { Unclassified, Occt, Legacy }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum EdgeTopology { Unreferenced, Boundary, Seam, Manifold, NonManifold, Ambiguous }
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub enum SurfaceKind { Plane,Cylinder,Cone,Sphere,Torus,BSpline,Other }
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub enum CurveKind { Line,Circle,Ellipse,BSpline,Other }
+
+/// Analytic carrier only. Normal is a geometric direction, not a material-side
+/// claim. Dimensions remain in the native definition's units.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub enum AnalyticSurface {
+    Plane{origin:[f64;3],normal:[f64;3]},
+    Cylinder{origin:[f64;3],axis:[f64;3],radius:f64},
+    Cone{origin:[f64;3],axis:[f64;3],semi_angle:f64},
+    Sphere{center:[f64;3],radius:f64},
+    Torus{center:[f64;3],axis:[f64;3],major_radius:f64,minor_radius:f64},
+}
+fn finite(v:[f64;3])->bool{v.iter().all(|x|x.is_finite())}
+fn unit(v:[f64;3])->Option<[f64;3]>{
+    let n=v[0].hypot(v[1]).hypot(v[2]);
+    (n.is_finite()&&n>1.0e-14).then(||v.map(|x|x/n))
+}
+fn positive(x:f64)->bool{x.is_finite()&&x>0.0}
+fn surface_attributes(s:&SurfaceGeometry)->(SurfaceKind,Option<AnalyticSurface>){
+    match s{
+        SurfaceGeometry::Plane{origin,normal}=>(SurfaceKind::Plane,unit(normal.0).filter(|_|finite(origin.0))
+            .map(|normal|AnalyticSurface::Plane{origin:origin.0,normal})),
+        SurfaceGeometry::Cylinder{origin,axis,radius}=>(SurfaceKind::Cylinder,unit(axis.0)
+            .filter(|_|finite(origin.0)&&positive(*radius))
+            .map(|axis|AnalyticSurface::Cylinder{origin:origin.0,axis,radius:*radius})),
+        SurfaceGeometry::Cone{origin,axis,semi_angle}=>(SurfaceKind::Cone,unit(axis.0)
+            .filter(|_|finite(origin.0)&&semi_angle.is_finite()&&semi_angle.abs()>1.0e-8&&semi_angle.abs()<std::f64::consts::FRAC_PI_2)
+            .map(|axis|AnalyticSurface::Cone{origin:origin.0,axis,semi_angle:*semi_angle})),
+        SurfaceGeometry::Sphere{center,radius}=>(SurfaceKind::Sphere,(finite(center.0)&&positive(*radius))
+            .then_some(AnalyticSurface::Sphere{center:center.0,radius:*radius})),
+        SurfaceGeometry::Torus{center,axis,major_radius,minor_radius}=>(SurfaceKind::Torus,unit(axis.0)
+            .filter(|_|finite(center.0)&&positive(*minor_radius)&&major_radius.is_finite()&&*major_radius>*minor_radius)
+            .map(|axis|AnalyticSurface::Torus{center:center.0,axis,major_radius:*major_radius,minor_radius:*minor_radius})),
+        SurfaceGeometry::BSpline(_)=>(SurfaceKind::BSpline,None),
+        SurfaceGeometry::Other{..}=>(SurfaceKind::Other,None),
+    }
+}
+fn curve_attributes(e:&BRepEdge)->(CurveKind,bool){
+    let (kind,valid)=match &e.curve{
+        CurveGeometry::Line{origin,direction}=>(CurveKind::Line,finite(origin.0)&&unit(direction.0).is_some()),
+        CurveGeometry::Circle{center,axis,radius}=>(CurveKind::Circle,finite(center.0)&&unit(axis.0).is_some()&&positive(*radius)),
+        CurveGeometry::Ellipse{center,axis,major_radius,minor_radius}=>(CurveKind::Ellipse,
+            finite(center.0)&&unit(axis.0).is_some()&&positive(*minor_radius)&&major_radius.is_finite()&&*major_radius>=*minor_radius),
+        CurveGeometry::BSpline(_)=>(CurveKind::BSpline,false),
+        CurveGeometry::Other{..}=>(CurveKind::Other,false),
+    };
+    (kind,valid&&e.range.start.is_finite()&&e.range.end.is_finite()&&e.range.end>e.range.start&&
+        e.tolerance.is_finite()&&e.tolerance>=0.0)
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct TrimAttribute{
+    pub outer:usize,pub inner:usize,pub unknown:usize,pub open:usize,
+}
+impl TrimAttribute{
+    fn add(&mut self,role:WireRole,closed:bool){
+        match role{WireRole::Outer=>self.outer+=1,WireRole::Inner=>self.inner+=1,WireRole::Unknown=>self.unknown+=1}
+        if !closed{self.open+=1;}
+    }
+    pub fn has_one_closed_outer(&self)->bool{self.outer==1&&self.unknown==0&&self.open==0}
+}
 #[derive(Clone,Debug)]
 pub struct FaceAttribute {
     pub tolerance:f64,
     pub periodic:[bool;2],
+    pub surface:SurfaceKind,
+    pub analytic:Option<AnalyticSurface>,
+    pub trim:TrimAttribute,
+    pub closed_solid:bool,
     pub shells:Vec<TopologyId>,
     pub solids:Vec<TopologyId>,
 }
@@ -24,6 +91,8 @@ pub struct EdgeAttribute {
     pub uses:BTreeMap<TopologyId,usize>,
     pub tolerance:f64,
     pub closed:bool,
+    pub curve:CurveKind,
+    pub analytic_valid:bool,
 }
 #[derive(Clone,Debug)]
 pub struct BrepAag {
@@ -58,9 +127,11 @@ impl BrepAag {
             vertex_indices.len()!=brep.vertices.len()||wire_indices.len()!=brep.wires.len(){
             return Err("Duplicate source topology ID".into());
         }
-        let mut nodes:BTreeMap<_,_>=brep.faces.iter().map(|f|(f.id,FaceAttribute{
-            tolerance:f.tolerance,periodic:[f.u_periodic,f.v_periodic],shells:Vec::new(),solids:Vec::new()
-        })).collect();
+        let mut nodes:BTreeMap<_,_>=brep.faces.iter().map(|f|{
+            let (surface,analytic)=surface_attributes(&f.surface);
+            (f.id,FaceAttribute{tolerance:f.tolerance,periodic:[f.u_periodic,f.v_periodic],surface,analytic,
+                trim:TrimAttribute::default(),closed_solid:false,shells:Vec::new(),solids:Vec::new()})
+        }).collect();
         let mut shell_solids=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
         for solid in &brep.solids{
             for &shell in &solid.shells{shell_solids.entry(shell).or_default().push(solid.id);}
@@ -72,27 +143,40 @@ impl BrepAag {
                 if let Some(solids)=shell_solids.get(&shell.id){node.solids.extend(solids.iter().copied());}
             }
         }
-        for node in nodes.values_mut(){node.shells.sort_unstable();node.shells.dedup();node.solids.sort_unstable();node.solids.dedup();}
+        let closed_shells:BTreeSet<_>=brep.shells.iter().filter(|s|s.is_closed).map(|s|s.id).collect();
+        let closed_solids:BTreeSet<_>=brep.solids.iter().filter(|s|!s.shells.is_empty()&&s.shells.iter().all(|id|closed_shells.contains(id)))
+            .map(|s|s.id).collect();
+        for node in nodes.values_mut(){
+            node.shells.sort_unstable();node.shells.dedup();node.solids.sort_unstable();node.solids.dedup();
+            node.closed_solid=node.shells.len()==1&&node.solids.len()==1&&closed_shells.contains(&node.shells[0])&&closed_solids.contains(&node.solids[0]);
+        }
         let coedges:HashMap<_,_>=brep.coedges.iter().map(|e|(e.id,e)).collect();
         let mut loops=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
         for boundary in &brep.loops{
             if !nodes.contains_key(&boundary.face){return Err("Loop face missing".into());}
+            nodes.get_mut(&boundary.face).ok_or("Loop face missing")?.trim.add(boundary.role,boundary.is_closed);
             let ids=loops.entry(boundary.face).or_default();
             for coedge_id in &boundary.coedges{
                 ids.push(coedges.get(coedge_id).ok_or("Loop coedge missing")?.edge);
             }
         }
-        let mut edges:BTreeMap<_,_>=brep.edges.iter().map(|e|(e.id,EdgeAttribute{
-            faces:Vec::new(),topology:EdgeTopology::Unreferenced,uses:BTreeMap::new(),tolerance:e.tolerance,closed:e.is_closed
-        })).collect();
+        let mut edges:BTreeMap<_,_>=brep.edges.iter().map(|e|{
+            let (curve,analytic_valid)=curve_attributes(e);
+            (e.id,EdgeAttribute{faces:Vec::new(),topology:EdgeTopology::Unreferenced,uses:BTreeMap::new(),
+                tolerance:e.tolerance,closed:e.is_closed,curve,analytic_valid})
+        }).collect();
         // Match CAD-IR incidence's union of wires, loops and p-curves, but
         // count actual uses only from the most authoritative representation.
         // Indexed traversal avoids repeated linear searches of wires/coedges.
         let mut ambiguous=BTreeSet::new();
         for face in &brep.faces{
             let mut wire_uses=Vec::new();
-            for wire_id in &face.wires{
+            for (index,wire_id) in face.wires.iter().enumerate(){
                 let wire=brep.wires.get(*wire_indices.get(wire_id).ok_or("Missing face wire")?).ok_or("Wire index invalid")?;
+                if !loops.contains_key(&face.id){
+                    let role=face.wire_roles.get(index).copied().unwrap_or(WireRole::Unknown);
+                    nodes.get_mut(&face.id).ok_or("Wire face missing")?.trim.add(role,wire.is_closed);
+                }
                 if wire.edge_uses.is_empty(){wire_uses.extend(wire.edges.iter().copied());}
                 else{wire_uses.extend(wire.edge_uses.iter().map(|e|e.edge));}
             }
@@ -182,6 +266,10 @@ impl BrepAag {
     pub fn has_ambiguous_boundary(&self,face:TopologyId)->bool{
         self.face_edges(face).iter().any(|e|self.edges.get(e).is_some_and(|a|matches!(a.topology,EdgeTopology::NonManifold|EdgeTopology::Ambiguous)))
     }
+    /// Raw incidence, including edges excluded from the reliable graph.
+    pub fn touches(&self,a:TopologyId,b:TopologyId)->bool{
+        self.face_edges(a).iter().any(|e|self.edge_faces(*e).contains(&b))
+    }
     pub fn shared_edges(&self,a:TopologyId,b:TopologyId)->&[TopologyId]{
         self.pairs.get(&(a.min(b),a.max(b))).map_or(&[][..],Vec::as_slice)
     }
@@ -239,6 +327,25 @@ mod tests{
             faces:vec![face(1,vec![TopologyId(20)],true),face(2,vec![TopologyId(21)],false),
                 face(3,vec![TopologyId(22)],false),face(4,Vec::new(),false)],
             loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()}
+    }
+    #[test]
+    fn semantic_carrier_never_claims_invalid_geometry(){
+        let mut brep=fixture();
+        brep.faces[0].surface=SurfaceGeometry::Cylinder{origin:Point3([0.0;3]),axis:Direction3([0.0,0.0,2.0]),radius:3.0};
+        let g=BrepAag::index(&brep).unwrap();
+        assert_eq!(g.nodes()[&TopologyId(1)].analytic,Some(AnalyticSurface::Cylinder{
+            origin:[0.0;3],axis:[0.0,0.0,1.0],radius:3.0}));
+        assert_eq!(g.nodes()[&TopologyId(1)].surface,SurfaceKind::Cylinder);
+        assert_eq!(g.nodes()[&TopologyId(1)].trim.open,1);
+        assert_eq!(g.edges()[&TopologyId(10)].curve,CurveKind::Line);
+        assert!(g.edges()[&TopologyId(10)].analytic_valid);
+        brep.faces[0].surface=SurfaceGeometry::Cylinder{origin:Point3([0.0;3]),axis:Direction3([0.0;3]),radius:3.0};
+        brep.edges[0].range.end=0.0;
+        let g=BrepAag::index(&brep).unwrap();
+        assert_eq!(g.nodes()[&TopologyId(1)].analytic,None);
+        assert!(!g.edges()[&TopologyId(10)].analytic_valid);
+        assert!(g.touches(TopologyId(1),TopologyId(3)));
+        assert!(g.shared_edges(TopologyId(1),TopologyId(3)).is_empty());
     }
     #[test]
     fn checked_build_rejects_duplicate_topology_ids(){
