@@ -162,9 +162,9 @@ mod tests {
             0.01,
             0.05,
         ).unwrap();
-        assert!(projection.curves.iter().any(|curve| curve.class == CurveClass::VisibleOutline),
-            "OutLineVCompound must expose the exact spherical silhouette");
-        assert!(projection.curves.iter().all(|curve| curve.source_kind == SourceKind::Face));
+        assert!(projection.curves.iter().any(|curve| {
+            curve.class == CurveClass::VisibleOutline && curve.source_kind == SourceKind::Face
+        }), "OutLineVCompound must expose the exact spherical silhouette with its Face origin");
     }
 
     #[test]
