@@ -182,6 +182,47 @@ pub fn analyze_topology_only(brep: &BRepTopology) -> GeometryTopologySummary {
     summarize_raw_cad_ir_topology(brep)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeAdjacencyKind {
+    Convex,
+    Concave,
+    Smooth,
+    Unknown,
+}
+
+/// Per-edge dihedral classification from Quiddity's exact B-rep kernel.
+/// Edge indices are mapped back through the unchanged CAD-IR edge order.
+pub fn classify_brep_adjacencies(
+    brep: &BRepTopology,
+    unit_scale_to_mm: f64,
+) -> Result<BTreeMap<TopologyId, EdgeAdjacencyKind>, String> {
+    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
+        return Err("单位未确认，不能运行依赖几何公差的凸凹/相切判定。".into());
+    }
+    let built = build_haecceity_part(brep, unit_scale_to_mm)?;
+    let edge_faces = built.part.edge_faces();
+    let mut result = BTreeMap::new();
+    for (edge_index, adjacent) in edge_faces.iter().enumerate() {
+        let Some(source_edge) = brep.edges.get(edge_index) else { continue };
+        let unique = adjacent.iter().copied().collect::<BTreeSet<_>>();
+        if unique.len() != 2 {
+            continue;
+        }
+        let mut pair = unique.into_iter();
+        let Some(a) = pair.next() else { continue };
+        let Some(b) = pair.next() else { continue };
+        let kind = match built.part.arc(a, b) {
+            Some(BrepArc::Convex) => EdgeAdjacencyKind::Convex,
+            Some(BrepArc::Concave) => EdgeAdjacencyKind::Concave,
+            Some(BrepArc::Smooth) => EdgeAdjacencyKind::Smooth,
+            Some(BrepArc::Unknown) | None => EdgeAdjacencyKind::Unknown,
+            _ => EdgeAdjacencyKind::Unknown,
+        };
+        result.insert(source_edge.id, kind);
+    }
+    Ok(result)
+}
+
 /// Run Quiddity on one CAD-IR B-Rep definition. The caller must supply a verified
 /// conversion from the definition's native length unit to millimetres.
 pub fn recognize_brep(
