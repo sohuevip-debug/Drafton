@@ -723,6 +723,44 @@ mod tests {
     }
 
     #[test]
+    fn topology_inventory_includes_vertices_and_body_hierarchy() {
+        use cad_ir::topology::{
+            BRepBody, BRepBodyKind, BRepCompound, BRepRegion, BRepShell, BRepSolid, BRepVertex,
+        };
+        let mut brep = empty_brep();
+        brep.vertices.push(BRepVertex {
+            id: TopologyId(1),
+            point: Point3([1.0, 2.0, 3.0]),
+            tolerance: 1.0e-7,
+        });
+        brep.shells.push(BRepShell {
+            id: TopologyId(2), faces: Vec::new(), is_closed: false,
+        });
+        brep.solids.push(BRepSolid {
+            id: TopologyId(3), shells: vec![TopologyId(2)],
+        });
+        brep.regions.push(BRepRegion {
+            id: TopologyId(4), outer_shell: TopologyId(2), void_shells: Vec::new(),
+        });
+        brep.bodies.push(BRepBody {
+            id: TopologyId(5), kind: BRepBodyKind::Sheet,
+            regions: vec![TopologyId(4)], shells: vec![TopologyId(2)],
+        });
+        brep.compounds.push(BRepCompound {
+            id: TopologyId(6), solids: vec![TopologyId(3)],
+            shells: vec![TopologyId(2)], faces: Vec::new(),
+        });
+        let features = recognize_topology_features_unchecked(&brep, &BTreeMap::new());
+        for kind in [
+            TopoGeomFeatureKind::Vertex, TopoGeomFeatureKind::Shell,
+            TopoGeomFeatureKind::Solid, TopoGeomFeatureKind::Region,
+            TopoGeomFeatureKind::Body, TopoGeomFeatureKind::Compound,
+        ] {
+            assert!(features.iter().any(|feature| feature.kind == kind));
+        }
+    }
+
+    #[test]
     fn checked_topology_recognition_rejects_duplicate_entity_ids() {
         use cad_ir::topology::{BRepEdge, BRepVertex, CurveGeometry, Direction3, ParameterRange};
         let mut brep = empty_brep();
