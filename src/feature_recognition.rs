@@ -1,0 +1,623 @@
+//! Draftwright/Quiddity B-Rep feature recognition adapter.
+//!
+//! This adapter consumes only CAD-IR B-Rep topology. TriangleMesh and faceted-only
+//! representations are deliberately excluded. Geometry is converted into Haecceity's
+//! immutable B-Rep model while preserving CAD-IR face order and stable topology IDs.
+
+use std::collections::{BTreeSet, HashMap};
+
+use cad_ir::topology::{
+    BRepCoedge, BRepFace, BRepLoop, BRepShell, BRepTopology, BRepWire, Curve2D,
+    CurveGeometry, Orientation, Point3, SurfaceGeometry, TopologyId,
+};
+use serde_json::Value;
+
+use quiddity::kernel::brep::{Edge, Face, Loop, Part, Pcurve, Solid};
+use quiddity::kernel::geom::{self, Curve, Frame, Surface};
+use quiddity::kernel::nurbs::{NurbsCurve, NurbsSurface};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FeatureCategory {
+    Holes,
+    Shafts,
+    Slots,
+    Pockets,
+    Bosses,
+    EdgeTreatments,
+    Patterns,
+    Other,
+}
+
+impl FeatureCategory {
+    pub const ALL: [Self; 8] = [
+        Self::Holes,
+        Self::Shafts,
+        Self::Slots,
+        Self::Pockets,
+        Self::Bosses,
+        Self::EdgeTreatments,
+        Self::Patterns,
+        Self::Other,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Holes => "孔类",
+            Self::Shafts => "轴类",
+            Self::Slots => "槽类",
+            Self::Pockets => "型腔类",
+            Self::Bosses => "凸台/台阶",
+            Self::EdgeTreatments => "倒角/圆角",
+            Self::Patterns => "阵列/重复",
+            Self::Other => "薄壁/其他",
+        }
+    }
+
+    pub fn from_family(family: &str) -> Self {
+        match family {
+            "holes" | "countersinks" | "double_d_bores" | "circular_blind_steps"
+            | "modelled_threads" => Self::Holes,
+
+            "turned_steps" | "turned_bodies" | "cylindrical_profiles" | "flats"
+            | "grooves" | "annular_grooves" | "face_grooves" | "round_grooves"
+            | "tapers" | "v_grooves" | "helical_springs" => Self::Shafts,
+
+            "slots" | "oriented_slots" | "rectangular_blind_slots"
+            | "round_bottom_blind_slots" | "semicircular_blind_slots"
+            | "channels" | "v_channels" | "rectangular_through_notches" => Self::Slots,
+
+            "pockets" | "prismatic_pockets" | "edge_open_circular_pockets"
+            | "edge_open_prismatic_recesses" | "section_recesses"
+            | "section_passages" | "passages" | "prismatic_through_cuts"
+            | "interior_voids" => Self::Pockets,
+
+            "bosses" | "polygonal_bosses" | "polygonal_stock" | "pads"
+            | "through_steps" | "local_steps" | "angled_steps" | "paired_ramp_steps"
+            | "oblique_through_steps" | "polygonal_oblique_through_steps"
+            | "step_levels" | "risers" | "gusset_ribs" | "plates" => Self::Bosses,
+
+            "chamfers" | "oriented_chamfers" | "internal_bevels" | "fillets"
+            | "blends" | "fillet_chains" | "fillet_groups" => Self::EdgeTreatments,
+
+            "hole_patterns" | "slot_patterns" | "pocket_patterns"
+            | "circular_face_patterns" | "repeating_radial_profiles"
+            | "gusset_rib_patterns" => Self::Patterns,
+
+            _ => Self::Other,
+        }
+    }
+}
+
+pub fn family_label(family: &str) -> &'static str {
+    match family {
+        "holes" => "孔",
+        "countersinks" => "沉头/锥孔",
+        "double_d_bores" => "双D孔",
+        "hole_patterns" => "孔阵列",
+        "modelled_threads" => "实体螺纹",
+        "turned_bodies" => "回转体/轴",
+        "turned_steps" => "阶梯轴",
+        "cylindrical_profiles" => "圆柱轮廓",
+        "grooves" | "annular_grooves" | "round_grooves" | "face_grooves" => "环槽/沟槽",
+        "tapers" => "锥度",
+        "slots" | "oriented_slots" => "槽",
+        "rectangular_blind_slots" => "矩形盲槽",
+        "round_bottom_blind_slots" => "圆底盲槽",
+        "semicircular_blind_slots" => "半圆槽",
+        "slot_patterns" => "槽阵列",
+        "pockets" | "prismatic_pockets" => "型腔",
+        "edge_open_circular_pockets" => "开放圆形型腔",
+        "edge_open_prismatic_recesses" => "开放棱柱凹腔",
+        "pocket_patterns" => "型腔阵列",
+        "bosses" | "polygonal_bosses" => "凸台",
+        "pads" => "凸垫",
+        "through_steps" | "local_steps" | "angled_steps" | "step_levels" => "台阶",
+        "chamfers" | "oriented_chamfers" => "倒角",
+        "fillets" | "blends" | "fillet_chains" | "fillet_groups" => "圆角/过渡",
+        "gusset_ribs" | "gusset_rib_patterns" => "筋板",
+        "plates" => "板件",
+        "thin_wall_bodies" => "薄壁体",
+        "sheet_metal_bodies" => "钣金体",
+        "freeform_surfaces" => "自由曲面",
+        "helical_springs" => "螺旋弹簧",
+        _ => family,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RecognizedFeature {
+    pub family: String,
+    pub category: FeatureCategory,
+    pub parameters: Value,
+    pub defining_faces: Vec<TopologyId>,
+    pub constituent_faces: Vec<TopologyId>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BRepRecognition {
+    pub features: Vec<RecognizedFeature>,
+    pub diagnostics: Vec<String>,
+    pub face_count: usize,
+}
+
+/// Run Quiddity on one CAD-IR B-Rep definition. The caller must supply a verified
+/// conversion from the definition's native length unit to millimetres.
+pub fn recognize_brep(
+    brep: &BRepTopology,
+    unit_scale_to_mm: f64,
+) -> Result<BRepRecognition, String> {
+    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
+        return Err("源长度单位未知或无效，拒绝按猜测单位执行 B-Rep 特征识别".into());
+    }
+
+    let built = build_haecceity_part(brep, unit_scale_to_mm)?;
+    let evidence = quiddity::evidence_with(
+        &built.part,
+        false,
+        &quiddity::RecognitionOptions::default(),
+    )
+    .map_err(|error| format!("Quiddity B-Rep 识别失败：{error}"))?;
+
+    let face_ids: Vec<_> = brep.faces.iter().map(|face| face.id).collect();
+    let mut result = BRepRecognition {
+        features: Vec::new(),
+        diagnostics: built.diagnostics,
+        face_count: evidence.face_count,
+    };
+
+    for record in evidence.features {
+        // Refusals are diagnostic evidence, not accepted feature detections.
+        if record.family.contains("refusal") || record.record.get("reason").is_some() {
+            continue;
+        }
+        let defining_faces = map_face_indices(&record.defining_faces, &face_ids);
+        let constituent_faces = map_face_indices(&record.constituent_faces, &face_ids);
+        result.features.push(RecognizedFeature {
+            family: record.family.to_string(),
+            category: FeatureCategory::from_family(record.family),
+            parameters: record.record,
+            defining_faces,
+            constituent_faces,
+        });
+    }
+
+    if !evidence.rejected_candidates.is_empty() {
+        result.diagnostics.push(format!(
+            "Quiddity 拒绝了 {} 个候选特征；这些候选不会计入识别结果。",
+            evidence.rejected_candidates.len()
+        ));
+    }
+    if let Some(complete) = evidence.complete {
+        if !complete {
+            result.diagnostics.push("Quiddity 报告本次识别未完整完成，请检查识别器失败记录。".into());
+        }
+    }
+    for failure in evidence.failures {
+        result.diagnostics.push(format!("识别器局部失败：{failure:?}"));
+    }
+    if result.features.is_empty() {
+        result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
+    }
+    Ok(result)
+}
+
+struct BuiltPart {
+    part: Part,
+    diagnostics: Vec<String>,
+}
+
+fn map_face_indices(indices: &[usize], face_ids: &[TopologyId]) -> Vec<TopologyId> {
+    let mut ids: Vec<_> = indices.iter().filter_map(|index| face_ids.get(*index).copied()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, String> {
+    if brep.faces.is_empty() || brep.edges.is_empty() {
+        return Err("CAD-IR B-Rep 缺少 Face 或 Edge，不能建立 Quiddity 识别输入。".into());
+    }
+
+    let vertex_indices: HashMap<_, _> = brep.vertices.iter().enumerate()
+        .map(|(index, vertex)| (vertex.id, index)).collect();
+    let vertex_points: HashMap<_, _> = brep.vertices.iter()
+        .map(|vertex| (vertex.id, scale_point(vertex.point, scale))).collect();
+    let edge_indices: HashMap<_, _> = brep.edges.iter().enumerate()
+        .map(|(index, edge)| (edge.id, index)).collect();
+    let coedges: HashMap<_, _> = brep.coedges.iter()
+        .map(|coedge| (coedge.id, coedge)).collect();
+    let wires: HashMap<_, _> = brep.wires.iter()
+        .map(|wire| (wire.id, wire)).collect();
+    let shells: HashMap<_, _> = brep.shells.iter()
+        .map(|shell| (shell.id, shell)).collect();
+
+    let mut diagnostics = Vec::new();
+    let mut edges = Vec::with_capacity(brep.edges.len());
+    let mut synthetic_vertex = brep.vertices.len();
+
+    for source in &brep.edges {
+        let curve = convert_curve(&source.curve, scale)
+            .map_err(|error| format!("Edge {}：{error}", source.id.0))?;
+        if !source.range.is_valid() {
+            return Err(format!("Edge {} 的参数范围无效。", source.id.0));
+        }
+        let (start_vertex, end_vertex, start, end) = match source.vertices.as_slice() {
+            [only] => {
+                let index = *vertex_indices.get(only)
+                    .ok_or_else(|| format!("Edge {} 引用了不存在的 Vertex {}。", source.id.0, only.0))?;
+                let point = *vertex_points.get(only)
+                    .ok_or_else(|| format!("Edge {} 的 Vertex 坐标不可用。", source.id.0))?;
+                (index, index, point, point)
+            }
+            [first, second] => {
+                let first_index = *vertex_indices.get(first)
+                    .ok_or_else(|| format!("Edge {} 引用了不存在的 Vertex {}。", source.id.0, first.0))?;
+                let first_point = *vertex_points.get(first)
+                    .ok_or_else(|| format!("Edge {} 的起点坐标不可用。", source.id.0))?;
+                if source.is_closed {
+                    (first_index, first_index, first_point, first_point)
+                } else {
+                    let second_index = *vertex_indices.get(second)
+                        .ok_or_else(|| format!("Edge {} 引用了不存在的 Vertex {}。", source.id.0, second.0))?;
+                    let second_point = *vertex_points.get(second)
+                        .ok_or_else(|| format!("Edge {} 的终点坐标不可用。", source.id.0))?;
+                    (first_index, second_index, first_point, second_point)
+                }
+            }
+            [] => {
+                let first = synthetic_vertex;
+                synthetic_vertex += 1;
+                if source.is_closed {
+                    let point = curve.value(source.range.start);
+                    (first, first, point, point)
+                } else {
+                    let second = synthetic_vertex;
+                    synthetic_vertex += 1;
+                    (first, second, curve.value(source.range.start), curve.value(source.range.end))
+                }
+            }
+            _ => return Err(format!("Edge {} 拥有超过两个端点，无法无损映射。", source.id.0)),
+        };
+
+        let same_sense = match source.orientation {
+            Orientation::Forward => true,
+            Orientation::Reversed => false,
+            _ => return Err(format!("Edge {} 的方向不是 Forward/Reversed。", source.id.0)),
+        };
+        let samples = (0..=16).map(|step| {
+            let t = source.range.start
+                + (source.range.end - source.range.start) * (step as f64 / 16.0);
+            curve.value(t)
+        }).collect::<Vec<_>>();
+        if samples.iter().any(|point| point.iter().any(|value| !value.is_finite())) {
+            return Err(format!("Edge {} 的曲线采样产生非有限坐标。", source.id.0));
+        }
+        edges.push(Edge::new(
+            curve,
+            start,
+            end,
+            (start_vertex, end_vertex),
+            same_sense,
+            samples,
+        ));
+    }
+
+    let mut faces = Vec::with_capacity(brep.faces.len());
+    for source in &brep.faces {
+        let surface = convert_surface(&source.surface, scale, &mut diagnostics)
+            .map_err(|error| format!("Face {}：{error}", source.id.0))?;
+        let loops = convert_face_loops(source, brep, &edge_indices, &coedges, &wires)?;
+        let mut face = Face::new(surface, loops);
+        face.reversed = matches!(source.orientation, Orientation::Reversed);
+
+        // Preserve analytic straight p-curves where available. Other p-curve kinds
+        // remain represented by their exact 3D edge and owning surface; we do not
+        // invent a spline control polygon from sampled points.
+        for edge_curve in &source.edge_curves {
+            if let (Some(edge_index), Curve2D::Line { origin, direction }) =
+                (edge_indices.get(&edge_curve.edge), &edge_curve.curve)
+            {
+                face.pcurves.push((*edge_index, Pcurve::Line {
+                    point: origin.0,
+                    dir: direction.0,
+                }));
+            }
+        }
+        faces.push(face);
+    }
+
+    let face_indices: HashMap<_, _> = brep.faces.iter().enumerate()
+        .map(|(index, face)| (face.id, index)).collect();
+    let mut solid_face_sets: Vec<Vec<usize>> = Vec::new();
+
+    if !brep.solids.is_empty() {
+        for solid in &brep.solids {
+            let mut members = BTreeSet::new();
+            for shell_id in &solid.shells {
+                let shell = shells.get(shell_id)
+                    .ok_or_else(|| format!("Solid {} 引用了不存在的 Shell {}。", solid.id.0, shell_id.0))?;
+                for face_id in &shell.faces {
+                    let index = *face_indices.get(face_id)
+                        .ok_or_else(|| format!("Shell {} 引用了不存在的 Face {}。", shell_id.0, face_id.0))?;
+                    members.insert(index);
+                }
+            }
+            if !members.is_empty() {
+                solid_face_sets.push(members.into_iter().collect());
+            }
+        }
+    } else if !brep.regions.is_empty() {
+        for region in &brep.regions {
+            let mut members = BTreeSet::new();
+            for shell_id in std::iter::once(&region.outer_shell).chain(region.void_shells.iter()) {
+                let shell = shells.get(shell_id)
+                    .ok_or_else(|| format!("Region {} 引用了不存在的 Shell {}。", region.id.0, shell_id.0))?;
+                for face_id in &shell.faces {
+                    let index = *face_indices.get(face_id)
+                        .ok_or_else(|| format!("Shell {} 引用了不存在的 Face {}。", shell_id.0, face_id.0))?;
+                    members.insert(index);
+                }
+            }
+            if !members.is_empty() {
+                solid_face_sets.push(members.into_iter().collect());
+            }
+        }
+    } else if brep.shells.len() == 1 && brep.shells[0].is_closed {
+        let members = brep.shells[0].faces.iter()
+            .filter_map(|id| face_indices.get(id).copied()).collect::<Vec<_>>();
+        if !members.is_empty() {
+            solid_face_sets.push(members);
+        }
+    }
+
+    if solid_face_sets.is_empty() {
+        return Err("B-Rep 没有可确认的闭合 Solid/Region；Quiddity 加工特征识别需要有效实体。".into());
+    }
+
+    let mut solids = Vec::with_capacity(solid_face_sets.len());
+    for (solid_index, members) in solid_face_sets.into_iter().enumerate() {
+        for face_index in &members {
+            if faces[*face_index].solid.replace(solid_index).is_some() {
+                return Err(format!("Face {} 同时属于多个 Solid，拒绝猜测实体归属。", brep.faces[*face_index].id.0));
+            }
+        }
+        solids.push(Solid::new(members));
+    }
+
+    Ok(BuiltPart {
+        part: Part::new(faces, edges, solids),
+        diagnostics,
+    })
+}
+
+fn convert_face_loops(
+    face: &BRepFace,
+    brep: &BRepTopology,
+    edge_indices: &HashMap<TopologyId, usize>,
+    coedges: &HashMap<TopologyId, &BRepCoedge>,
+    wires: &HashMap<TopologyId, &BRepWire>,
+) -> Result<Vec<Loop>, String> {
+    let explicit: Vec<&BRepLoop> = brep.loops.iter().filter(|item| item.face == face.id).collect();
+    let mut result = Vec::new();
+
+    if !explicit.is_empty() {
+        for boundary in explicit {
+            let mut uses = Vec::with_capacity(boundary.coedges.len());
+            for coedge_id in &boundary.coedges {
+                let coedge = coedges.get(coedge_id)
+                    .ok_or_else(|| format!("Loop {} 引用了不存在的 Coedge {}。", boundary.id.0, coedge_id.0))?;
+                uses.push((
+                    *edge_indices.get(&coedge.edge)
+                        .ok_or_else(|| format!("Coedge {} 引用了不存在的 Edge {}。", coedge.id.0, coedge.edge.0))?,
+                    orientation_forward(coedge.orientation)?,
+                ));
+            }
+            if !uses.is_empty() {
+                result.push(Loop::new(uses));
+            }
+        }
+    } else {
+        for wire_id in &face.wires {
+            let wire = wires.get(wire_id)
+                .ok_or_else(|| format!("Face {} 引用了不存在的 Wire {}。", face.id.0, wire_id.0))?;
+            let mut uses = Vec::new();
+            if !wire.edge_uses.is_empty() {
+                for edge_use in &wire.edge_uses {
+                    uses.push((
+                        *edge_indices.get(&edge_use.edge)
+                            .ok_or_else(|| format!("Wire {} 引用了不存在的 Edge {}。", wire.id.0, edge_use.edge.0))?,
+                        orientation_forward(edge_use.orientation)?,
+                    ));
+                }
+            } else {
+                for edge_id in &wire.edges {
+                    let edge = brep.edges.iter().find(|item| item.id == *edge_id)
+                        .ok_or_else(|| format!("Wire {} 引用了不存在的 Edge {}。", wire.id.0, edge_id.0))?;
+                    uses.push((
+                        *edge_indices.get(edge_id)
+                            .ok_or_else(|| format!("Edge {} 未建立索引。", edge_id.0))?,
+                        orientation_forward(edge.orientation)?,
+                    ));
+                }
+            }
+            if !uses.is_empty() {
+                result.push(Loop::new(uses));
+            }
+        }
+    }
+
+    if result.is_empty() {
+        return Err(format!("Face {} 没有可供识别的闭合边界环。", face.id.0));
+    }
+    Ok(result)
+}
+
+fn orientation_forward(orientation: Orientation) -> Result<bool, String> {
+    match orientation {
+        Orientation::Forward => Ok(true),
+        Orientation::Reversed => Ok(false),
+        _ => Err("拓扑边界使用了 Internal/External 方向，不能无损映射。".into()),
+    }
+}
+
+fn convert_surface(
+    source: &SurfaceGeometry,
+    scale: f64,
+    diagnostics: &mut Vec<String>,
+) -> Result<Surface, String> {
+    Ok(match source {
+        SurfaceGeometry::Plane { origin, normal } => {
+            Surface::Plane { frame: frame_for_axis(scale_point(*origin, scale), normal.0)? }
+        }
+        SurfaceGeometry::Cylinder { origin, axis, radius } => Surface::Cylinder {
+            frame: frame_for_axis(scale_point(*origin, scale), axis.0)?,
+            radius: radius * scale,
+        },
+        // CAD-IR's cone descriptor currently omits the reference radius required by
+        // Haecceity's analytic cone carrier. Keep it opaque instead of fabricating one.
+        SurfaceGeometry::Cone { .. } => {
+            diagnostics.push("圆锥面保留为不透明曲面：当前 CAD-IR 描述没有 Quiddity 所需的参考半径，锥孔/沉头识别可能不完整。".into());
+            Surface::Other { kind: "CAD-IR cone without reference radius" }
+        }
+        SurfaceGeometry::Sphere { center, radius } => Surface::Sphere {
+            frame: Frame::new(scale_point(*center, scale), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            radius: radius * scale,
+        },
+        SurfaceGeometry::Torus { center, axis, major_radius, minor_radius } => Surface::Torus {
+            frame: frame_for_axis(scale_point(*center, scale), axis.0)?,
+            major: major_radius * scale,
+            minor: minor_radius * scale,
+        },
+        SurfaceGeometry::BSpline(spline) => {
+            let knots_u = expand_knots(&spline.u_knots, &spline.u_multiplicities)?;
+            let knots_v = expand_knots(&spline.v_knots, &spline.v_multiplicities)?;
+            let control_points = spline.control_points.iter().map(|row| {
+                row.iter().map(|point| scale_point(*point, scale)).collect::<Vec<_>>()
+            }).collect::<Vec<_>>();
+            let rows = control_points.len();
+            let columns = control_points.first().map_or(0, Vec::len);
+            let weights = if spline.weights.is_empty() {
+                vec![vec![1.0; columns]; rows]
+            } else {
+                spline.weights.clone()
+            };
+            let surface = NurbsSurface::new(
+                spline.u_degree as usize,
+                spline.v_degree as usize,
+                control_points,
+                weights,
+                knots_u,
+                knots_v,
+            ).ok_or_else(|| "NURBS 曲面数据无法无损转换为 Quiddity 曲面。".to_string())?;
+            Surface::Freeform { kind: "BSpline", surface: Box::new(surface) }
+        }
+        SurfaceGeometry::Other { type_name } => {
+            diagnostics.push(format!("曲面类型 '{}' 作为不透明曲面传递，相关加工特征可能无法识别。", type_name));
+            Surface::Other { kind: "CAD-IR other surface" }
+        }
+    })
+}
+
+fn convert_curve(source: &CurveGeometry, scale: f64) -> Result<Curve, String> {
+    Ok(match source {
+        CurveGeometry::Line { origin, direction } => Curve::Line {
+            origin: scale_point(*origin, scale),
+            dir: scale_vector(direction.0, scale),
+        },
+        CurveGeometry::Circle { center, axis, radius } => Curve::Circle {
+            frame: frame_for_axis(scale_point(*center, scale), axis.0)?,
+            radius: radius * scale,
+        },
+        CurveGeometry::Ellipse { center, axis, major_radius, minor_radius } => Curve::Ellipse {
+            frame: frame_for_axis(scale_point(*center, scale), axis.0)?,
+            major: major_radius * scale,
+            minor: minor_radius * scale,
+        },
+        CurveGeometry::BSpline(spline) => {
+            let knots = expand_knots(&spline.knots, &spline.multiplicities)?;
+            let control_points = spline.control_points.iter()
+                .map(|point| scale_point(*point, scale)).collect::<Vec<_>>();
+            let weights = if spline.weights.is_empty() {
+                vec![1.0; control_points.len()]
+            } else {
+                spline.weights.clone()
+            };
+            let curve = NurbsCurve::new(
+                spline.degree as usize,
+                control_points,
+                weights,
+                knots,
+            ).ok_or_else(|| "NURBS 曲线数据无法无损转换为 Quiddity 曲线。".to_string())?;
+            Curve::Nurbs(curve)
+        }
+        CurveGeometry::Other { type_name } => {
+            return Err(format!("不支持的三维边曲线类型：{type_name}。为避免错误识别，不用直线近似替代。"));
+        }
+    })
+}
+
+fn expand_knots(knots: &[f64], multiplicities: &[u32]) -> Result<Vec<f64>, String> {
+    if knots.is_empty() || knots.len() != multiplicities.len() {
+        return Err("NURBS 节点和重数数组不匹配。".into());
+    }
+    let mut expanded = Vec::new();
+    for (knot, multiplicity) in knots.iter().zip(multiplicities) {
+        if !knot.is_finite() || *multiplicity == 0 {
+            return Err("NURBS 节点包含非有限值或零重数。".into());
+        }
+        let count = usize::try_from(*multiplicity)
+            .map_err(|_| "NURBS 节点重数超出平台范围。".to_string())?;
+        expanded.extend(std::iter::repeat(*knot).take(count));
+    }
+    if expanded.windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err("NURBS 节点没有按非递减顺序排列。".into());
+    }
+    Ok(expanded)
+}
+
+fn frame_for_axis(origin: [f64; 3], axis: [f64; 3]) -> Result<Frame, String> {
+    let z = geom::unit(axis).ok_or_else(|| "曲面/曲线轴向量无效。".to_string())?;
+    let x = geom::default_x_axis(z);
+    let y = geom::unit(geom::cross(z, x))
+        .ok_or_else(|| "无法构造右手局部坐标系。".to_string())?;
+    Ok(Frame::new(origin, x, y, z))
+}
+
+fn scale_point(point: Point3, scale: f64) -> [f64; 3] {
+    [point.0[0] * scale, point.0[1] * scale, point.0[2] * scale]
+}
+
+fn scale_vector(vector: [f64; 3], scale: f64) -> [f64; 3] {
+    [vector[0] * scale, vector[1] * scale, vector[2] * scale]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn family_groups_match_the_ribbon_categories() {
+        assert_eq!(FeatureCategory::from_family("holes"), FeatureCategory::Holes);
+        assert_eq!(FeatureCategory::from_family("turned_bodies"), FeatureCategory::Shafts);
+        assert_eq!(FeatureCategory::from_family("slots"), FeatureCategory::Slots);
+        assert_eq!(FeatureCategory::from_family("pockets"), FeatureCategory::Pockets);
+        assert_eq!(FeatureCategory::from_family("chamfers"), FeatureCategory::EdgeTreatments);
+        assert_eq!(FeatureCategory::from_family("hole_patterns"), FeatureCategory::Patterns);
+    }
+
+    #[test]
+    fn knot_expansion_preserves_multiplicity_and_rejects_invalid_data() {
+        assert_eq!(expand_knots(&[0.0, 1.0], &[2, 2]).unwrap(), vec![0.0, 0.0, 1.0, 1.0]);
+        assert!(expand_knots(&[0.0, 1.0], &[2]).is_err());
+        assert!(expand_knots(&[0.0, 1.0], &[2, 0]).is_err());
+    }
+
+    #[test]
+    fn unknown_units_are_never_guessed() {
+        assert!(recognize_brep(&BRepTopology {
+            vertices: Vec::new(), edges: Vec::new(), wires: Vec::new(), loops: Vec::new(),
+            coedges: Vec::new(), faces: Vec::new(), shells: Vec::new(), solids: Vec::new(),
+            regions: Vec::new(), bodies: Vec::new(), compounds: Vec::new(),
+        }, f64::NAN).is_err());
+    }
+}
