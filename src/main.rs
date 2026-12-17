@@ -2388,6 +2388,16 @@ impl MyCadApp {
                                     ).clicked() {
                                         selected_result = Some(index);
                                     }
+                                    let face_refs = if !item.feature.defining_faces.is_empty() {
+                                        item.feature.defining_faces.iter().take(8)
+                                            .map(|face| face.0.to_string()).collect::<Vec<_>>()
+                                    } else {
+                                        item.feature.defining_face_indices.iter().take(8)
+                                            .map(|face| face.to_string()).collect::<Vec<_>>()
+                                    };
+                                    if !face_refs.is_empty() {
+                                        ui.label(egui::RichText::new(format!("定义面 ID：{}", face_refs.join(", "))).small().weak());
+                                    }
                                     let summary = feature_parameter_summary(&item.feature.parameters);
                                     if !summary.is_empty() {
                                         ui.label(egui::RichText::new(summary).small().weak());
