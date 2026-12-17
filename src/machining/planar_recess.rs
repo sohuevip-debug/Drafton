@@ -673,7 +673,7 @@ fn end_mouth_blend(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::F
 // terminal. Side mouth and bottom blends may terminate against a planar
 // end wall; a blend across the end wall itself needs separate evidence.
 #[derive(Clone,Copy,Debug)]
-struct ClosedEnd{face:TopologyId,rim:TopologyId,transition:Option<TopologyId>}
+struct ClosedEnd{face:TopologyId,rim:TopologyId,transition:Option<TopologyId>,bottom_transition:Option<TopologyId>}
 fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
     floor:TopologyId,roles:&[Vec<TopologyId>],a:&MouthSide,c:&MouthSide,
     f:Plane,axis:[f64;3],sign:f64,end:usize,station:f64,t:f64)->Option<ClosedEnd>{
@@ -730,7 +730,7 @@ fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     if current!=finish{return None;}
     if let Some((lower,upper,id))=blend{
         if !used.insert(lower)||used!=outer{return None;}
-        return Some(ClosedEnd{face:host,rim:upper,transition:Some(id)});
+        return Some(ClosedEnd{face:host,rim:upper,transition:Some(id),bottom_transition:None});
     }
     let mut rim=None;
     for &edge in g.shared_edges(host,a.host){
@@ -741,7 +741,110 @@ fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     }
     let rim=rim?;
     if !used.insert(rim)||used!=outer{return None;}
-    Some(ClosedEnd{face:host,rim,transition:None})
+    Some(ClosedEnd{face:host,rim,transition:None,bottom_transition:None})
+}
+
+// End-floor blends move the physical floor contact inward. Accept a
+// single planar chamfer or cylindrical quarter fillet only, with sharp
+// side-floor and side-mouth rails. Intersecting corner patches are not
+// inferred from a virtual adjacency.
+fn folded_bottom_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
+    floor:TopologyId,roles:&[Vec<TopologyId>],a:&MouthSide,c:&MouthSide,
+    f:Plane,axis:[f64;3],sign:f64,end:usize,station:f64,t:f64)->Option<ClosedEnd>{
+    use crate::topology::aag_fold::{Connection,TransitionKind};
+    use EdgeAdjacencyKind::{Concave,Convex,Smooth};
+    if a.host!=c.host||!a.transitions.is_empty()||!c.transitions.is_empty()||
+        !roles.get(2)?.is_empty()||!roles.get(4)?.is_empty(){return None;}
+    let walls=[*roles.get(1)?.first()?,*roles.get(5)?.first()?];
+    let mouth=[a.host_ends[end],c.host_ends[end]];
+    let x=unit(sub(mouth[1].1,mouth[0].1))?;
+    if dot(x,axis).abs()>1e-6||dot(x,f.normal).abs()>1e-6{return None;}
+    let station_of=|p:[f64;3]|dot(sub(p,f.origin),axis);
+    let height=|p:[f64;3]|dot(sub(p,f.origin),f.normal)*sign;
+    let wall_station=station_of(mouth[0].1);
+    let outward=if end==0{-1.}else{1.};
+    let offset=(wall_station-station)*outward;
+    if !offset.is_finite()||offset<=200.*t||!near(station_of(mouth[1].1),wall_station,t){return None;}
+    let mut result=None;
+    for host in fold.neighbours(floor,true){
+        if roles.iter().flatten().any(|id|*id==host)||host==a.host||
+            !clean(g,host,floor)||g.nodes()[&host].tolerance>t{continue;}
+        let Some(p)=plane(g,host)else{continue;};
+        if !parallel(p.normal,axis)||!near(station_of(p.origin),wall_station,t){continue;}
+        let Some(Connection::Inferred(bridges))=fold.connection(floor,host)else{continue;};
+        if bridges.len()!=1||bridges[0].suppressed.len()!=1{continue;}
+        let bridge=&bridges[0];let blend=bridge.suppressed[0];
+        let verify=||->Option<ClosedEnd>{
+            if !clean(g,blend,floor)||g.nodes()[&blend].tolerance>t{return None;}
+            let (low,high,ids)=folded_contact_pair(b,g,fold,floor,host,f.origin,x,t,Concave)?;
+            if ids.as_slice()!=[blend]{return None;}
+            let rise=height(high[0].1);
+            if !rise.is_finite()||rise<=200.*t||rise>=a.depth-200.*t{return None;}
+            for i in 0..2{
+                let p=plane(g,walls[i])?;
+                if !near(station_of(low[i].1),station,t)||!near(station_of(high[i].1),wall_station,t)||
+                    !near(height(low[i].1),0.,t)||!near(height(high[i].1),rise,t)||
+                    [low[i].1,high[i].1].iter().any(|v|!near(dot(sub(*v,p.origin),p.normal),0.,t)){return None;}
+            }
+            let host_kind=match bridge.kind{
+                TransitionKind::Chamfer=>{
+                    let p=plane(g,blend)?;
+                    if low.iter().chain(high.iter()).any(|v|!near(dot(sub(v.1,p.origin),p.normal),0.,t))||
+                        dot(p.normal,x).abs()>1e-6||dot(p.normal,axis).abs()<=1e-6||
+                        dot(p.normal,f.normal).abs()<=1e-6{return None;}
+                    Concave
+                }
+                TransitionKind::Fillet=>{
+                    let AnalyticSurface::Cylinder{origin,axis:ca,radius}=g.nodes()[&blend].analytic? else{return None;};
+                    if !parallel(ca,x)||!near(radius,rise,t)||!near(radius,offset,t){return None;}
+                    for i in 0..2{
+                        let radial=|p:[f64;3]|{let d=sub(p,origin);let k=dot(d,ca);
+                            std::array::from_fn(|j|d[j]-ca[j]*k)};
+                        let l=radial(low[i].1);let h=radial(high[i].1);
+                        if !near(norm(l),radius,t)||!near(norm(h),radius,t)||
+                            !near(dot(l,f.normal)*sign,-radius,t)||!near(dot(h,axis)*outward,radius,t){return None;}
+                    }
+                    Smooth
+                }
+            };
+            let edge_between=|left:TopologyId,right:TopologyId,vs:[TopologyId;2],kind:EdgeAdjacencyKind,curved:bool|->Option<TopologyId>{
+                let es=g.shared_edges(left,right);
+                if es.len()!=1||neighbour(g,left,es[0],kind)!=Some(right){return None;}
+                let p=if curved{terminal_contact_points(b,g,es[0],left,x,t)?}else{edge_points(b,g,es[0],t)?};
+                if vs[0]==vs[1]||!p.iter().any(|v|v.0==vs[0])||!p.iter().any(|v|v.0==vs[1]){return None;}
+                Some(es[0])
+            };
+            let lower=edge_between(blend,floor,[low[0].0,low[1].0],host_kind,false)?;
+            let upper=edge_between(blend,host,[high[0].0,high[1].0],host_kind,false)?;
+            let mut side=[TopologyId(0);2];let mut corners=[TopologyId(0);2];
+            for i in 0..2{
+                side[i]=edge_between(blend,walls[i],[low[i].0,high[i].0],Concave,true)?;
+                corners[i]=edge_between(host,walls[i],[high[i].0,mouth[i].0],Concave,false)?;
+                // The blend must begin on the same physical side-floor
+                // rail and terminate at the same physical side-end edge.
+                let rails=g.shared_edges(floor,walls[i]);
+                if rails.len()!=1||neighbour(g,floor,rails[0],Concave)!=Some(walls[i])||
+                    !edge_points(b,g,rails[0],t)?.iter().any(|v|v.0==low[i].0){return None;}
+                let top=g.shared_edges(walls[i],a.host);
+                if top.len()!=1||neighbour(g,walls[i],top[0],Convex)!=Some(a.host)||
+                    !edge_points(b,g,top[0],t)?.iter().any(|v|v.0==mouth[i].0){return None;}
+            }
+            let rim=edge_between(host,a.host,[mouth[0].0,mouth[1].0],Convex,false)?;
+            let exact_outer=|id:TopologyId,edges:[TopologyId;4]|->bool{
+                let Some(face)=g.face(b,id)else{return false;};
+                if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return false;}
+                let Some(w)=g.wire(b,face.wires[0])else{return false;};
+                let set:BTreeSet<_>=edges.into_iter().collect();
+                set.len()==4&&w.is_closed&&source_wire_cycle(b,g,&w.edges)&&
+                    set==w.edges.iter().copied().collect()&&set==g.face_edges(id).iter().copied().collect()
+            };
+            if !exact_outer(blend,[lower,upper,side[0],side[1]])||
+                !exact_outer(host,[upper,rim,corners[0],corners[1]]){return None;}
+            Some(ClosedEnd{face:host,rim,transition:None,bottom_transition:Some(blend)})
+        };
+        if let Some(hit)=verify(){if result.replace(hit).is_some(){return None;}}
+    }
+    result
 }
 
 // Recover every physical mouth-side rim edge from its actual carrier.
@@ -838,7 +941,7 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 // Avoid emitting a second hypothesis for ordinary sharp
                 // recesses. Mouth-only folds are considered when one of
                 // the walls has a certified virtual neighbour.
-                if !bottom_blend&&!fold.neighbours(floor,false).into_iter().chain([a,c]).any(|wall|
+                if !bottom_blend&&!fold.neighbours(floor,false).into_iter().chain([floor,a,c]).any(|wall|
                     fold.neighbours(wall,true).into_iter().any(|id|
                         matches!(fold.connection(wall,id),Some(crate::topology::aag_fold::Connection::Inferred(_)))){continue;}
                 let mut ta=ta_side.clone();ta.extend(tc.iter().copied());ta.sort_unstable();ta.dedup();
@@ -865,16 +968,20 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                             }
                             if ends[end].is_none(){
                                 closed[end]=folded_closed_end(b,g,fold,floor,&roles,&ma,&mc,f,y,za,end,sa[end],t);
+                                if closed[end].is_none()&&extended[end]{
+                                    closed[end]=folded_bottom_end(b,g,fold,floor,&roles,&ma,&mc,f,y,za,end,sa[end],t);
+                                }
                             }
                         }
                         if ends[0].is_some()&&ends[0]==ends[1]{ends=[None;2];}
                         if matches!((closed[0],closed[1]),(Some(a),Some(c)) if a.face==c.face||
-                            a.transition.is_some()&&a.transition==c.transition){closed=[None;2];}
+                            a.transition.is_some()&&a.transition==c.transition||
+                            a.bottom_transition.is_some()&&a.bottom_transition==c.bottom_transition){closed=[None;2];}
                         // A widened longitudinal rim is not a verified
                         // mouth unless each extension has its own end blend.
-                        if (0..2).all(|i|!extended[i]||closed[i].is_some_and(|e|e.transition.is_some())){
+                        if (0..2).all(|i|!extended[i]||closed[i].is_some_and(|e|e.transition.is_some()||e.bottom_transition.is_some())){
                             mouth_blend=!ma.transitions.is_empty()||!mc.transitions.is_empty()||
-                                closed.iter().flatten().any(|e|e.transition.is_some());
+                                closed.iter().flatten().any(|e|e.transition.is_some()||e.bottom_transition.is_some());
                             let extra:BTreeSet<_>=[ma.host,mc.host].into_iter().chain(ma.transitions.iter().copied())
                                 .chain(mc.transitions.iter().copied()).collect();
                             related.extend(extra.into_iter().filter(|id|*id!=floor&&*id!=a&&*id!=c&&!ta.contains(id)));
@@ -887,9 +994,11 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                                 mouth_detail.push_str(&format!("；真实封闭端壁验证 {}/2",closed_count));
                                 for v in closed.iter().flatten(){
                                     if !related.contains(&v.face){related.push(v.face);}
-                                    if let Some(id)=v.transition{if !related.contains(&id){related.push(id);}}
+                                    for id in [v.transition,v.bottom_transition].into_iter().flatten(){if !related.contains(&id){related.push(id);}}
                                 }
                             }
+                            let bottom_ends=closed.iter().flatten().filter_map(|e|e.bottom_transition).count();
+                            if bottom_ends>0{mouth_detail.push_str(&format!("；端壁底部过渡面验证 {}/2",bottom_ends));}
                             let end_blends=closed.iter().flatten().filter(|e|e.transition.is_some()).count();
                             if end_blends>0{
                                 let fillets=closed.iter().flatten().filter_map(|e|e.transition)
