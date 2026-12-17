@@ -1704,6 +1704,68 @@ impl MyCadApp {
         }
     }
 
+    fn selected_drawing_sheet(&self) -> Result<(DrawingSheet, Option<cad_ir::GeometryId>), String> {
+        let model_index = self.selected_model
+            .ok_or_else(|| "请先在模型树或视口中选择一个构件。".to_string())?;
+        let selected_topology = self.selected_topology_entity
+            .map(|(index, _)| index)
+            .filter(|index| self.geometry_topology_results.get(*index)
+                .is_some_and(|topology| topology.model_index == model_index));
+        let candidates: Vec<_> = self.geometry_topology_results.iter()
+            .enumerate()
+            .filter(|(_, topology)| topology.model_index == model_index)
+            .collect();
+        let topology = if let Some(index) = selected_topology {
+            self.geometry_topology_results.get(index)
+                .ok_or_else(|| "当前选择的几何拓扑结果已失效，请重新选择构件。".to_string())?
+        } else if candidates.len() == 1 {
+            candidates[0].1
+        } else if candidates.is_empty() {
+            return Err("当前构件尚无 B-Rep 工程投影；请先完成拓扑识别。Mesh-only 几何不参与出图。".into());
+        } else {
+            return Err("当前构件包含多个几何体；请先在右侧拓扑属性中选择一个具体几何体，再出图。".into());
+        };
+
+        if topology.projection_views.len() != 4 {
+            return Err(format!(
+                "当前几何只有 {} 个工程视图；第一阶段要求主视、俯视、右视和等轴测全部生成。",
+                topology.projection_views.len()
+            ));
+        }
+        Ok((
+            DrawingSheet {
+                views: topology.projection_views.iter()
+                    .map(|projection| projection.drawing.clone())
+                    .collect(),
+            },
+            topology.geometry_id,
+        ))
+    }
+
+    fn export_selected_drawing(&mut self) {
+        let (sheet, geometry_id) = match self.selected_drawing_sheet() {
+            Ok(result) => result,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        let geometry_label = geometry_id.map_or_else(|| "selected".to_string(), |id| id.0.to_string());
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG 工程图", &["svg"])
+            .set_file_name(&format!("geometry_{geometry_label}.svg"))
+            .save_file()
+        {
+            self.status = match sheet.to_svg(1600, 1100)
+                .and_then(|svg| std::fs::write(&path, svg)
+                    .map_err(|error| format!("写入 SVG 失败：{error}")))
+            {
+                Ok(()) => format!("四视图工程图已导出：{}", path.display()),
+                Err(error) => error,
+            };
+        }
+    }
+
 
 
 
@@ -5278,7 +5340,7 @@ impl eframe::App for MyCadApp {
                 .inner_margin(egui::Margin { left: 10, right: 10, top: 3, bottom: 0 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (index, label) in ["文件", "视图", "拓扑识别", "加工识别", "帮助"].iter().enumerate() {
+                        for (index, label) in ["文件", "视图", "拓扑识别", "加工识别", "出图", "帮助"].iter().enumerate() {
                             let selected = self.ribbon_tab == index;
                             let color = if selected { Color32::from_rgb(112, 177, 235) } else { ui.visuals().text_color() };
                             if ui.add_sized([104.0, 29.0],
@@ -5542,6 +5604,30 @@ impl eframe::App for MyCadApp {
                                     }
                                 }
                                 4 => {
+                                    ribbon_group(ui, "工程视图", |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ribbon_button(ui, "📐\\n导出四视图", "将当前选中 B-Rep 几何导出为统一比例、正投影对齐的 SVG 工程图") {
+                                                self.export_selected_drawing();
+                                            }
+                                            let available = self.selected_drawing_sheet().is_ok();
+                                            ui.label(egui::RichText::new(
+                                                if available { "主视 · 俯视 · 右视 · 等轴测" } else { "选择已识别的 B-Rep 几何后可出图" }
+                                            ).small().weak());
+                                        });
+                                    });
+                                    ui.separator();
+                                    ribbon_group(ui, "出图状态", |ui| {
+                                        let selected_count = self.selected_model.map_or(0, |model_index| {
+                                            self.geometry_topology_results.iter()
+                                                .filter(|topology| topology.model_index == model_index
+                                                    && topology.projection_views.len() == 4)
+                                                .count()
+                                        });
+                                        ui.label(format!("当前构件可出图几何：{selected_count}"));
+                                        ui.label(egui::RichText::new("第一阶段：精确 HLR、曲线清理、闭环分析、四视图 SVG。").small().weak());
+                                    });
+                                }
+                                5 => {
                                     ribbon_group(ui, "关于", |ui| {
                                         ui.horizontal(|ui| {
                                             if ribbon_button(ui, "❓\n帮助", "帮助文档") {
