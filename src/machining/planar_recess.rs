@@ -471,6 +471,127 @@ fn island_pocket_records(b:&BRepTopology,g:&BrepAag,polygons:&[SupportingEvidenc
 // A cross-shaped raised footprint is the exact union of two
 // perpendicular rectangles with four positive arms. This is a subtype
 // of the existing boss, not proof of two separate intersecting ribs.
+// A perforated floor can retain its complete outer pocket geometry even
+// though it is not a disk. Each inner loop must be an actual full circle
+// opening onto an independently sampled inward cylinder, not a capped island.
+pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingEvidenceRecord],
+    scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
+    if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.{return Vec::new();}
+    let mut bores=BTreeMap::new();let mut ambiguous=BTreeSet::new();
+    for r in native.iter().filter(|r|r.family=="native_bore_wall"&&r.defining_faces.len()==1&&
+        r.constituent_faces.is_empty()&&r.host_faces.is_empty()){
+        let id=r.defining_faces[0];
+        if bores.insert(id,r).is_some(){ambiguous.insert(id);}
+    }
+    for id in ambiguous{bores.remove(&id);}
+    let mut out=Vec::new();
+    for (&floor,node) in g.nodes(){
+        if !(1..=8).contains(&node.trim.inner){continue;}
+        let inspect=||->Option<SupportingEvidenceRecord>{
+            use EdgeAdjacencyKind::Convex;
+            use crate::topology::brep_aag::AnalyticSurface;
+            let (walls,host,outer,mouth,depth,area,_)=polygon_outer(b,g,floor,false,true)?;
+            let f=plane(g,floor)?;let hp=plane(g,host)?;
+            let z=f.normal.map(|v|v*dot(sub(hp.origin,f.origin),f.normal).signum());
+            let t=4.*node.tolerance.max(1e-8);
+            let e=edge_points(b,g,outer[0],t)?;
+            let x=unit(sub(e[1].1,e[0].1))?;let y=cross(f.normal,x);
+            let chart=planar_loop_chart(b,g,&outer,f,x,y,t)?;
+            let source=g.face(b,floor)?;
+            let mut openings=Vec::new();let mut circles:Vec<([f64;2],f64,f64)>=Vec::new();
+            let mut hosts=vec![host];let mut floor_edges:BTreeSet<_>=outer.iter().copied().collect();
+            let mut removed=0.;
+            for (&wid,&role) in source.wires.iter().zip(&source.wire_roles){
+                if role!=WireRole::Inner{continue;}
+                let w=g.wire(b,wid)?;
+                if !w.is_closed||w.edges.len()!=1{return None;}
+                let id=w.edges[0];let edge=g.edge(b,id)?;
+                let attr=g.edges().get(&id)?;
+                let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{return None;};
+                if !floor_edges.insert(id)||!edge.is_closed||!attr.analytic_valid||
+                    edge.vertices.len()>2||!near(edge.range.end-edge.range.start,std::f64::consts::TAU,1e-6){return None;}
+                let bore=neighbour(g,floor,id,Convex)?;
+                let evidence=bores.get(&bore)?;
+                let n=g.nodes().get(&bore)?;
+                let AnalyticSurface::Cylinder{origin,axis:ba,radius:br}=n.analytic? else{return None;};
+                let local=t.max(4.*n.tolerance).max(4.*edge.tolerance);
+                if !clean(g,bore,floor)||hosts.contains(&bore)||walls.contains(&bore)||
+                    !local.is_finite()||*radius<=200.*local||!near(br,*radius,local)||
+                    !parallel(unit(axis.0)?,f.normal)||!parallel(ba,f.normal)||
+                    norm(cross(sub(center.0,origin),ba))>local||
+                    dot(sub(center.0,f.origin),f.normal).abs()>local{return None;}
+                for &v in &edge.vertices{
+                    let p=g.vertex(b,v)?;
+                    if !p.tolerance.is_finite()||p.tolerance<0.||p.tolerance>local||
+                        !near(norm(sub(p.point.0,center.0)),*radius,local)||
+                        dot(sub(p.point.0,center.0),f.normal).abs()>local{return None;}
+                }
+                let p=&evidence.record;
+                if p.get("interior_clear_sampled")?.as_bool()!=Some(true)||
+                    !near(p.get("diameter_mm")?.as_f64()?/scale,2.*br,local){return None;}
+                let c=p.get("center_mm")?.as_array()?;
+                if c.len()!=3{return None;}
+                let c=[c[0].as_f64()?/scale,c[1].as_f64()?/scale,c[2].as_f64()?/scale];
+                let span=p.get("axial_span_mm")?.as_f64()?/scale;
+                if !span.is_finite()||span<=200.*local||
+                    norm(cross(sub(c,origin),ba))>local||
+                    !near(dot(sub(c,center.0),z),-span*0.5,local){return None;}
+                // Floor must be the independently verified open end.
+                let a=p.get("axis")?.as_array()?;if a.len()!=3{return None;}
+                let a=unit([a[0].as_f64()?,a[1].as_f64()?,a[2].as_f64()?])?;
+                if !parallel(a,z){return None;}
+                let ends=p.get("end_conditions")?.as_array()?;
+                if ends.len()!=2||ends[if dot(a,z)>0.{1}else{0}].as_str()!=Some("open"){return None;}
+                let d=sub(center.0,f.origin);let c=[dot(d,x),dot(d,y)];
+                if !inside_chart(c,&chart){return None;}
+                for i in 0..chart.len(){
+                    let a=chart[i];let q=chart[(i+1)%chart.len()];
+                    let v=[q[0]-a[0],q[1]-a[1]];let len=v[0]*v[0]+v[1]*v[1];
+                    if len<=local*local{return None;}
+                    let u=(((c[0]-a[0])*v[0]+(c[1]-a[1])*v[1])/len).clamp(0.,1.);
+                    if (c[0]-a[0]-u*v[0]).hypot(c[1]-a[1]-u*v[1])<=radius+local{return None;}
+                }
+                if circles.iter().any(|(p,r,t)| (p[0]-c[0]).hypot(p[1]-c[1])<=r+radius+local.max(*t)){return None;}
+                circles.push((c,*radius,local));removed+=std::f64::consts::PI*radius*radius;
+                hosts.push(bore);
+                openings.push(serde_json::json!({"bore_face_id":bore.0,"rim_edge_id":id.0,"diameter_mm":2.*radius*scale}));
+            }
+            if openings.is_empty()||floor_edges!=g.face_edges(floor).iter().copied().collect(){return None;}
+            let owned:BTreeSet<_>=std::iter::once(floor).chain(walls.iter().copied()).collect();
+            let mut expected:BTreeSet<_>=mouth.iter().copied().collect();
+            expected.extend(floor_edges.iter().filter(|id|!outer.contains(id)).copied());
+            let mut boundary=BTreeSet::new();
+            for &id in &owned{
+                for &edge in g.face_edges(id){
+                    let fs=g.edge_faces(edge);
+                    if fs.len()!=2||!fs.contains(&id){return None;}
+                    let other=if fs[0]==id{fs[1]}else{fs[0]};
+                    if !owned.contains(&other){
+                        if !hosts.contains(&other){return None;}
+                        boundary.insert(edge);
+                    }
+                }
+            }
+            if boundary!=expected{return None;}
+            let net=(area-removed)*scale*scale;let depth=depth*scale;
+            if !net.is_finite()||net<=0.||!depth.is_finite()||depth<=0.{return None;}
+            Some(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+                family:"native_perforated_pocket_candidate".into(),record:serde_json::json!({
+                    "depth_mm":depth,"floor_area_mm2":net,"opening_count":openings.len(),"openings":openings,
+                    "mouth_host_id":host.0,"mouth_edge_ids":mouth.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "floor_outer_rim_ids":outer.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "automation_eligible":false,"scope":"complete outer pocket with individually verified circular floor openings; no removal history"}),
+                defining_face_indices:vec![g.face_index(floor)?],
+                constituent_face_indices:walls.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
+                host_face_indices:hosts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
+                defining_faces:vec![floor],constituent_faces:walls,host_faces:hosts,
+                instance_face_groups:Vec::new(),instance_face_group_indices:Vec::new()})
+        };
+        if let Some(r)=inspect(){out.push(r);}
+    }
+    out
+}
+
 fn cross_footprint(chart:&[[f64;2]],t:f64)->Option<[[f64;2];2]>{
     if chart.len()!=12||!crate::topology::aag_fold::simple_polygon(chart,t){return None;}
     let levels=|axis:usize|->Option<Vec<f64>>{

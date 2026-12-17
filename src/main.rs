@@ -2493,6 +2493,8 @@ impl MyCadApp {
                     let mut planar_records=planar_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
                     planar_recess::reconcile_keyseat_hosts(&graph,&mut planar_records,&native_evidence,native_evidence.len());
                     native_evidence.extend(planar_records);
+                    let perforated=planar_recess::perforated_pocket_records(brep,&graph,&native_evidence,unit_scale,native_evidence.len());
+                    native_evidence.extend(perforated);
                     let rounded_records=machining::rounded_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
                     native_evidence.extend(rounded_records);
                     // Build native folds once before the instance inventory.

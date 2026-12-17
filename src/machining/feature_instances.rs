@@ -11,7 +11,7 @@ use crate::machining::recess_seed::RecessFloorCandidate;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub enum Family{
     BoreWall,ShaftWall,ConicalBlind,Countersink,CompoundBlind,Counterbore,SteppedBore,
-    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,AxialKeyseatCandidate,FoldedRectangularPocketCandidate,NonconvexPolygonPocket,PolygonBossCandidate,OpenStepCandidate,StraightRibCandidate,IslandPocketCandidate,MultilevelStepCandidate,PartialBoreWallCandidate,
+    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,AxialKeyseatCandidate,FoldedRectangularPocketCandidate,NonconvexPolygonPocket,PolygonBossCandidate,OpenStepCandidate,StraightRibCandidate,IslandPocketCandidate,MultilevelStepCandidate,PartialBoreWallCandidate,PerforatedPocketCandidate,
 }
 impl Family{
     fn parse(s:&str)->Option<Self>{
@@ -24,7 +24,7 @@ impl Family{
             "native_v_annular_recess"=>Self::VRecess,"native_round_annular_recess"=>Self::RoundRecess,
             "native_internal_round_recess"=>Self::InternalRoundRecess,
             "native_mixed_external_profile"=>Self::MixedExternalProfile,"native_mixed_internal_profile"=>Self::MixedInternalProfile,
-            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,"native_multilevel_step_candidate"=>Self::MultilevelStepCandidate,"native_partial_bore_wall_candidate"=>Self::PartialBoreWallCandidate,_=>return None
+            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,"native_multilevel_step_candidate"=>Self::MultilevelStepCandidate,"native_partial_bore_wall_candidate"=>Self::PartialBoreWallCandidate,"native_perforated_pocket_candidate"=>Self::PerforatedPocketCandidate,_=>return None
         })
     }
     pub fn label(self)->&'static str{
@@ -35,7 +35,7 @@ impl Family{
             Self::RectangularRing=>"矩形环槽",Self::VRecess=>"V 形环槽",Self::RoundRecess=>"外圆底环槽",
             Self::InternalRoundRecess=>"内圆底环槽",Self::ParallelWallRecess=>"平行双壁凹区候选",
             Self::MixedExternalProfile=>"混合外回转轮廓",Self::MixedInternalProfile=>"混合内回转轮廓",
-            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",Self::AxialKeyseatCandidate=>"轴向键槽几何候选",Self::FoldedRectangularPocketCandidate=>"折叠封闭矩形型腔候选",Self::NonconvexPolygonPocket=>"封闭非凸多边形型腔",Self::PolygonBossCandidate=>"多边形凸台候选",Self::OpenStepCandidate=>"开放式台阶候选",Self::StraightRibCandidate=>"直线筋板候选",Self::IslandPocketCandidate=>"带岛型腔候选",Self::MultilevelStepCandidate=>"多级台阶候选",Self::PartialBoreWallCandidate=>"局部内圆柱壁候选",
+            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",Self::AxialKeyseatCandidate=>"轴向键槽几何候选",Self::FoldedRectangularPocketCandidate=>"折叠封闭矩形型腔候选",Self::NonconvexPolygonPocket=>"封闭非凸多边形型腔",Self::PolygonBossCandidate=>"多边形凸台候选",Self::OpenStepCandidate=>"开放式台阶候选",Self::StraightRibCandidate=>"直线筋板候选",Self::IslandPocketCandidate=>"带岛型腔候选",Self::MultilevelStepCandidate=>"多级台阶候选",Self::PartialBoreWallCandidate=>"局部内圆柱壁候选",Self::PerforatedPocketCandidate=>"带孔底型腔候选",
         }
     }
 }
@@ -129,6 +129,39 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     let d=&r.defining_faces;let p=&r.constituent_faces;let h=&r.host_faces;
     let types=|ids:&[TopologyId],kind:SurfaceKind|ids.iter().all(|id|g.nodes().get(id).is_some_and(|n|n.surface==kind));
     let valid=match family{
+        Family::PerforatedPocketCandidate=>{
+            use EdgeAdjacencyKind::{Concave,Convex};
+            if g.source()!=DihedralSource::Occt||d.len()!=1||!(3..=64).contains(&p.len())||
+                !(2..=9).contains(&h.len())||!types(d,SurfaceKind::Plane)||!types(p,SurfaceKind::Plane){return None;}
+            let host=TopologyId(r.record.get("mouth_host_id")?.as_u64()?);
+            if !h.contains(&host)||!types(&[host],SurfaceKind::Plane){return None;}
+            let ids=|name:&str|->Option<Vec<TopologyId>>{r.record.get(name)?.as_array()?.iter().map(|v|v.as_u64().map(TopologyId)).collect()};
+            let outer=ids("floor_outer_rim_ids")?;let mouth=ids("mouth_edge_ids")?;
+            let openings=r.record.get("openings")?.as_array()?;
+            if outer.len()!=p.len()||mouth.len()!=p.len()||openings.len()+1!=h.len()||
+                r.record.get("opening_count")?.as_u64()!=Some(openings.len() as u64){return None;}
+            let native=|id:TopologyId,anchor:TopologyId,others:&[TopologyId],kind|{
+                let fs=g.edge_faces(id);
+                fs.len()==2&&fs.contains(&anchor)&&fs.iter().any(|f|others.contains(f))&&g.dihedrals().get(&id)==Some(&kind)
+            };
+            let mut floor_edges:BTreeSet<_>=outer.iter().copied().collect();
+            let mut supports=BTreeSet::from([host]);let mut boundary:BTreeSet<_>=mouth.iter().copied().collect();
+            if floor_edges.len()!=outer.len()||boundary.len()!=mouth.len()||
+                !outer.iter().all(|&id|native(id,d[0],p,Concave))||!mouth.iter().all(|&id|native(id,host,p,Convex)){return None;}
+            for o in openings{
+                let bore=TopologyId(o.get("bore_face_id")?.as_u64()?);let edge=TopologyId(o.get("rim_edge_id")?.as_u64()?);
+                if !h.contains(&bore)||!types(&[bore],SurfaceKind::Cylinder)||!supports.insert(bore)||
+                    !floor_edges.insert(edge)||!boundary.insert(edge)||!native(edge,d[0],&[bore],Convex)||
+                    !g.edges().get(&edge).is_some_and(|e|e.closed&&e.analytic_valid&&e.curve==crate::topology::brep_aag::CurveKind::Circle)||
+                    !o.get("diameter_mm")?.as_f64().is_some_and(|x|x.is_finite()&&x>0.){return None;}
+            }
+            let owned:BTreeSet<_>=d.iter().chain(p).copied().collect();
+            let actual:BTreeSet<_>=owned.iter().flat_map(|id|g.face_edges(*id).iter().copied())
+                .filter(|id|g.edge_faces(*id).iter().filter(|f|owned.contains(f)).count()==1).collect();
+            floor_edges==g.face_edges(d[0]).iter().copied().collect()&&actual==boundary&&
+                r.record.get("automation_eligible").and_then(|v|v.as_bool())==Some(false)&&
+                ["depth_mm","floor_area_mm2"].iter().all(|k|r.record.get(*k).and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.))
+        }
         Family::PartialBoreWallCandidate=>{
             g.source()==DihedralSource::Occt&&d.len()==1&&p.is_empty()&&h.is_empty()&&types(d,SurfaceKind::Cylinder)&&
                 ["carrier_diameter_mm","axial_bounds_span_mm","tolerance_mm"].iter().all(|k|
@@ -336,10 +369,10 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     let bottom=match family{
         Family::ConicalBlind if r.defining_faces.len()==2=>vec![r.defining_faces[1]],
         Family::CompoundBlind if r.defining_faces.len()==3=>vec![r.defining_faces[2]],
-        Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate=>vec![r.defining_faces[0]],
+        Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate=>vec![r.defining_faces[0]],
         _=>Vec::new(),
     };
-    let bottom_type=if matches!(family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate){SurfaceKind::Plane}else{SurfaceKind::Cone};
+    let bottom_type=if matches!(family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate){SurfaceKind::Plane}else{SurfaceKind::Cone};
     if bottom.iter().any(|id|g.nodes().get(id).map(|n|n.surface)!=Some(bottom_type)){return None;}
     let key=key(g,family,&r.defining_faces,&r.constituent_faces,&r.host_faces,&bottom)?;
     Some(Instance{key,parameters:r.record.clone(),evidence:vec![r.evidence_index],inconsistent_duplicate:false})
@@ -365,7 +398,7 @@ fn insert(map:&mut BTreeMap<InstanceKey,Instance>,v:Instance,duplicates:&mut usi
 }
 fn contains(parent:&Instance,child:&Instance,p:&BTreeSet<TopologyId>,c:&BTreeSet<TopologyId>)->bool{
     use Family::*;
-    let refined=matches!(parent.key.family,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|AxialKeyseatCandidate|FoldedRectangularPocketCandidate)&&child.key.family==ParallelWallRecess&&parent.key.defining==child.key.defining;
+    let refined=matches!(parent.key.family,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|PerforatedPocketCandidate|AxialKeyseatCandidate|FoldedRectangularPocketCandidate)&&child.key.family==ParallelWallRecess&&parent.key.defining==child.key.defining;
     if parent.key.solid!=child.key.solid||parent.inconsistent_duplicate||child.inconsistent_duplicate||(!refined&&p.len()<=c.len())||
         !c.is_subset(p)||!child.key.hosts.iter().all(|id|p.contains(id)||parent.key.hosts.contains(id)){return false;}
     refined||matches!((parent.key.family,child.key.family),

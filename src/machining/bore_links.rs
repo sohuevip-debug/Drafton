@@ -298,7 +298,7 @@ pub struct BoreRecessContact{
 fn recess_family(f:Family)->bool{
     use Family::*;
     matches!(f,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|
-        RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|
+        RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|PerforatedPocketCandidate|
         RoundedThroughSlotCandidate|FoldedRectangularPocketCandidate|ParallelWallRecess|AxialKeyseatCandidate)
 }
 // For a planar floor require a coaxial circular rim; for a planar wall
