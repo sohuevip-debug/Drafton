@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/windows-build.yml'
-      # Rebuild with corrected ColorImage accessors
+      # Rebuild with non-deprecated ColorImage resolution API
   workflow_dispatch:
     inputs:
       build_reason:
