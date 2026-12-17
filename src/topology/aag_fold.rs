@@ -129,6 +129,7 @@ impl FoldedAag{
         for (&id,piece) in &pieces{
             if !membership.contains_key(&id){proposed.push((piece.kind,vec![id]));}
         }
+        all_candidates.extend(reserved.iter().copied());
         for (kind,ids) in proposed{
             if ids.iter().any(|id|reserved.contains(id)||duplicate.contains(id)||membership.get(id).copied().unwrap_or(0)>1){
                 view.rejected+=1;continue;
@@ -644,6 +645,49 @@ mod tests{
             SurfaceGeometry::Cylinder{origin:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:5.};
         let bad_g=BrepAag::index(&bad).unwrap();
         assert!(!valid_patch_trim(&bad,&bad_g,TopologyId(5),&edges));
+    }
+    #[test]
+    fn triangular_corner_patch_preserves_structured_region_and_blocks_pair_folding(){
+        use crate::machining::test_support::Builder;
+        let mut b=Builder::new();
+        let o=[0,0,0];let a=[4,0,0];let c=[0,4,0];let d=[0,0,4];
+        let ac=[2,2,0];let cd=[0,2,2];let da=[2,0,2];
+        b.face(1,[0.,0.,1.],&[vec![o,a,ac,c]]);
+        b.face(2,[0.,1.,0.],&[vec![o,d,da,a]]);
+        b.face(3,[1.,0.,0.],&[vec![o,c,cd,d]]);
+        b.face(4,[1.,1.,1.],&[vec![a,da,ac]]);
+        b.face(5,[1.,1.,1.],&[vec![c,ac,cd]]);
+        b.face(6,[1.,1.,1.],&[vec![d,cd,da]]);
+        b.face(7,[1.,1.,1.],&[vec![ac,da,cd]]);
+        let b=b.finish();let mut g=BrepAag::index(&b).unwrap();
+        let labels:BTreeMap<_,_>=g.edges().iter().map(|(&id,e)|
+            (id,if e.faces.iter().all(|f|f.0>=4){Smooth}else{Convex})).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let fs:Vec<_>=[(4,1,2),(5,1,3),(6,2,3)].into_iter().map(|(id,a,c)|
+            TopoGeomFeature{kind:TopoGeomFeatureKind::ChamferTransitionFace,entity_id:TopologyId(id),
+                entity_kind:"Face",related_entity_ids:vec![TopologyId(a),TopologyId(c)],detail:String::new()}).collect();
+        let fold=FoldedAag::from_native_with_junctions(&b,Arc::new(g.clone()),&fs);
+        assert_eq!(fold.junctions().len(),1);
+        let j=&fold.junctions()[0];
+        assert_eq!(j.members,vec![TopologyId(4),TopologyId(5),TopologyId(6),TopologyId(7)]);
+        assert_eq!(j.corner_patches,vec![TopologyId(7)]);
+        assert_eq!(j.hosts,vec![TopologyId(1),TopologyId(2),TopologyId(3)]);
+        assert_eq!(j.host_contacts.len(),6);
+        assert_eq!(j.internal_seams.len(),3);
+        assert_eq!(j.boundary_edges.len(),6);
+        assert!(fold.hidden().is_empty()&&fold.bridges().is_empty());
+        assert!(j.feature().detail.contains("1 个角部补片"));
+        assert!(junction_evidence(&b,&g,&fs[..2]).is_empty());
+        let seam=g.shared_edges(TopologyId(7),TopologyId(4))[0];
+        let mut wrong=labels.clone();wrong.insert(seam,EdgeAdjacencyKind::Unknown);
+        g.set_dihedrals(&wrong,DihedralSource::Occt);
+        assert!(junction_evidence(&b,&g,&fs).is_empty());
+        let mut bad=b.clone();
+        bad.faces.iter_mut().find(|f|f.id==TopologyId(7)).unwrap().surface=
+            SurfaceGeometry::Plane{origin:Point3([0.;3]),normal:Direction3([1.,0.,0.])};
+        let mut bad_g=BrepAag::index(&bad).unwrap();
+        bad_g.set_dihedrals(&labels,DihedralSource::Occt);
+        assert!(junction_evidence(&bad,&bad_g,&fs).is_empty());
     }
     fn piece(id:u64)->TopoGeomFeature{
         TopoGeomFeature{kind:TopoGeomFeatureKind::FilletTransitionFace,entity_id:TopologyId(id),entity_kind:"Face",
