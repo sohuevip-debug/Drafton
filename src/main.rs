@@ -4667,10 +4667,20 @@ fn draw_geometry_topology_summary(ui: &mut egui::Ui, summary: &feature_recogniti
             ui.label(format!("{} / {} / {}", summary.face_count, summary.edge_count, summary.vertex_count));
             ui.end_row();
             ui.label("Wire / Loop / Coedge");
-            ui.label(format!("{} / {} / {}", summary.wire_count, summary.loop_count, summary.coedge_count));
+            ui.label(format!(
+                "{} / {} / {}",
+                summary.wire_count.map_or_else(|| "—".into(), |value| value.to_string()),
+                summary.loop_count,
+                summary.coedge_count.map_or_else(|| "—".into(), |value| value.to_string()),
+            ));
             ui.end_row();
             ui.label("Shell / Solid / Region");
-            ui.label(format!("{} / {} / {}", summary.shell_count, summary.solid_count, summary.region_count));
+            ui.label(format!(
+                "{} / {} / {}",
+                summary.shell_count.map_or_else(|| "—".into(), |value| value.to_string()),
+                summary.solid_count,
+                summary.region_count.map_or_else(|| "—".into(), |value| value.to_string()),
+            ));
             ui.end_row();
             ui.label("邻接面组 / 连通面区");
             ui.label(format!("{} / {}", summary.adjacency_pairs, summary.connected_face_regions));
