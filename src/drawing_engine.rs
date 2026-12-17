@@ -120,8 +120,16 @@ impl DrawingSheet {
                             path.push_str(&format!(" L {:.6} {:.6}", point[0], point[1]));
                         }
                     }
+                    let source_ids = curve.source_topology_ids.iter()
+                        .map(|id| id.0.to_string()).collect::<Vec<_>>().join(" ");
+                    let source_kinds = curve.source_entities.iter()
+                        .map(|source| match source {
+                            ProjectionSource::Edge(_) => "edge",
+                            ProjectionSource::Face(_) => "face",
+                        })
+                        .collect::<Vec<_>>().join(",");
                     svg.push_str(&format!(
-                        r#"<path d="{path}" fill="none" stroke="{stroke}" stroke-width="{stroke_width}"{dash}/>"#
+                        r#"<path d="{path}" data-source-topology-ids="{source_ids}" data-source-kinds="{source_kinds}" fill="none" stroke="{stroke}" stroke-width="{stroke_width}"{dash}/>"#
                     ));
                 }
                 svg.push_str("</g>");
