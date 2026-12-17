@@ -209,7 +209,7 @@ mod tests {
             cadrum::DVec3::ZERO,
             cadrum::DVec3::splat(10.0),
         );
-        let shell = cadrum::Shell::sew(source_solid.iter_face(), 1.0e-7).unwrap();
+        let shell = cadrum::Shell::sew(source_solid.iter_face().take(5), 1.0e-7).unwrap();
         let mut shell_payload = Vec::new();
         cadrum::Shell::write_brep([&shell], &mut shell_payload).unwrap();
         let projection = project(
@@ -221,7 +221,7 @@ mod tests {
             0.05,
         ).expect("native HLR should support an exact open/closed shell payload");
         assert_eq!(projection.source_edge_count, 12);
-        assert_eq!(projection.source_face_count, 6);
+        assert_eq!(projection.source_face_count, 5);
         assert!(!projection.curves.is_empty());
     }
 
