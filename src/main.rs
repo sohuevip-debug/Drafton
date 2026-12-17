@@ -2552,6 +2552,11 @@ impl MyCadApp {
                                     topology.rejected_candidate_count,
                                     topology.recognizer_failure_count,
                                 );
+                                if topology.summary.face_count > 2048 {
+                                    ui.label(egui::RichText::new(
+                                        "大模型性能保护：全局几何关系搜索已收敛为共享边邻接面搜索；未邻接的同轴/平行关系不在本轮枚举。",
+                                    ).small().weak());
+                                }
                                 if !topology.topo_features.is_empty() {
                                     ui.separator();
                                     ui.label(egui::RichText::new(format!("可溯源拓扑与几何关系：{} 项（点击条目精确定位）", topology.topo_features.len())).strong());
