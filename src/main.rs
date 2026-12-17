@@ -25,20 +25,21 @@ use cad_ir_consumer::{
 fn draw_projection_preview(ui: &mut egui::Ui, projection: &ModelProjectionView) {
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
-    let mut include = |point: [f64; 2]| {
-        for axis in 0..2 {
-            min[axis] = min[axis].min(point[axis]);
-            max[axis] = max[axis].max(point[axis]);
+    {
+        let mut include = |point: [f64; 2]| {
+            for axis in 0..2 {
+                min[axis] = min[axis].min(point[axis]);
+                max[axis] = max[axis].max(point[axis]);
+            }
+        };
+        for curve in &projection.curves {
+            for point in &curve.points { include(*point); }
         }
-    };
-    for curve in &projection.curves {
-        for point in &curve.points { include(*point); }
+        for annotation in &projection.annotations {
+            include(annotation.anchor);
+            for point in &annotation.geometry { include(*point); }
+        }
     }
-    for annotation in &projection.annotations {
-        include(annotation.anchor);
-        for point in &annotation.geometry { include(*point); }
-    }
-    drop(include);
     if !min.iter().chain(max.iter()).all(|value| value.is_finite()) {
         ui.label("当前视图没有可绘制的投影曲线或标注候选。");
         return;
