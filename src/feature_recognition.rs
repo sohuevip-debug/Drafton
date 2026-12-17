@@ -502,7 +502,7 @@ pub fn recognize_brep(
     let edge_adjacencies = classify_brep_adjacencies_from_part(brep, &built.part);
     topology.solid_count = built.part.solids.len();
     if !built.part.solids.is_empty() {
-        classify_adjacencies(&built.part, &mut topology);
+        summarize_adjacency(&built.part, &mut topology);
     }
     if built.part.solids.is_empty() {
         let mut diagnostics = built.diagnostics;
