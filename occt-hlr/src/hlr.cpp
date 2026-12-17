@@ -109,7 +109,7 @@ rust::Vec<double> project_brep(
 
     auto read_brep_payload = [](rust::Slice<const uint8_t> payload, const char* label) {
         TopoDS_Shape result;
-        if (payload.empty()) return result;
+        if (payload.size() == 0) return result;
         std::istringstream input{
             std::string(reinterpret_cast<const char*>(payload.data()), payload.size())
         };
