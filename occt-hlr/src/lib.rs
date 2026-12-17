@@ -133,6 +133,19 @@ pub fn project(
 mod tests {
     use super::*;
 
+    fn project_solids(solids: &[cadrum::Solid]) -> Projection {
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep(solids.iter(), &mut payload).unwrap();
+        project(
+            &payload,
+            &[],
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            0.01,
+            0.05,
+        ).expect("native OCCT HLR fixture should project")
+    }
+
     #[test]
     fn runs_exact_occt_hlr_on_a_native_box_brep() {
         let solid = cadrum::Solid::cube(
@@ -223,6 +236,80 @@ mod tests {
         assert_eq!(projection.source_edge_count, 12);
         assert_eq!(projection.source_face_count, 5);
         assert!(!projection.curves.is_empty());
+    }
+
+    #[test]
+    fn regression_holed_block_preserves_inner_brep_edges() {
+        let block = cadrum::Solid::cube(
+            cadrum::DVec3::ZERO,
+            cadrum::DVec3::splat(20.0),
+        );
+        let cutter = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 24.0)
+            .translate(cadrum::DVec3::new(10.0, 10.0, -2.0));
+        let holed = (&block - &cutter).build().expect("through-hole boolean should produce one B-Rep solid");
+        assert!(holed.is_valid(), "holed regression fixture must remain valid B-Rep");
+        let projection = project_solids(&[holed]);
+        assert!(projection.source_edge_count >= 12);
+        assert!(projection.source_face_count >= 7);
+        assert!(projection.curves.iter().any(|curve| curve.class == CurveClass::VisibleOutline));
+        assert!(projection.curves.iter().all(|curve| curve.points.iter().all(|p| p[0].is_finite() && p[1].is_finite())));
+    }
+
+    #[test]
+    fn regression_fillet_cube_exposes_g1_smooth_edges() {
+        let cube = cadrum::Solid::cube(
+            cadrum::DVec3::ZERO,
+            cadrum::DVec3::splat(10.0),
+        );
+        let rounded = cube.fillet_edges(1.0, cube.iter_edge())
+            .expect("all-edge cube fillet should succeed");
+        assert!(rounded.is_valid(), "filleted regression fixture must remain valid B-Rep");
+        let projection = project_solids(&[rounded]);
+        assert!(
+            projection.curves.iter().any(|curve| matches!(
+                curve.class,
+                CurveClass::VisibleSmooth | CurveClass::HiddenSmooth
+            )),
+            "Rg1LineVCompound / Rg1LineHCompound must expose tangent fillet boundaries"
+        );
+    }
+
+    #[test]
+    fn regression_periodic_bspline_pipe_projects_without_mesh_fallback() {
+        let radius = 3.0;
+        let height = 8.0;
+        let angular_samples = 24usize;
+        let pipe = cadrum::Solid::bspline(5, angular_samples, false, true, |i, j| {
+            let angle = std::f64::consts::TAU * j as f64 / angular_samples as f64;
+            let z = height * i as f64 / 4.0;
+            cadrum::DVec3::new(radius * angle.cos(), radius * angle.sin(), z)
+        }).expect("periodic B-spline pipe fixture should build");
+        assert!(pipe.is_valid(), "B-spline regression fixture must be a valid B-Rep solid");
+        let projection = project_solids(&[pipe]);
+        assert!(projection.source_face_count > 0);
+        assert!(!projection.curves.is_empty(), "native HLR must project the NURBS B-Rep directly");
+        assert!(projection.curves.iter().all(|curve| curve.points.len() >= 2));
+    }
+
+    #[test]
+    fn regression_repeated_part_assembly_keeps_each_occurrence_topology() {
+        let solids: Vec<_> = (0..24)
+            .map(|index| {
+                cadrum::Solid::cube(
+                    cadrum::DVec3::ZERO,
+                    cadrum::DVec3::splat(5.0),
+                ).translate(cadrum::DVec3::new(
+                    (index % 6) as f64 * 8.0,
+                    (index / 6) as f64 * 8.0,
+                    0.0,
+                ))
+            })
+            .collect();
+        let projection = project_solids(&solids);
+        assert_eq!(projection.source_edge_count, 24 * 12);
+        assert_eq!(projection.source_face_count, 24 * 6);
+        assert!(!projection.curves.is_empty());
+        assert!(projection.curves.iter().all(|curve| curve.points.len() >= 2));
     }
 
     #[test]
