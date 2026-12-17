@@ -233,6 +233,7 @@ pub fn groups(g:&BrepAag,inventory:&Inventory,scale:f64,limit:usize)->Option<Vec
         let ids:Vec<_>=members.iter().copied().collect();
         let Some(walls)=ids.iter().map(|&i|wall(g,&inventory.instances[i],scale)).collect::<Option<Vec<_>>>()else{continue;};
         let anchor=walls[0];let mut valid=true;let mut witnesses=BTreeSet::new();let mut edges=BTreeSet::new();
+        let mut gap_witnesses=Vec::new();
         for (i,&a) in walls.iter().enumerate(){
             for (j,&b) in walls.iter().enumerate().skip(i+1){
                 if work>=limit{return None;}work+=1;
@@ -247,6 +248,9 @@ pub fn groups(g:&BrepAag,inventory:&Inventory,scale:f64,limit:usize)->Option<Vec
                             let Some(c)=wall(g,&inventory.instances[w],scale)else{valid=false;break;};
                             if !interrupted(a,b,c){valid=false;break;}
                             witnesses.insert(w);
+                            let mut spans=[interval(a,anchor),interval(b,anchor)];
+                            spans.sort_by(|a,b|a[0].total_cmp(&b[0]));
+                            gap_witnesses.push((w,[spans[0][1],spans[1][0]]));
                         }
                         _=>{valid=false;break;}
                     }
@@ -267,8 +271,15 @@ pub fn groups(g:&BrepAag,inventory:&Inventory,scale:f64,limit:usize)->Option<Vec
             }
             merged.push(x);
         }
-        let gaps:Vec<_>=merged.windows(2).map(|p|[(p[0][1]-origin)*scale,(p[1][0]-origin)*scale]).collect();
-        if !gaps.is_empty()&&witnesses.is_empty(){continue;}
+        // A witness must account for each actual gap in the union,
+        // and multiple competing cutter identities leave it unresolved.
+        let raw_gaps:Vec<_>=merged.windows(2).map(|p|[p[0][1],p[1][0]]).collect();
+        if raw_gaps.iter().any(|gap|{
+            let candidates:BTreeSet<_>=gap_witnesses.iter().filter(|(_,span)|span[0]<=gap[0]+t&&span[1]>=gap[1]-t)
+                .map(|(id,_)|*id).collect();
+            candidates.len()!=1
+        })||gap_witnesses.iter().any(|(_,span)|!raw_gaps.iter().any(|gap|span[0]<=gap[0]+t&&span[1]>=gap[1]-t)){continue;}
+        let gaps:Vec<_>=raw_gaps.iter().map(|p|[(p[0]-origin)*scale,(p[1]-origin)*scale]).collect();
         let bounds:Vec<_>=merged.iter().map(|p|[(p[0]-origin)*scale,(p[1]-origin)*scale]).collect();
         let diameter=2.*anchor.radius*scale;
         if !diameter.is_finite()||bounds.iter().chain(&gaps).flatten().any(|x|!x.is_finite()){continue;}
@@ -323,7 +334,13 @@ fn plane_contact(b:&BRepTopology,g:&BrepAag,w:Wall,face:TopologyId,floor:bool)->
                 span>std::f64::consts::TAU+1e-6||span*w.radius<=100.*t{return None;}
             if e.is_closed{
                 if points.len()>1||(span-std::f64::consts::TAU).abs()>1e-6{return None;}
-            }else if points.len()!=2||e.vertices[0]==e.vertices[1]{return None;}
+            }else{
+                if points.len()!=2||e.vertices[0]==e.vertices[1]{return None;}
+                // Endpoint chord must agree with the actual minor/major
+                // parameter sweep; do not replace the arc by its chord.
+                let expected=2.*w.radius*(span*0.5).sin().abs();
+                if expected<=100.*t||(norm(sub(points[0],points[1]))-expected).abs()>t{return None;}
+            }
             if points.iter().any(|&p|dot(sub(p,center.0),w.axis).abs()>t||(norm(sub(p,center.0))-radius).abs()>t){return None;}
         }else{
             let CurveGeometry::Line{origin:line,direction}=&e.curve else{return None;};
@@ -409,6 +426,17 @@ mod tests{
         let links=recognize(&b,&g,&inv,1.,100).unwrap();
         assert_eq!(links,vec![BoreLink{a:0,b:1,kind:BoreLinkKind::SmoothContinuation,through:None,edges:vec![edge]}]);
         assert!(recognize(&b,&g,&inv,1.,0).is_none());
+        let mut grouped=inv.clone();grouped.bore_links=links.clone();grouped.bore_links_complete=true;
+        let result=groups(&g,&grouped,1.,100).unwrap();
+        assert_eq!(result.len(),1);assert_eq!(result[0].members,vec![0,1]);
+        assert_eq!(result[0].source_edges,vec![edge]);
+        assert_eq!(result[0].bounds_mm,vec![[0.,6.]]);
+        assert_eq!(result[0].diameter_mm,8.);
+        assert!(result[0].gaps_mm.is_empty()&&result[0].witnesses.is_empty());
+        assert!(groups(&g,&grouped,1.,0).is_none());
+        let mut ambiguous=grouped.clone();ambiguous.bore_links.push(links[0].clone());
+        assert!(groups(&g,&ambiguous,1.,100).unwrap().is_empty());
+        grouped.bore_links_complete=false;assert!(groups(&g,&grouped,1.,100).is_none());
         let mut bad=inv.clone();bad.instances[1].parameters["carrier_diameter_mm"]=serde_json::json!(10.);
         assert!(recognize(&b,&g,&bad,1.,100).unwrap().is_empty());
         let mut bad=inv.clone();bad.instances[1].inconsistent_duplicate=true;
@@ -424,6 +452,56 @@ mod tests{
         let mut bad_g=BrepAag::index(&b).unwrap();
         bad_g.set_dihedrals(&labels,DihedralSource::Occt);
         assert!(recognize(&b,&bad_g,&inv,1.,100).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recess_openings_require_actual_circle_or_generator_and_convex_contact(){
+        use crate::machining::{test_support::Builder,feature_instances::InstanceKey};
+        use cad_ir::topology::{SurfaceGeometry,Point3,Direction3,ParameterRange};
+        use EdgeAdjacencyKind::{Convex,Concave};
+        let mut builder=Builder::new();
+        let (o,a,c)=([0,0,0],[4,0,0],[0,4,0]);
+        let (p,q,r)=([0,0,6],[4,0,6],[0,4,6]);
+        builder.face(1,[0.,0.,1.],&[vec![o,a,c]]);
+        builder.face(2,[0.,0.,1.],&[vec![p,q,r]]);
+        builder.face(3,[0.,1.,0.],&[vec![o,p,q,a]]);
+        builder.face(4,[1.,0.,0.],&[vec![o,c,r,p]]);
+        builder.face(5,[1.,1.,0.],&[vec![a,q,r,c]]);
+        let mut b=builder.finish();
+        b.faces.iter_mut().find(|f|f.id==TopologyId(5)).unwrap().surface=
+            SurfaceGeometry::Cylinder{origin:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:4.};
+        let initial=BrepAag::index(&b).unwrap();
+        let arc=initial.shared_edges(TopologyId(1),TopologyId(5))[0];
+        let line=initial.shared_edges(TopologyId(3),TopologyId(5))[0];
+        let e=b.edges.iter_mut().find(|e|e.id==arc).unwrap();
+        e.curve=CurveGeometry::Circle{center:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:4.};
+        e.range=ParameterRange{start:0.,end:std::f64::consts::FRAC_PI_2};
+        let mut g=BrepAag::index(&b).unwrap();
+        let labels=BTreeMap::from([(arc,Convex),(line,Convex)]);
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let bore=Instance{key:InstanceKey{family:Family::PartialBoreWallCandidate,solid:TopologyId(91),
+            defining:vec![TopologyId(5)],constituent:Vec::new(),hosts:Vec::new(),bottom:Vec::new()},
+            parameters:serde_json::json!({"carrier_diameter_mm":8.,"axial_bounds_span_mm":6.,
+                "axis":[0.,0.,1.],"center_mm":[0.,0.,3.],"tolerance_mm":1e-7}),
+            evidence:vec![0],inconsistent_duplicate:false};
+        let recess=Instance{key:InstanceKey{family:Family::ParallelWallRecess,solid:TopologyId(91),
+            defining:vec![TopologyId(1)],constituent:vec![TopologyId(3)],hosts:Vec::new(),bottom:vec![TopologyId(1)]},
+            parameters:serde_json::Value::Null,evidence:vec![1],inconsistent_duplicate:false};
+        let inv=Inventory{instances:vec![bore,recess],..Inventory::default()};
+        let contacts=recess_contacts(&b,&g,&inv,1.,100).unwrap();
+        assert_eq!(contacts.len(),2);
+        assert_eq!(contacts[0].kind,BoreRecessKind::FloorMouth);assert_eq!(contacts[0].edges,vec![arc]);
+        assert_eq!(contacts[1].kind,BoreRecessKind::SideOpening);assert_eq!(contacts[1].edges,vec![line]);
+        assert!(recess_contacts(&b,&g,&inv,1.,1).is_none());
+        let mut bad=labels.clone();bad.insert(arc,Concave);
+        g.set_dihedrals(&bad,DihedralSource::Occt);
+        let contacts=recess_contacts(&b,&g,&inv,1.,100).unwrap();
+        assert_eq!(contacts.len(),1);assert_eq!(contacts[0].kind,BoreRecessKind::SideOpening);
+        let e=b.edges.iter_mut().find(|e|e.id==arc).unwrap();
+        e.range.end=std::f64::consts::PI;
+        let mut bad_g=BrepAag::index(&b).unwrap();bad_g.set_dihedrals(&labels,DihedralSource::Occt);
+        let contacts=recess_contacts(&b,&bad_g,&inv,1.,100).unwrap();
+        assert_eq!(contacts.len(),1);assert_eq!(contacts[0].kind,BoreRecessKind::SideOpening);
     }
 
     #[test]
