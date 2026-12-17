@@ -2215,15 +2215,17 @@ impl MyCadApp {
                 let component_count = self.feature_highlight_models.len();
                 let feature_count = self.feature_results.len();
                 let analysed_components = self.geometry_topology_results.len();
+                let topo_feature_count: usize = self.geometry_topology_results.iter()
+                    .map(|item| item.topo_features.len()).sum();
                 self.feature_status = if feature_count == 0 {
                     format!(
-                        "几何/拓扑分析完成：{} 个 B-Rep 构件；没有发现通过证据验证的加工特征（{:.2}s）。",
-                        analysed_components, elapsed.as_secs_f32()
+                        "拓扑几何分析完成：{} 个 B-Rep 构件、{} 项可溯源实体；没有发现已验证的加工特征（{:.2}s）。",
+                        analysed_components, topo_feature_count, elapsed.as_secs_f32()
                     )
                 } else {
                     format!(
-                        "分析 {} 个 B-Rep 构件；识别 {} 项加工特征，覆盖 {} 个构件（{:.2}s）。",
-                        analysed_components, feature_count, component_count, elapsed.as_secs_f32()
+                        "分析 {} 个 B-Rep 构件；拓扑几何 {} 项，加工特征 {} 项，覆盖 {} 个构件（{:.2}s）。",
+                        analysed_components, topo_feature_count, feature_count, component_count, elapsed.as_secs_f32()
                     )
                 };
                 self.status = self.feature_status.clone();
