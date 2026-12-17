@@ -2296,6 +2296,8 @@ impl MyCadApp {
     }
 
     fn set_feature_category_highlight(&mut self, category: FeatureCategory) {
+        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
         if self.feature_results.is_empty() && self.geometry_topology_results.is_empty() {
             self.feature_status = "请先执行“识别 B-Rep”。".into();
             self.status = self.feature_status.clone();
@@ -2328,6 +2330,7 @@ impl MyCadApp {
     fn clear_feature_highlights(&mut self) {
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
