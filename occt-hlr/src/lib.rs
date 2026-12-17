@@ -81,6 +81,8 @@ pub fn project(
         if !kind_value.is_finite() || kind_value.fract() != 0.0 || !(0.0..=1.0).contains(&kind_value)
             || !source_index_value.is_finite() || source_index_value < 0.0
             || source_index_value.fract() != 0.0 || source_index_value > usize::MAX as f64
+            || !class_value.is_finite() || class_value.fract() != 0.0
+            || !(0.0..=4.0).contains(&class_value)
             || !count_value.is_finite() || count_value < 2.0
             || count_value.fract() != 0.0 || count_value > usize::MAX as f64
         {
