@@ -2345,13 +2345,19 @@ impl MyCadApp {
         source_face_ids: impl IntoIterator<Item = cad_ir::topology::TopologyId>,
     ) -> std::collections::HashSet<u64> {
         let Some(geometry_id) = geometry_id else { return std::collections::HashSet::new() };
-        let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
+        let has_occt_face_viewport = self.ir_exact_geometries.iter().any(|exact| {
             exact.geometry_id == geometry_id
                 && exact.viewport_model_index == Some(model_index)
                 && exact.viewport_uses_occt_face_ids
+        });
+        if !has_occt_face_viewport {
+            return std::collections::HashSet::new();
+        }
+        let Some(mapping) = self.ir_exact_geometries.iter().find(|exact| {
+            exact.geometry_id == geometry_id && !exact.occt_face_ids.is_empty()
         }) else { return std::collections::HashSet::new() };
         source_face_ids.into_iter()
-            .filter_map(|source_id| exact.occt_face_ids.get(&source_id).copied())
+            .filter_map(|source_id| mapping.occt_face_ids.get(&source_id).copied())
             .collect()
     }
 
@@ -2369,13 +2375,17 @@ impl MyCadApp {
         if !has_restored_topology {
             return std::collections::HashSet::new();
         }
-        let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
-            exact.geometry_id == geometry_id
-                && exact.viewport_model_index == Some(model_index)
-                && !exact.occt_edge_ids.is_empty()
+        let has_viewport_ref = self.ir_exact_geometries.iter().any(|exact| {
+            exact.geometry_id == geometry_id && exact.viewport_model_index == Some(model_index)
+        });
+        if !has_viewport_ref {
+            return std::collections::HashSet::new();
+        }
+        let Some(mapping) = self.ir_exact_geometries.iter().find(|exact| {
+            exact.geometry_id == geometry_id && !exact.occt_edge_ids.is_empty()
         }) else { return std::collections::HashSet::new() };
         source_edge_ids.into_iter()
-            .filter_map(|source_id| exact.occt_edge_ids.get(&source_id).copied())
+            .filter_map(|source_id| mapping.occt_edge_ids.get(&source_id).copied())
             .collect()
     }
 
