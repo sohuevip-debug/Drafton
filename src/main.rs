@@ -38,6 +38,7 @@ fn draw_projection_preview(ui: &mut egui::Ui, projection: &ModelProjectionView) 
         include(annotation.anchor);
         for point in &annotation.geometry { include(*point); }
     }
+    drop(include);
     if !min.iter().chain(max.iter()).all(|value| value.is_finite()) {
         ui.label("当前视图没有可绘制的投影曲线或标注候选。");
         return;
