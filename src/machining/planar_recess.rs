@@ -1885,6 +1885,45 @@ mod tests{
             assert!(inspect(&g,&features).is_none());
         }
     }
+    #[test]
+    fn three_host_transition_junction_keeps_physical_boundary_without_pair_suppression(){
+        use std::sync::Arc;
+        use crate::topology::aag_fold::{FoldedAag,junction_candidates};
+        use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
+        use EdgeAdjacencyKind::{Convex,Smooth,Unknown};
+        let mut b=Builder::new();
+        let o=[0,0,0];let a=[4,0,0];let c=[0,4,0];let d=[0,0,4];let m=[2,2,0];
+        // Closed tetrahedral solid, its sloped cap split between two
+        // different host pairs; the common host has a split boundary.
+        b.face(1,[0.,0.,1.],&[vec![o,a,m,c]]);
+        b.face(2,[0.,1.,0.],&[vec![o,d,a]]);
+        b.face(3,[1.,0.,0.],&[vec![o,c,d]]);
+        b.face(4,[1.,1.,1.],&[vec![a,d,m]]);
+        b.face(5,[1.,1.,1.],&[vec![m,d,c]]);
+        let b=b.finish();let mut g=BrepAag::index(&b).unwrap();
+        let seam=g.shared_edges(TopologyId(4),TopologyId(5))[0];
+        let labels:BTreeMap<_,_>=g.edges().keys().map(|&id|(id,if id==seam{Smooth}else{Convex})).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let features:Vec<_>=[(4,2),(5,3)].into_iter().map(|(id,host)|TopoGeomFeature{
+            kind:TopoGeomFeatureKind::ChamferTransitionFace,entity_id:TopologyId(id),entity_kind:"Face",
+            related_entity_ids:vec![TopologyId(1),TopologyId(host)],detail:String::new()}).collect();
+        let hits=junction_candidates(&b,&g,&features);
+        assert_eq!(hits.len(),1);
+        assert_eq!(hits[0].kind,TopoGeomFeatureKind::TransitionJunctionCandidate);
+        assert_eq!(hits[0].related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),
+            [1,2,3,5].into_iter().map(TopologyId).collect());
+        assert!(hits[0].detail.contains("4 条真实闭合边界"));
+        let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+        assert!(fold.hidden().is_empty()&&fold.bridges().is_empty());
+        assert!(junction_candidates(&b,&g,&features[..1]).is_empty());
+        let mut duplicate=features.clone();duplicate.push(features[0].clone());
+        assert!(junction_candidates(&b,&g,&duplicate).is_empty());
+        let mut wrong=labels.clone();wrong.insert(seam,Unknown);
+        g.set_dihedrals(&wrong,DihedralSource::Occt);
+        assert!(junction_candidates(&b,&g,&features).is_empty());
+        g.set_dihedrals(&labels,DihedralSource::Legacy);
+        assert!(junction_candidates(&b,&g,&features).is_empty());
+    }
     fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
     fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
         let mut b=Builder::new();
