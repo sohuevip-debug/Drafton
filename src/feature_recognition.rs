@@ -2014,6 +2014,31 @@ mod tests {
     }
 
     #[test]
+    fn accepted_hole_pattern_creates_a_member_linked_callout() {
+        let mut first = empty_recognized_feature("holes", serde_json::json!({
+            "axis": [0.0, 0.0, 1.0], "location": [0.0, 0.0, 0.0],
+            "diameter": 6.0, "depth": 10.0
+        }));
+        first.defining_faces.push(TopologyId(601));
+        let mut second = empty_recognized_feature("holes", serde_json::json!({
+            "axis": [0.0, 0.0, 1.0], "location": [20.0, 0.0, 0.0],
+            "diameter": 6.0, "depth": 10.0
+        }));
+        second.defining_faces.push(TopologyId(602));
+        let mut pattern = empty_recognized_feature("hole_patterns", serde_json::json!({}));
+        pattern.relations.push(FeatureRelation {
+            kind: FeatureRelationKind::PatternMember,
+            related_feature_indices: vec![0, 1],
+            detail: "accepted pattern membership".into(),
+        });
+        let features = vec![first, second, pattern];
+        let annotations = build_drawing_annotation_candidates(&features, &[ProjectionView::Top]);
+        let callout = annotations.iter().find(|item| item.kind == DrawingAnnotationKind::HolePatternCallout).unwrap();
+        assert_eq!(callout.text, "2×⌀6");
+        assert_eq!(callout.source, ProjectionSource::Face(TopologyId(601)));
+    }
+
+    #[test]
     fn coaxial_holes_group_by_axis_line_not_parallel_direction() {
         let mut features = vec![
             empty_recognized_feature("holes", serde_json::json!({
