@@ -2171,6 +2171,10 @@ mod tests {
         assert_eq!(FeatureCategory::from_family("pockets"), FeatureCategory::Pockets);
         assert_eq!(FeatureCategory::from_family("chamfers"), FeatureCategory::EdgeTreatments);
         assert_eq!(FeatureCategory::from_family("hole_patterns"), FeatureCategory::Patterns);
+        assert_eq!(FeatureCategory::from_family("circular_face_patterns"), FeatureCategory::Patterns);
+        assert_eq!(FeatureCategory::from_family("section_recesses"), FeatureCategory::Pockets);
+        assert_eq!(FeatureCategory::from_family("v_channels"), FeatureCategory::Slots);
+        assert_eq!(family_label("cylindrical_passages"), "通道");
     }
 
     #[test]
@@ -2433,6 +2437,21 @@ mod tests {
             shells: Vec::new(), solids: Vec::new(), regions: Vec::new(),
             bodies: Vec::new(), compounds: Vec::new(),
         }
+    }
+
+    #[test]
+    fn machining_adapter_rejects_duplicate_topology_ids_before_conversion() {
+        let mut brep = square_projection_brep();
+        brep.edges[1].id = brep.edges[0].id;
+        let error = build_haecceity_part(&brep, 1.0).err().unwrap();
+        assert!(error.contains("拓扑校验失败"));
+    }
+
+    #[test]
+    fn machining_adapter_rejects_invalid_unit_scales() {
+        let brep = square_projection_brep();
+        assert!(build_haecceity_part(&brep, 0.0).is_err());
+        assert!(build_haecceity_part(&brep, f64::INFINITY).is_err());
     }
 
     #[test]
