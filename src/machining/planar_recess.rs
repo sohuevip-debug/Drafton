@@ -582,10 +582,10 @@ fn folded_open_end(b:&BRepTopology,g:&BrepAag,floor:TopologyId,roles:&[Vec<Topol
     Some(host)
 }
 
-// Narrow end-wall mouth blend: one verified planar chamfer, direct
+// Narrow end-wall mouth blend: one planar chamfer or cylindrical quarter fillet, direct
 // side-mouth rims, and four real boundary edges. Corner patches, multiple
 // interacting blends and unsupported curve trims are not reconstructed.
-fn end_mouth_chamfer(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
+fn end_mouth_blend(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
     end_wall:TopologyId,walls:[TopologyId;2],a:&MouthSide,c:&MouthSide,
     f:Plane,axis:[f64;3],sign:f64,end:usize,station:f64,t:f64)
     ->Option<([TopologyId;2],TopologyId,TopologyId,TopologyId)>{
@@ -596,7 +596,8 @@ fn end_mouth_chamfer(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     let cross_axis=unit(sub(mouth[1].1,mouth[0].1))?;
     if dot(cross_axis,axis).abs()>1e-6||dot(cross_axis,f.normal).abs()>1e-6{return None;}
     let Connection::Inferred(bridges)=fold.connection(end_wall,a.host)? else{return None;};
-    if bridges.len()!=1||bridges[0].kind!=TransitionKind::Chamfer||bridges[0].suppressed.len()!=1{return None;}
+    if bridges.len()!=1||bridges[0].suppressed.len()!=1{return None;}
+    let kind=bridges[0].kind;
     let blend=bridges[0].suppressed[0];
     if !clean(g,blend,end_wall)||g.nodes()[&blend].tolerance>t{return None;}
     let (lower,upper,ids)=folded_contact_pair(b,g,fold,end_wall,a.host,f.origin,cross_axis,t,Convex)?;
@@ -605,14 +606,39 @@ fn end_mouth_chamfer(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     let outward=if end==0{-1.}else{1.};
     let low_height=height(lower[0].1);
     if !low_height.is_finite()||low_height<=200.*t||low_height>=a.depth-200.*t{return None;}
-    let blend_plane=plane(g,blend)?;
-    // The underlying carrier must agree with all four real trim vertices,
-    // not merely have a plausible AAG label or the right endpoint IDs.
-    if lower.iter().chain(upper.iter()).any(|v|
-        !near(dot(sub(v.1,blend_plane.origin),blend_plane.normal),0.,t)){return None;}
-    if dot(blend_plane.normal,cross_axis).abs()>1e-6||
-        dot(blend_plane.normal,axis).abs()<=1e-6||
-        dot(blend_plane.normal,f.normal).abs()<=1e-6{return None;}
+    let host_kind=match kind{
+        TransitionKind::Chamfer=>{
+            let blend_plane=plane(g,blend)?;
+            if lower.iter().chain(upper.iter()).any(|v|
+                !near(dot(sub(v.1,blend_plane.origin),blend_plane.normal),0.,t)){return None;}
+            if dot(blend_plane.normal,cross_axis).abs()>1e-6||
+                dot(blend_plane.normal,axis).abs()<=1e-6||
+                dot(blend_plane.normal,f.normal).abs()<=1e-6{return None;}
+            Convex
+        }
+        TransitionKind::Fillet=>{
+            let AnalyticSurface::Cylinder{origin,axis:ca,radius}=g.nodes().get(&blend)?.analytic? else{return None;};
+            if !parallel(ca,cross_axis)||!radius.is_finite()||radius<=200.*t{return None;}
+            let ep=plane(g,end_wall)?;
+            // For a quarter fillet the generators must lie on the
+            // cylinder and be tangent to the two physical host planes.
+            // Check the signed offsets as well as unsigned tangency.
+            for i in 0..2{
+                let radial=|p:[f64;3]|{
+                    let d=sub(p,origin);let k=dot(d,ca);
+                    std::array::from_fn(|j|d[j]-ca[j]*k)
+                };
+                let l=radial(lower[i].1);let u=radial(upper[i].1);
+                if !near(norm(l),radius,t)||!near(norm(u),radius,t)||
+                    !parallel(unit(l)?,ep.normal)||!parallel(unit(u)?,f.normal)||
+                    !near(dot(sub(upper[i].1,lower[i].1),axis)*outward,radius,t)||
+                    !near(a.depth-low_height,radius,t)||
+                    !near(dot(l,axis)*outward,-radius,t)||
+                    !near(dot(u,f.normal)*sign,radius,t){return None;}
+            }
+            EdgeAdjacencyKind::Smooth
+        }
+    };
     for i in 0..2{
         if !near(dot(sub(lower[i].1,f.origin),axis),station,t)||
             (dot(sub(upper[i].1,f.origin),axis)-station)*outward<=t||
@@ -627,12 +653,14 @@ fn end_mouth_chamfer(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     let one_edge=|other:TopologyId,vertices:[TopologyId;2],kind:EdgeAdjacencyKind|->Option<TopologyId>{
         let es=g.shared_edges(blend,other);
         if es.len()!=1||neighbour(g,blend,es[0],kind)!=Some(other){return None;}
-        let p=edge_points(b,g,es[0],t)?;
+        let p=if other==walls[0]||other==walls[1]{
+            terminal_contact_points(b,g,es[0],blend,cross_axis,t)?
+        }else{edge_points(b,g,es[0],t)?};
         if !p.iter().any(|v|v.0==vertices[0])||!p.iter().any(|v|v.0==vertices[1]){return None;}
         Some(es[0])
     };
-    let bottom=one_edge(end_wall,[lower[0].0,lower[1].0],Convex)?;
-    let top=one_edge(a.host,[upper[0].0,upper[1].0],Convex)?;
+    let bottom=one_edge(end_wall,[lower[0].0,lower[1].0],host_kind)?;
+    let top=one_edge(a.host,[upper[0].0,upper[1].0],host_kind)?;
     let side0=one_edge(walls[0],[lower[0].0,upper[0].0],Concave)?;
     let side1=one_edge(walls[1],[lower[1].0,upper[1].0],Concave)?;
     let expected=BTreeSet::from([bottom,top,side0,side1]);
@@ -678,7 +706,7 @@ fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
         (a.host_ends[end].0,c.host_ends[end].0,None)
     }else{
         let walls=[*roles.get(1)?.first()?,*roles.get(5)?.first()?];
-        let (vs,lower,upper,id)=end_mouth_chamfer(b,g,fold,host,walls,a,c,f,axis,sign,end,station,t)?;
+        let (vs,lower,upper,id)=end_mouth_blend(b,g,fold,host,walls,a,c,f,axis,sign,end,station,t)?;
         (vs[0],vs[1],Some((lower,upper,id)))
     };
     if start==finish{return None;}
@@ -863,7 +891,12 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                                 }
                             }
                             let end_blends=closed.iter().flatten().filter(|e|e.transition.is_some()).count();
-                            if end_blends>0{mouth_detail.push_str(&format!("；端壁槽口倒角验证 {}/2",end_blends));}
+                            if end_blends>0{
+                                let fillets=closed.iter().flatten().filter_map(|e|e.transition)
+                                    .filter(|id|matches!(g.nodes()[id].analytic,Some(AnalyticSurface::Cylinder{..}))).count();
+                                if end_blends>fillets{mouth_detail.push_str(&format!("；端壁槽口倒角验证 {}/2",end_blends-fillets));}
+                                if fillets>0{mouth_detail.push_str(&format!("；端壁槽口圆角验证 {}/2",fillets));}
+                            }
                             if let [Some(e0),Some(e1)]=closed{
                                 if folded_closed_mouth(b,g,a,c,&ma,&mc,[e0,e1]){
                                     mouth_detail.push_str("；同一入口面完整真实内环已验证");
