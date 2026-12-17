@@ -3473,6 +3473,21 @@ impl MyCadApp {
                                         ui.horizontal_wrapped(|ui|{
                                             for (family,count) in counts{ui.label(format!("{}：{}",family.label(),count));}
                                         });
+                                        if let Some(graph)=&topology.aag{
+                                            if ui.button("导出原生特征评估 JSON").clicked(){
+                                                if let Some(path)=rfd::FileDialog::new().add_filter("JSON",&["json"])
+                                                    .set_file_name("drafton-feature-inventory.json").save_file(){
+                                                    let export=feature_instances::evaluation_export(graph,inventory,topology.geometry_id.map(|id|id.0));
+                                                    self.status=match serde_json::to_vec_pretty(&export){
+                                                        Ok(bytes)=>match std::fs::write(&path,bytes){
+                                                            Ok(())=>format!("原生特征评估已导出：{}",path.display()),
+                                                            Err(e)=>format!("写入评估文件失败：{e}"),
+                                                        },
+                                                        Err(e)=>format!("序列化评估文件失败：{e}"),
+                                                    };
+                                                }
+                                            }
+                                        }
                                         let grades=feature_instances::evidence_grades(inventory);
                                         for (index,v) in inventory.instances.iter().enumerate().take(128){
                                             ui.collapsing(format!("#{} {} · Solid {}{}",index+1,v.key.family.label(),v.key.solid.0,

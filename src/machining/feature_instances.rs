@@ -27,6 +27,45 @@ impl Family{
             "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,"native_multilevel_step_candidate"=>Self::MultilevelStepCandidate,"native_partial_bore_wall_candidate"=>Self::PartialBoreWallCandidate,"native_perforated_pocket_candidate"=>Self::PerforatedPocketCandidate,"native_nested_pocket_candidate"=>Self::NestedPocketCandidate,"native_mixed_pocket_candidate"=>Self::MixedPocketCandidate,_=>return None
         })
     }
+    pub fn stable_name(self)->&'static str{
+        match self{
+            Self::BoreWall=>"native_bore_wall",
+            Self::ShaftWall=>"native_shaft_wall",
+            Self::ConicalBlind=>"native_conical_blind",
+            Self::Countersink=>"native_countersink",
+            Self::CompoundBlind=>"native_countersunk_drill_blind",
+            Self::Counterbore=>"native_counterbore",
+            Self::SteppedBore=>"native_stepped_bore",
+            Self::ExternalTaper=>"native_external_taper",
+            Self::SteppedShaft=>"native_stepped_shaft",
+            Self::RectangularRing=>"native_annular_recess",
+            Self::VRecess=>"native_v_annular_recess",
+            Self::RoundRecess=>"native_round_annular_recess",
+            Self::InternalRoundRecess=>"native_internal_round_recess",
+            Self::MixedExternalProfile=>"native_mixed_external_profile",
+            Self::MixedInternalProfile=>"native_mixed_internal_profile",
+            Self::OpenStraightSlot=>"native_open_straight_slot",
+            Self::BlindEndSlot=>"native_blind_end_slot",
+            Self::RectangularPocket=>"native_rectangular_pocket",
+            Self::RoundedPocketCandidate=>"native_rounded_pocket_candidate",
+            Self::RoundedBlindEndSlotCandidate=>"native_rounded_blind_end_slot_candidate",
+            Self::ConvexPolygonPocket=>"native_convex_polygon_pocket",
+            Self::RoundedThroughSlotCandidate=>"native_rounded_through_slot_candidate",
+            Self::AxialKeyseatCandidate=>"native_axial_keyseat_candidate",
+            Self::FoldedRectangularPocketCandidate=>"native_folded_rectangular_pocket_candidate",
+            Self::NonconvexPolygonPocket=>"native_nonconvex_polygon_pocket",
+            Self::PolygonBossCandidate=>"native_polygon_boss_candidate",
+            Self::OpenStepCandidate=>"native_open_step_candidate",
+            Self::StraightRibCandidate=>"native_straight_rib_candidate",
+            Self::IslandPocketCandidate=>"native_island_pocket_candidate",
+            Self::MultilevelStepCandidate=>"native_multilevel_step_candidate",
+            Self::PartialBoreWallCandidate=>"native_partial_bore_wall_candidate",
+            Self::PerforatedPocketCandidate=>"native_perforated_pocket_candidate",
+            Self::NestedPocketCandidate=>"native_nested_pocket_candidate",
+            Self::MixedPocketCandidate=>"native_mixed_pocket_candidate",
+            Self::ParallelWallRecess=>"native_parallel_wall_recess",
+        }
+    }
     pub fn label(self)->&'static str{
         match self{
             Self::BoreWall=>"孔壁",Self::ShaftWall=>"轴壁",Self::ConicalBlind=>"锥底盲孔",
@@ -260,6 +299,33 @@ pub fn resolve(inv:&Inventory,limit:usize)->Resolution{
     Resolution{dispositions,parents,conflicts:groups,complete:true}
 }
 
+// Definition-local IDs and source indices are not dataset STEP traversal indices.
+pub fn evaluation_export(g:&BrepAag,inv:&Inventory,geometry_id:Option<u64>)->serde_json::Value{
+    let grades=evidence_grades(inv);
+    let faces=g.nodes().keys().map(|id|serde_json::json!({"id":id.0,"source_index":g.face_index(*id)})).collect::<Vec<_>>();
+    let instances=inv.instances.iter().enumerate().map(|(i,v)|{
+        let disposition=inv.resolution.as_ref().filter(|r|r.complete)
+            .and_then(|r|r.dispositions.get(i)).map(|d|match d{
+                Disposition::PrimaryCandidate=>"primary",Disposition::ContainedComponent=>"component",
+                Disposition::UnresolvedConflict=>"conflict",Disposition::SearchIncomplete=>"incomplete",
+            }).unwrap_or("incomplete");
+        let grade=match grades[i]{EvidenceGrade::Conflict=>"conflict",EvidenceGrade::SearchIncomplete=>"incomplete",
+            EvidenceGrade::Partial=>"partial",EvidenceGrade::GeometricCandidate=>"candidate"};
+        serde_json::json!({"id":i,"family":v.key.family.stable_name(),"solid_id":v.key.solid.0,
+            "faces":v.owned().iter().map(|id|id.0).collect::<Vec<_>>(),
+            "defining":v.key.defining.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "constituent":v.key.constituent.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "hosts":v.key.hosts.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "bottom":v.key.bottom.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "disposition":disposition,"grade":grade,"parameters":v.parameters,
+            "evidence":v.evidence,"inconsistent_duplicate":v.inconsistent_duplicate})
+    }).collect::<Vec<_>>();
+    serde_json::json!({"schema":"drafton.feature-inventory.v1","geometry_id":geometry_id,
+        "face_identity":"definition_local_topology_id","faces":faces,"instances":instances,
+        "complete":inv.relations_complete&&inv.contacts_complete&&inv.bore_links_complete&&
+            inv.bore_groups_complete&&inv.bore_recess_contacts_complete&&inv.resolution.as_ref().is_some_and(|r|r.complete),
+        "rejected_records":inv.rejected,"duplicate_records":inv.duplicates})
+}
 fn sorted_unique(ids:&[TopologyId])->Vec<TopologyId>{
     let mut v=ids.to_vec();v.sort_unstable();v.dedup();v
 }
