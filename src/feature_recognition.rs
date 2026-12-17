@@ -1063,45 +1063,6 @@ fn boundary_outward_tangent_at_vertex(
     })
 }
 
-fn edge_use_counts_by_face(
-    brep: &BRepTopology,
-) -> BTreeMap<(TopologyId, TopologyId), usize> {
-    let mut counts = BTreeMap::new();
-    for face in &brep.faces {
-        let loops: Vec<_> = brep.loops.iter().filter(|item| item.face == face.id).collect();
-        let expected_coedges = loops.iter().map(|boundary_loop| boundary_loop.coedges.len()).sum::<usize>();
-        let mut found_coedges = 0usize;
-        for boundary_loop in &loops {
-            for coedge_id in &boundary_loop.coedges {
-                if let Some(coedge) = brep.coedges.iter().find(|item| item.id == *coedge_id) {
-                    *counts.entry((face.id, coedge.edge)).or_insert(0) += 1;
-                    found_coedges += 1;
-                }
-            }
-        }
-        if expected_coedges > 0 && found_coedges == expected_coedges { continue; }
-        counts.retain(|(owner, _), _| *owner != face.id);
-        for wire_id in &face.wires {
-            let Some(wire) = brep.wires.iter().find(|wire| wire.id == *wire_id) else { continue };
-            if wire.edge_uses.is_empty() {
-                for edge in &wire.edges {
-                    *counts.entry((face.id, *edge)).or_insert(0) += 1;
-                }
-            } else {
-                for edge_use in &wire.edge_uses {
-                    *counts.entry((face.id, edge_use.edge)).or_insert(0) += 1;
-                }
-            }
-        }
-        if face.wires.is_empty() {
-            for edge_curve in &face.edge_curves {
-                *counts.entry((face.id, edge_curve.edge)).or_insert(0) += 1;
-            }
-        }
-    }
-    counts
-}
-
 fn transition_boundary_chains(
     brep: &BRepTopology,
     treatment_faces: &BTreeSet<TopologyId>,

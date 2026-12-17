@@ -2509,14 +2509,16 @@ impl MyCadApp {
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
                             }));
+                            let summary=feature_recognition::summarize_aag_topology(brep,&graph);
+                            let supporting_evidence=Arc::new(recognition.supporting_evidence.clone());
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,
                                     geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
-                                    summary: feature_recognition::summarize_aag_topology(brep,&graph),
+                                    summary: summary.clone(),
                                     topo_features: topo_features.clone(),
-                                    supporting_evidence: Arc::new(recognition.supporting_evidence.clone()),
+                                    supporting_evidence: supporting_evidence.clone(),
                                     projection_views: projection_views.clone(),
                                     candidate_count: recognition.candidate_count,
                                     rejected_candidate_count: recognition.rejected_candidate_count,

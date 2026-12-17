@@ -22,8 +22,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
     for (&id, &native) in face_ids {
         if reverse.insert(native,id).is_some() { return Err("Ambiguous native Face identity".into()); }
     }
-    let source_faces: HashMap<_,_> = brep.faces.iter().enumerate().map(|(i,f)|(f.id,(i,f))).collect();
-    if source_faces.len() != brep.faces.len() { return Err("Duplicate CAD-IR Face ID".into()); }
+    let source_face=|id:TopologyId|graph.face_index(id).zip(graph.face(brep,id));
     let mut seen = HashSet::new();
     let mut records = Vec::new();
     let mut family_counts = [0usize;2];
@@ -47,7 +46,8 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
         for segment in segments {
             let native_face = faces.get(segment.face_index).ok_or("Native cylinder source out of range")?;
             let id = *reverse.get(&native_face.id()).ok_or("Native cylinder has no CAD-IR Face ID")?;
-            let &(index, source) = source_faces.get(&id).ok_or("Native cylinder source absent from CAD-IR")?;
+            let (index, source) = source_face(id).ok_or("Native cylinder source absent from CAD-IR")?;
+            if graph.has_ambiguous_boundary(id){continue;}
             let SurfaceGeometry::Cylinder { origin, axis, radius } = &source.surface else {
                 return Err("Native cylinder source type mismatch".into());
             };
@@ -105,7 +105,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             if let Some((end,cone))=simple_conical_combination(&segment) {
                 let cone_face=faces.get(cone.face_index).ok_or("Native cone source out of range")?;
                 let cone_id=*reverse.get(&cone_face.id()).ok_or("Native cone has no CAD-IR Face ID")?;
-                let &(cone_index,cone_source)=source_faces.get(&cone_id).ok_or("Missing CAD-IR cone source")?;
+                let (cone_index,cone_source)=source_face(cone_id).ok_or("Missing CAD-IR cone source")?;
                 if conical_identity_matches(brep,graph,id,cone_id,&segment,end,&cone,cone_source.tolerance,tolerance) {
                     let (family,slot,kind)=match cone.kind {
                         occt_hlr::ConicalEndKind::PointedBottom=>("native_conical_blind",0,"conical_blind"),
@@ -143,7 +143,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
                 for (end,cone) in [(entry,mouth),(tip,bottom)] {
                     let Some(native)=faces.get(cone.face_index) else {continue;};
                     let Some(&cone_id)=reverse.get(&native.id()) else {continue;};
-                    let Some(&(cone_index,source))=source_faces.get(&cone_id) else {continue;};
+                    let Some((cone_index,source))=source_face(cone_id) else {continue;};
                     if cone_id!=id && conical_identity_matches(brep,graph,id,cone_id,&segment,end,&cone,source.tolerance,tolerance) {
                         resolved.push((cone_id,cone_index));
                     }
@@ -187,7 +187,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>()) {
             let ids: Vec<_>=profile.order.iter().map(|&(i,_)|mapped[i].id).collect();
             let indices: Vec<_>=profile.order.iter().map(|&(i,_)|mapped[i].index).collect();
-            let shoulder_indices: Vec<_>=profile.shoulders.iter().filter_map(|id|source_faces.get(id).map(|&(i,_)|i)).collect();
+            let shoulder_indices: Vec<_>=profile.shoulders.iter().filter_map(|id|graph.face_index(*id)).collect();
             let stages: Vec<_>=profile.order.iter().map(|&(i,entry)| {
                 let b=&mapped[i];
                 serde_json::json!({"diameter_mm":2.0*b.segment.radius*scale,
@@ -226,7 +226,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             for cone in frusta {
                 let Some(native)=faces.get(cone.face_index) else{continue;};
                 let Some(&id)=reverse.get(&native.id()) else{continue;};
-                let Some(&(index,source))=source_faces.get(&id) else{continue;};
+                let Some((index,source))=source_face(id) else{continue;};
                 let Some(taper)=verify_external_frustum(brep,graph,id,index,source.tolerance,cone,&shafts,&solid_faces) else{continue;};
                 if taper.shaft_ends.iter().any(Option::is_some) {
                     let support:Vec<_>=taper.shaft_ends.iter().flatten().map(|&(i,_)|shafts[i].id).collect();
@@ -280,7 +280,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             for groove in rounds{
                 let Some(native)=faces.get(groove.face_index)else{continue;};
                 let Some(&id)=reverse.get(&native.id())else{continue;};
-                let Some(&(index,source))=source_faces.get(&id)else{continue;};
+                let Some((index,source))=source_face(id)else{continue;};
                 let (walls,slot,family,kind)=match groove.side{
                     occt_hlr::RoundRecessSide::External=>(&shafts,0,"native_round_annular_recess","round_annular_recess"),
                     occt_hlr::RoundRecessSide::Internal=>(&mapped,1,"native_internal_round_recess","internal_round_recess"),
@@ -324,7 +324,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             let indices:Vec<_>=profile.order.iter().map(|&(i,_)|shafts[i].index).collect();
             let mut support=profile.shoulders.clone();
             support.extend(profile.caps);
-            let support_indices=support.iter().filter_map(|id|source_faces.get(id).map(|&(i,_)|i)).collect();
+            let support_indices=support.iter().filter_map(|id|graph.face_index(*id)).collect();
             records.push(SupportingEvidenceRecord{
                 evidence_index:records.len(),family_record_index:shaft_count,family:"native_stepped_shaft".into(),
                 record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"stepped_shaft",
@@ -345,7 +345,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
                 let g=&shafts[profile.order[j].0];
                 let b=&shafts[profile.order[j+1].0];
                 let shoulder_ids=vec![profile.shoulders[j-1],profile.shoulders[j]];
-                let shoulder_indices=shoulder_ids.iter().filter_map(|id|source_faces.get(id).map(|&(i,_)|i)).collect();
+                let shoulder_indices=shoulder_ids.iter().filter_map(|id|graph.face_index(*id)).collect();
                 let radial_depth=((a.segment.radius+b.segment.radius)*0.5-g.segment.radius)*scale;
                 if !radial_depth.is_finite()||radial_depth<=0.0 {continue;}
                 records.push(SupportingEvidenceRecord{
@@ -404,6 +404,7 @@ fn conical_identity_matches(brep:&BRepTopology,graph:&BrepAag,cylinder:TopologyI
     let axial=dot(delta,s.axis);
     let radial=std::array::from_fn(|i|delta[i]-axial*s.axis[i]);
     if norm(radial)>tol{return false;}
+    if graph.has_ambiguous_boundary(cylinder)||graph.has_ambiguous_boundary(cone_id){return false;}
     let shared=graph.shared_edges(cylinder,cone_id);
     if shared.len()!=1{return false;}
     let Some(edge)=graph.edge(brep,shared[0]) else{return false;};
@@ -622,6 +623,7 @@ fn annular_links(brep:&BRepTopology,graph:&BrepAag,bores:&[MappedBore])->Vec<Pro
     let by_id:HashMap<_,_>=bores.iter().enumerate().map(|(i,b)|(b.id,i)).collect();
     let mut links=Vec::new();
     for face in &brep.faces {
+        if graph.has_ambiguous_boundary(face.id){continue;}
         let SurfaceGeometry::Plane {origin,normal}=&face.surface else {continue};
         if face.wires.len()!=2 || face.wires[0]==face.wires[1] || face.wire_roles.len()!=2 ||
             !face.tolerance.is_finite() || face.tolerance<0.0 ||
@@ -682,7 +684,7 @@ fn shaft_caps(brep:&BRepTopology,graph:&BrepAag, shafts:&[MappedBore], solid_fac
     let by_id:HashMap<_,_>=shafts.iter().enumerate().map(|(i,s)|(s.id,i)).collect();
     let mut caps:HashMap<ProfileEnd,Vec<TopologyId>>=HashMap::new();
     for face in &brep.faces {
-        if !solid_faces.contains(&face.id)||face.wires.len()!=1||!matches!(face.wire_roles.as_slice(),[WireRole::Outer])||
+        if graph.has_ambiguous_boundary(face.id)||!solid_faces.contains(&face.id)||face.wires.len()!=1||!matches!(face.wire_roles.as_slice(),[WireRole::Outer])||
             !face.tolerance.is_finite()||face.tolerance<0.0 {continue;}
         let SurfaceGeometry::Plane{origin,normal}=&face.surface else{continue;};
         if origin.0.iter().chain(normal.0.iter()).any(|v|!v.is_finite()){continue;}

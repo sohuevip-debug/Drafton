@@ -723,7 +723,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
                 // not additional planar supports. Their end geometry is checked
                 // below and independently again during group assembly.
                 let planar_smooth:BTreeMap<_,_>=smooth.iter().filter(|(id,_)|
-                    faces.get(id).is_some_and(|f|matches!(&f.surface,SurfaceGeometry::Plane{..})))
+                    faces.get(*id).is_some_and(|f|matches!(&f.surface,SurfaceGeometry::Plane{..})))
                     .map(|(&id,ids)|(id,ids.clone())).collect();
                 if !radius.is_finite()||*radius<=0.0||!two_smooth_hosts(&planar_smooth,edge_adjacencies){continue;}
                 let mut it=planar_smooth.iter();

@@ -133,8 +133,8 @@ impl BrepAag {
                 [f] if attr.uses.get(f)!=Some(&1)=>EdgeTopology::Ambiguous,
                 [_]=>EdgeTopology::Boundary,
                 [_,_] if attr.uses.values().any(|&count|count!=1)=>EdgeTopology::NonManifold,
-                [a,b] if !nodes[a].solids.is_empty()&&!nodes[b].solids.is_empty()&&
-                    (nodes[a].solids.len()!=1||nodes[b].solids.len()!=1||nodes[a].solids!=nodes[b].solids)=>EdgeTopology::Ambiguous,
+                [a,b] if ownership_conflict(&nodes[a].solids,&nodes[b].solids)||
+                    ownership_conflict(&nodes[a].shells,&nodes[b].shells)=>EdgeTopology::Ambiguous,
                 [a,b]=>{
                     neighbours.get_mut(a).unwrap().entry(*b).or_default().push(edge);
                     neighbours.get_mut(b).unwrap().entry(*a).or_default().push(edge);
@@ -174,13 +174,16 @@ impl BrepAag {
     pub fn edge_index(&self,id:TopologyId)->Option<usize>{self.edge_indices.get(&id).copied()}
     pub fn nodes(&self)->&BTreeMap<TopologyId,FaceAttribute>{&self.nodes}
     pub fn edges(&self)->&BTreeMap<TopologyId,EdgeAttribute>{&self.edges}
-    pub fn edge_faces(&self,id:TopologyId)->&[TopologyId]{self.edges.get(&id).map_or(&[],|e|e.faces.as_slice())}
-    pub fn face_edges(&self,id:TopologyId)->&[TopologyId]{self.face_edges.get(&id).map_or(&[],Vec::as_slice)}
+    pub fn edge_faces(&self,id:TopologyId)->&[TopologyId]{self.edges.get(&id).map_or(&[][..],|e|e.faces.as_slice())}
+    pub fn face_edges(&self,id:TopologyId)->&[TopologyId]{self.face_edges.get(&id).map_or(&[][..],Vec::as_slice)}
     pub fn pairs(&self)->&BTreeMap<(TopologyId,TopologyId),Vec<TopologyId>>{&self.pairs}
     pub fn neighbours(&self)->&BTreeMap<TopologyId,BTreeMap<TopologyId,Vec<TopologyId>>>{&self.neighbours}
     pub fn components(&self)->&BTreeMap<TopologyId,usize>{&self.components}
+    pub fn has_ambiguous_boundary(&self,face:TopologyId)->bool{
+        self.face_edges(face).iter().any(|e|self.edges.get(e).is_some_and(|a|matches!(a.topology,EdgeTopology::NonManifold|EdgeTopology::Ambiguous)))
+    }
     pub fn shared_edges(&self,a:TopologyId,b:TopologyId)->&[TopologyId]{
-        self.pairs.get(&(a.min(b),a.max(b))).map_or(&[],Vec::as_slice)
+        self.pairs.get(&(a.min(b),a.max(b))).map_or(&[][..],Vec::as_slice)
     }
     pub fn source(&self)->DihedralSource{self.source}
     pub fn dihedrals(&self)->&BTreeMap<TopologyId,EdgeAdjacencyKind>{&self.dihedrals}
@@ -211,6 +214,10 @@ impl BrepAag {
     }
 }
 
+fn ownership_conflict(a:&[TopologyId],b:&[TopologyId])->bool{
+    if a.is_empty()&&b.is_empty(){false}else{a.len()!=1||b.len()!=1||a!=b}
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -232,6 +239,13 @@ mod tests{
             faces:vec![face(1,vec![TopologyId(20)],true),face(2,vec![TopologyId(21)],false),
                 face(3,vec![TopologyId(22)],false),face(4,Vec::new(),false)],
             loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()}
+    }
+    #[test]
+    fn checked_build_rejects_duplicate_topology_ids(){
+        let mut brep=fixture();
+        brep.faces.push(brep.faces[0].clone());
+        assert!(BrepAag::build(&brep).is_err());
+        assert!(BrepAag::index(&brep).is_err());
     }
     #[test]
     fn one_arc_preserves_multiple_edges_and_rejects_conflicting_dihedrals(){
