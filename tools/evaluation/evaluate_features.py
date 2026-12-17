@@ -70,6 +70,22 @@ def match(pred, truth, threshold):
     return [(i, j, float(dict(adj[i])[j])) for i, j in sorted(left.items())]
 
 
+def binary_scores(pred, truth, universe_size):
+    tp, fp, fn = len(pred & truth), len(pred - truth), len(truth - pred)
+    union = tp + fp + fn
+    return dict(**metrics(tp, fp, fn), iou=tp / union if union else None,
+                tn=universe_size-union, total=universe_size,
+                accuracy=(universe_size-fp-fn)/universe_size if universe_size else None)
+
+
+def optional_faces(values, universe):
+    if values == []:
+        return set()
+    f = face_set(values)
+    require(f <= universe, "bottom outside owned face set")
+    return f
+
+
 def evaluate(inventory, truth, alignment, class_map, mode, threshold, allow_incomplete=False):
     require(inventory["schema"] == "drafton.feature-inventory.v1", "unsupported inventory schema")
     require(truth["schema"] == "drafton.feature-truth.v1", "unsupported truth schema")
@@ -95,12 +111,15 @@ def evaluate(inventory, truth, alignment, class_map, mode, threshold, allow_inco
             continue
         family = class_map.get(v["family"], "unmapped:" + v["family"])
         require(isinstance(family, str) and family, "invalid mapped class")
-        pred.append(dict(id=v["id"], family=family, faces={mapping[i] for i in f}))
+        bottom = optional_faces(v.get("bottom", []), f)
+        pred.append(dict(id=v["id"], family=family, faces={mapping[i] for i in f},
+                         bottom={mapping[i] for i in bottom}))
     for t in truth["instances"]:
         f = face_set(t["faces"])
         require(f <= target, "truth outside target face universe")
         require(isinstance(t["family"], str) and t["family"], "invalid truth class")
-        actual.append(dict(id=t["id"], family=t["family"], faces=f))
+        actual.append(dict(id=t["id"], family=t["family"], faces=f,
+                           bottom=optional_faces(t.get("bottom", []), f)))
     for rows in (pred, actual):
         require(len({r["id"] for r in rows}) == len(rows), "duplicate instance ID")
     hits = match(pred, actual, threshold)
@@ -116,7 +135,41 @@ def evaluate(inventory, truth, alignment, class_map, mode, threshold, allow_inco
         per_class[c] = dict(**metrics(tp, np-tp, nt-tp),
                             face_intersection=len(pf & tf), face_union=len(pf | tf),
                             face_iou=len(pf & tf)/len(pf | tf) if pf | tf else None)
+    # Bottom scores are only available when the truth explicitly supplies
+    # complete bottom annotation. Unmatched predictions also count.
+    bottom_scores = None
+    if "bottom_faces" in truth:
+        tb = optional_faces(truth["bottom_faces"], target)
+        require(tb == set().union(*(r["bottom"] for r in actual)), "inconsistent truth bottom labels")
+        pb = set().union(*(r["bottom"] for r in pred))
+        bottom_scores = binary_scores(pb, tb, len(target))
+    # MFInstSeg has a single semantic label per face. Treat ambiguous
+    # predicted classes as incorrect, never choose one using truth.
+    semantic = None
+    if "stock_faces" in truth:
+        stock = optional_faces(truth["stock_faces"], target)
+        expected = {i: "stock" for i in stock}
+        for r in actual:
+            for i in r["faces"]:
+                require(i not in expected, "overlapping semantic truth")
+                expected[i] = r["family"]
+        require(set(expected) == target, "incomplete semantic truth")
+        claimed = defaultdict(set)
+        for r in pred:
+            require(r["family"] != "stock", "feature prediction cannot map to stock")
+            for i in r["faces"]:
+                claimed[i].add(r["family"])
+        chosen = {i: (next(iter(claimed[i])) if len(claimed[i]) == 1 else
+                      "ambiguous" if claimed[i] else "stock") for i in target}
+        confusion = defaultdict(lambda: defaultdict(int))
+        for i in target:
+            confusion[expected[i]][chosen[i]] += 1
+        semantic = dict(correct=sum(chosen[i] == expected[i] for i in target), total=len(target),
+                        accuracy=sum(chosen[i] == expected[i] for i in target)/len(target),
+                        ambiguous=sum(v == "ambiguous" for v in chosen.values()),
+                        confusion={k:dict(v) for k,v in sorted(confusion.items())})
     return dict(case_id=truth["case_id"], mode=mode, complete=inventory["complete"],
+                bottom=bottom_scores, semantic=semantic,
                 threshold=float(threshold), excluded=dict(excluded),
                 overall=metrics(len(hits), len(pred)-len(hits), len(actual)-len(hits)),
                 per_class=per_class,
@@ -143,7 +196,29 @@ def main():
                                 args.iou, args.allow_incomplete))
     require(reports and len({r["case_id"] for r in reports}) == len(reports), "empty or duplicate evaluation cases")
     counts = [sum(r["overall"][k] for r in reports) for k in ("tp","fp","fn")]
+    aggregate = {}
+    for name in ("bottom", "semantic"):
+        rows = [r[name] for r in reports if r[name] is not None]
+        if not rows:
+            aggregate[name] = None
+        elif name == "bottom":
+            tp, fp, fn, tn = (sum(r[k] for r in rows) for k in ("tp","fp","fn","tn"))
+            total = tp+fp+fn+tn
+            aggregate[name] = dict(**metrics(tp,fp,fn), tn=tn, total=total,
+                iou=tp/(tp+fp+fn) if tp+fp+fn else None,
+                accuracy=(tp+tn)/total if total else None, annotated_cases=len(rows))
+        else:
+            correct, total, ambiguous = (sum(r[k] for r in rows) for k in ("correct","total","ambiguous"))
+            confusion = defaultdict(lambda: defaultdict(int))
+            for row in rows:
+                for expected, counts_by_prediction in row["confusion"].items():
+                    for prediction, count in counts_by_prediction.items():
+                        confusion[expected][prediction] += count
+            aggregate[name] = dict(correct=correct,total=total,ambiguous=ambiguous,
+                accuracy=correct/total if total else None, annotated_cases=len(rows),
+                confusion={k:dict(v) for k,v in sorted(confusion.items())})
     result = dict(schema="drafton.feature-evaluation.v1", mode=args.mode,
+                  bottom=aggregate["bottom"], semantic=aggregate["semantic"],
                   threshold=float(args.iou), all_complete=all(r["complete"] for r in reports),
                   overall=metrics(*counts), cases=reports)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")

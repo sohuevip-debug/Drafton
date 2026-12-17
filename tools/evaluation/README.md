@@ -22,6 +22,14 @@ alignment.json 示例：
 {"schema":"drafton.face-alignment.v1","case_id":"sample01","geometry_id":1,"pairs":[[10,0],[20,1],[30,2]]}
 ```
 
-以上数字仅为示例，必须与实际导出、真实标签和独立核对后的面映射一致。所有面（含背景）必须一一对应。禁止假设 CAD-IR source_index 等于数据集 STEP 面索引。尚无 MFInstSeg 原始标注自动转换、几何面映射或批量 STEP 识别入口。class_map 由实际标签语义确定，不预设孔壁等于任意数据集孔类；未映射预测计入独立类别及 FP。
+以上数字仅为示例，必须与实际导出、真实标签和独立核对后的面映射一致。所有面（含背景）必须一一对应。禁止假设 CAD-IR source_index 等于数据集 STEP 面索引。已支持 MFInstSeg 原始标注转换；尚无自动几何面映射或批量 STEP 识别入口。class_map 由实际标签语义确定，不预设孔壁等于任意数据集孔类；未映射预测计入独立类别及 FP。
 
-raw 统计全部实例，primary 只统计无冲突、非局部、独立几何候选；排除数量单独记录。匹配使用同类面集合 IoU 阈值和最大基数一对一匹配（确定性 IoU 优先遍历，非全局最大 IoU 权重）。报告实例 TP/FP/FN、Precision/Recall/F1、逐类面集合 IoU、匹配及误漏识别的面 ID，跨模型总体指标按实例微平均。空分母为 null。默认拒绝未完成搜索的库存；显式 override 只用于诊断，不作为验收。未包含底面指标和官方 MFInstSeg 全套指标。
+raw 统计全部实例，primary 只统计无冲突、非局部、独立几何候选；排除数量单独记录。匹配使用同类面集合 IoU 阈值和最大基数一对一匹配（确定性 IoU 优先遍历，非全局最大 IoU 权重）。报告实例 TP/FP/FN、Precision/Recall/F1、逐类面集合 IoU、匹配及误漏识别的面 ID，跨模型总体指标按实例微平均。空分母为 null。默认拒绝未完成搜索的库存；显式 override 只用于诊断，不作为验收。底面及语义标签完整时另报底面 IoU、Precision/Recall/F1、准确率和语义混淆矩阵；并非官方 MFInstSeg 全套指标。
+
+## MFInstSeg 原始标签转换
+
+```sh
+python tools/evaluation/convert_mfinstseg.py dataset/labels/sample01.json --output truth.json
+```
+
+依据 AAGNet 原始数据格式（[生成器](https://github.com/whjdark/AAGNet/blob/main/dataset/feature_creation.py)、[读取器](https://github.com/yjc-hust/AAGNet/blob/main/dataloader/mfinstseg.py)），输入为单样本外层数组，包含 seg、inst、bottom。原始类别 0–23 为加工特征，24 为 stock。转换器保留原始数字类别为 mfinstseg:00 到 mfinstseg:23，不使用 tiny 重编号；严格拒绝非对称/非传递实例矩阵、跨类别实例、缺失面和 stock 底面。异常样本须独立记录，不能静默删除后汇报整集准确率。类映射须结合几何参数与实际标签语义验证，不自动把所有孔壁映射到贯通孔。仍须独立核对面映射。语义评分不使用真值解决预测冲突；未认领面视为 stock。未映射类继续计入错误。底面指标按所有预测实例的底面集合统计，未匹配实例不豁免。
