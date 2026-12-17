@@ -139,7 +139,9 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
             p.iter().filter(|id|g.nodes().get(id).is_some_and(|n|n.surface==SurfaceKind::Cylinder)).count()==(if family==Family::RoundedPocketCandidate{2}else{1})&&
             ["width_mm","straight_length_mm","depth_mm","end_radius_mm"].iter().all(|k|r.record.get(*k).and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.0)),
         Family::AxialKeyseatCandidate=>d.len()==1&&p.len()==2&&h.len()==1&&types(d,SurfaceKind::Plane)&&types(p,SurfaceKind::Plane)&&types(h,SurfaceKind::Cylinder)&&
-            r.record.get("external_material_verified").and_then(|v|v.as_bool())==Some(false)&&
+            (r.record.get("external_material_verified").and_then(|v|v.as_bool())==Some(false)||
+                r.record.get("external_material_verified").and_then(|v|v.as_bool())==Some(true)&&
+                r.record.get("host_material_source").and_then(|v|v.as_str())==Some("OCCT_same_source_face"))&&
             r.record.get("end_shape_verified").and_then(|v|v.as_bool())==Some(false)&&
             ["width_mm","straight_length_mm","host_radius_mm","wall_height_mm"].iter().all(|k|r.record.get(*k).and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.)),
         Family::RoundedThroughSlotCandidate=>d.len()==2&&p.len()==2&&h.len()==2&&types(d,SurfaceKind::Plane)&&types(p,SurfaceKind::Cylinder)&&types(h,SurfaceKind::Plane)&&
