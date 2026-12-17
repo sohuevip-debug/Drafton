@@ -5091,7 +5091,7 @@ fn ribbon_compact_group(
             .show(ui, |ui| {
                 for (index, (label, tip)) in items.iter().enumerate() {
                     let response = ui.add_sized(
-                        [92.0, 25.0],
+                        [108.0, 25.0],
                         egui::Button::new(egui::RichText::new(label).size(11.0)),
                     ).on_hover_text(tip);
                     if response.clicked() { on_click(index); }
@@ -5238,7 +5238,6 @@ impl eframe::App for MyCadApp {
                 .inner_margin(egui::Margin { left: 12, right: 12, top: 4, bottom: 2 })
                 .show(ui, |ui| {
                     egui::ScrollArea::horizontal().auto_shrink([false, false])
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             // Recognition is split into two independent pages:
