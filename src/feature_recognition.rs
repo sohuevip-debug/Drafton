@@ -171,6 +171,9 @@ pub struct BRepRecognition {
     pub topology: GeometryTopologySummary,
     pub diagnostics: Vec<String>,
     pub face_count: usize,
+    pub candidate_count: usize,
+    pub rejected_candidate_count: usize,
+    pub recognizer_failure_count: usize,
 }
 
 /// Run Quiddity on one CAD-IR B-Rep definition. The caller must supply a verified
@@ -193,6 +196,9 @@ pub fn recognize_brep(
                     "几何/拓扑分析已完成；Quiddity B-Rep 转换不完整，已跳过加工特征识别：{error}"
                 )],
                 face_count: brep.faces.len(),
+                candidate_count: 0,
+                rejected_candidate_count: 0,
+                recognizer_failure_count: 0,
             });
         }
     };
@@ -205,6 +211,9 @@ pub fn recognize_brep(
             topology,
             diagnostics,
             face_count: brep.faces.len(),
+            candidate_count: 0,
+            rejected_candidate_count: 0,
+            recognizer_failure_count: 0,
         });
     }
     let mut result = recognize_part(&built.part, Some(brep), built.diagnostics)?;
@@ -224,6 +233,9 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
             topology,
             diagnostics: vec!["STEP B-Rep 没有闭合 Solid；仅完成几何/拓扑分析，跳过加工特征识别。".into()],
             face_count: part.faces.len(),
+            candidate_count: 0,
+            rejected_candidate_count: 0,
+            recognizer_failure_count: 0,
         });
     }
     let mut result = recognize_part(&part, None, Vec::new())?;
@@ -248,6 +260,9 @@ fn recognize_part(
         topology: GeometryTopologySummary::default(),
         diagnostics: std::mem::take(&mut diagnostics),
         face_count: evidence.face_count,
+        candidate_count: evidence.candidates.len(),
+        rejected_candidate_count: evidence.rejected_candidates.len(),
+        recognizer_failure_count: evidence.failures.len(),
     };
 
     for record in evidence.features {
