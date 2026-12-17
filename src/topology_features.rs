@@ -9,6 +9,12 @@ use cad_ir::topology::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TopoGeomFeatureKind {
+    Vertex,
+    Shell,
+    Solid,
+    Region,
+    Body,
+    Compound,
     PlaneFace,
     CylinderFace,
     ConeFace,
@@ -46,6 +52,12 @@ pub enum TopoGeomFeatureKind {
 impl TopoGeomFeatureKind {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Vertex => "顶点",
+            Self::Shell => "Shell 壳体",
+            Self::Solid => "Solid 实体",
+            Self::Region => "Region 区域",
+            Self::Body => "Body 体",
+            Self::Compound => "Compound 复合体",
             Self::PlaneFace => "平面",
             Self::CylinderFace => "圆柱面",
             Self::ConeFace => "圆锥面",
@@ -83,6 +95,8 @@ impl TopoGeomFeatureKind {
 
     pub const fn group(self) -> &'static str {
         match self {
+            Self::Vertex => "顶点与连接",
+            Self::Shell | Self::Solid | Self::Region | Self::Body | Self::Compound => "拓扑结构",
             Self::PlaneFace | Self::CylinderFace | Self::ConeFace | Self::SphereFace
             | Self::TorusFace | Self::BSplineFace | Self::OtherSurfaceFace => "曲面类型",
             Self::LineEdge | Self::CircleEdge | Self::EllipseEdge | Self::BSplineEdge
@@ -340,6 +354,146 @@ fn recognize_topology_features_unchecked(
     let mut face_neighbours = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
     let edge_faces: BTreeMap<TopologyId, Vec<TopologyId>> = brep.edge_incidence()
         .into_iter().map(|incidence| (incidence.edge, incidence.faces)).collect();
+
+    // Structural entities are first-class topology, not machining features.
+    // Their related IDs are Face IDs so the UI can highlight the exact underlying geometry.
+    let shells_by_id: HashMap<_, _> = brep.shells.iter().map(|shell| (shell.id, shell)).collect();
+    let regions_by_id: HashMap<_, _> = brep.regions.iter().map(|region| (region.id, region)).collect();
+    let solids_by_id: HashMap<_, _> = brep.solids.iter().map(|solid| (solid.id, solid)).collect();
+    let mut vertex_edges = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
+    let mut vertex_faces = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
+    for edge in &brep.edges {
+        let incident_faces = edge_faces.get(&edge.id).cloned().unwrap_or_default();
+        for vertex in &edge.vertices {
+            vertex_edges.entry(*vertex).or_default().insert(edge.id);
+            vertex_faces.entry(*vertex).or_default().extend(incident_faces.iter().copied());
+        }
+    }
+    for vertex in &brep.vertices {
+        let related = vertex_faces.get(&vertex.id).map(|faces| faces.iter().copied().collect())
+            .unwrap_or_default();
+        features.push(TopoGeomFeature {
+            kind: TopoGeomFeatureKind::Vertex,
+            entity_id: vertex.id,
+            entity_kind: "Vertex",
+            related_entity_ids: related,
+            detail: format!(
+                "位置=({:.6}, {:.6}, {:.6})；容差={:.3e}；关联 Edge={}",
+                vertex.point.0[0], vertex.point.0[1], vertex.point.0[2],
+                vertex.tolerance,
+                vertex_edges.get(&vertex.id).map_or(0, BTreeSet::len),
+            ),
+        });
+    }
+    for shell in &brep.shells {
+        let mut related = shell.faces.clone();
+        related.sort_unstable();
+        related.dedup();
+        features.push(TopoGeomFeature {
+            kind: TopoGeomFeatureKind::Shell,
+            entity_id: shell.id,
+            entity_kind: "Shell",
+            detail: format!("Face 数={}；闭合={}", related.len(), shell.is_closed),
+            related_entity_ids: related,
+        });
+    }
+    for solid in &brep.solids {
+        let mut related = solid.shells.iter()
+            .filter_map(|id| shells_by_id.get(id))
+            .flat_map(|shell| shell.faces.iter().copied())
+            .collect::<Vec<_>>();
+        related.sort_unstable();
+        related.dedup();
+        features.push(TopoGeomFeature {
+            kind: TopoGeomFeatureKind::Solid,
+            entity_id: solid.id,
+            entity_kind: "Solid",
+            detail: format!("Shell 数={}；Face 数={}", solid.shells.len(), related.len()),
+            related_entity_ids: related,
+        });
+    }
+    for region in &brep.regions {
+        let mut related = shells_by_id.get(&region.outer_shell)
+            .map(|shell| shell.faces.clone()).unwrap_or_default();
+        for shell_id in &region.void_shells {
+            if let Some(shell) = shells_by_id.get(shell_id) {
+                related.extend(shell.faces.iter().copied());
+            }
+        }
+        related.sort_unstable();
+        related.dedup();
+        features.push(TopoGeomFeature {
+            kind: TopoGeomFeatureKind::Region,
+            entity_id: region.id,
+            entity_kind: "Region",
+            detail: format!(
+                "外壳={}；空腔壳数={}；关联 Face 数={}",
+                region.outer_shell.0, region.void_shells.len(), related.len(),
+            ),
+            related_entity_ids: related,
+        });
+    }
+    for body in &brep.bodies {
+        let mut related = Vec::new();
+        for region_id in &body.regions {
+            if let Some(region) = regions_by_id.get(region_id) {
+                if let Some(shell) = shells_by_id.get(&region.outer_shell) {
+                    related.extend(shell.faces.iter().copied());
+                }
+                for shell_id in &region.void_shells {
+                    if let Some(shell) = shells_by_id.get(shell_id) {
+                        related.extend(shell.faces.iter().copied());
+                    }
+                }
+            }
+        }
+        for shell_id in &body.shells {
+            if let Some(shell) = shells_by_id.get(shell_id) {
+                related.extend(shell.faces.iter().copied());
+            }
+        }
+        related.sort_unstable();
+        related.dedup();
+        features.push(TopoGeomFeature {
+            kind: TopoGeomFeatureKind::Body,
+            entity_id: body.id,
+            entity_kind: "Body",
+            detail: format!(
+                "类型={:?}；Region 数={}；直接 Shell 数={}；关联 Face 数={}",
+                body.kind, body.regions.len(), body.shells.len(), related.len(),
+            ),
+            related_entity_ids: related,
+        });
+    }
+    for compound in &brep.compounds {
+        let mut related = compound.faces.clone();
+        for shell_id in &compound.shells {
+            if let Some(shell) = shells_by_id.get(shell_id) {
+                related.extend(shell.faces.iter().copied());
+            }
+        }
+        for solid_id in &compound.solids {
+            if let Some(solid) = solids_by_id.get(solid_id) {
+                for shell_id in &solid.shells {
+                    if let Some(shell) = shells_by_id.get(shell_id) {
+                        related.extend(shell.faces.iter().copied());
+                    }
+                }
+            }
+        }
+        related.sort_unstable();
+        related.dedup();
+        features.push(TopoGeomFeature {
+            kind: TopoGeomFeatureKind::Compound,
+            entity_id: compound.id,
+            entity_kind: "Compound",
+            detail: format!(
+                "Solid 数={}；Shell 数={}；直接 Face 数={}；汇总 Face 数={}",
+                compound.solids.len(), compound.shells.len(), compound.faces.len(), related.len(),
+            ),
+            related_entity_ids: related,
+        });
+    }
 
     for face in &brep.faces {
         let kind = face_surface_kind(&face.surface);
