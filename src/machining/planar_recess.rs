@@ -219,6 +219,10 @@ fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool)->Option<(Vec
 }
 fn polygon_outer(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool,with_islands:bool)
     ->Option<(Vec<TopologyId>,TopologyId,Vec<TopologyId>,Vec<TopologyId>,f64,f64,usize)>{
+    polygon_outer_impl(b,g,floor,raised,with_islands,false)
+}
+fn polygon_outer_impl(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool,with_islands:bool,allow_rectangle:bool)
+    ->Option<(Vec<TopologyId>,TopologyId,Vec<TopologyId>,Vec<TopologyId>,f64,f64,usize)>{
     use EdgeAdjacencyKind::{Concave,Convex};
     let cap_kind=if raised{Convex}else{Concave};
     let host_kind=if raised{Concave}else{Convex};
@@ -282,7 +286,7 @@ fn polygon_outer(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool,with_is
     }
     // A sharp rectangular pocket belongs to the existing rule. A raised
     // rectangular island is a different polarity, not a recess.
-    if !raised&&!with_islands&&count==4&&reflex==0&&(0..4).all(|i|dot(dirs[i],dirs[(i+1)%4]).abs()<=1e-6){return None;}
+    if !raised&&!with_islands&&!allow_rectangle&&count==4&&reflex==0&&(0..4).all(|i|dot(dirs[i],dirs[(i+1)%4]).abs()<=1e-6){return None;}
     let mut walls=Vec::new();
     for i in 0..count{
         let wall=neighbour(g,floor,rims[i],cap_kind)?;
@@ -586,6 +590,79 @@ pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingE
                 host_face_indices:hosts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
                 defining_faces:vec![floor],constituent_faces:walls,host_faces:hosts,
                 instance_face_groups:Vec::new(),instance_face_group_indices:Vec::new()})
+        };
+        if let Some(r)=inspect(){out.push(r);}
+    }
+    out
+}
+
+// A recessed floor can itself support one or more deeper pockets.
+// Accept only independently closed child pockets with exact inner rims
+// and a complete manifold disk for the union. No virtual edges.
+fn nested_pocket_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
+    let mut out=Vec::new();
+    let mut children=BTreeMap::<TopologyId,Vec<(TopologyId,Vec<TopologyId>,Vec<TopologyId>,f64,f64)>>::new();
+    for &id in g.nodes().keys(){
+        if let Some((walls,host,_,mouth,depth,area,_))=polygon_outer_impl(b,g,id,false,false,true){
+            children.entry(host).or_default().push((id,walls,mouth,depth,area));
+        }
+    }
+    for (&floor,rows) in &children{
+        let inspect=||->Option<SupportingEvidenceRecord>{
+            let (walls,host,outer,mouth,depth,area,_)=polygon_outer(b,g,floor,false,true)?;
+            let f=plane(g,floor)?;let hp=plane(g,host)?;
+            let z=f.normal.map(|v|v*dot(sub(hp.origin,f.origin),f.normal).signum());
+            let t=4.*g.nodes()[&floor].tolerance.max(1e-8);
+            let e=edge_points(b,g,outer[0],t)?;
+            let x=unit(sub(e[1].1,e[0].1))?;let y=cross(f.normal,x);
+            let outer_chart=planar_loop_chart(b,g,&outer,f,x,y,t)?;
+            let face=g.face(b,floor)?;
+            let mut parts:BTreeSet<_>=walls.iter().copied().collect();
+            let mut charts:Vec<Vec<[f64;2]>>=Vec::new();
+            let mut data=Vec::new();let mut removed=0.;
+            for (&wid,&role) in face.wires.iter().zip(&face.wire_roles){
+                if role!=WireRole::Inner{continue;}
+                let w=g.wire(b,wid)?;if !w.is_closed{return None;}
+                let mut rim=w.edges.clone();rim.sort_unstable();
+                let mut hits=rows.iter().filter(|row|row.2==rim);
+                let (child,child_walls,_,drop,child_area)=hits.next()?;
+                if hits.next().is_some(){return None;}
+                let local=t.max(4.*g.nodes()[child].tolerance);
+                let cp=plane(g,*child)?;
+                if !local.is_finite()||!parallel(cp.normal,z)||
+                    !near(dot(sub(cp.origin,f.origin),z),-*drop,local)||*drop<=200.*local{return None;}
+                let chart=planar_loop_chart(b,g,&rim,f,x,y,local)?;
+                if !chart.iter().all(|&p|inside_chart(p,&outer_chart))||
+                    !charts_disjoint(&chart,&outer_chart,local)||
+                    charts.iter().any(|p|!charts_disjoint(p,&chart,local)||inside_chart(p[0],&chart)||inside_chart(chart[0],p)){return None;}
+                let a=chart_area(&chart);
+                if !a.is_finite()||a<=200.*local*local||!near(a,*child_area,local*a.sqrt().max(1.)){return None;}
+                if !parts.insert(*child)||child_walls.iter().any(|&id|!parts.insert(id)){return None;}
+                removed+=a;charts.push(chart);
+                let floor_edges=g.face_edges(*child).to_vec();
+                data.push(serde_json::json!({"floor_face_id":child.0,
+                    "wall_ids":child_walls.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "mouth_edge_ids":rim.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "floor_edge_ids":floor_edges.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "additional_depth_mm":drop*scale,"floor_area_mm2":a*scale*scale}));
+            }
+            if data.is_empty()||data.len()!=rows.len()||parts.contains(&floor)||parts.contains(&host){return None;}
+            let owned:BTreeSet<_>=std::iter::once(floor).chain(parts.iter().copied()).collect();
+            if !complete_island_region(b,g,floor,&owned,host,&mouth,data.len()){return None;}
+            let net=(area-removed)*scale*scale;let depth=depth*scale;
+            if !net.is_finite()||net<=0.||!depth.is_finite()||depth<=0.{return None;}
+            let parts:Vec<_>=parts.into_iter().collect();
+            Some(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+                family:"native_nested_pocket_candidate".into(),record:serde_json::json!({
+                    "depth_mm":depth,"floor_area_mm2":net,"child_count":data.len(),"children":data,
+                    "outer_wall_ids":walls.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "floor_outer_rim_ids":outer.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "mouth_edge_ids":mouth.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "automation_eligible":false,"scope":"two-level closed polygonal pockets; verified child rims; no machining history"}),
+                defining_faces:vec![floor],constituent_faces:parts.clone(),host_faces:vec![host],
+                defining_face_indices:vec![g.face_index(floor)?],
+                constituent_face_indices:parts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
+                host_face_indices:vec![g.face_index(host)?],instance_face_groups:Vec::new(),instance_face_group_indices:Vec::new()})
         };
         if let Some(r)=inspect(){out.push(r);}
     }
@@ -2055,6 +2132,7 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
     out.extend(open_step_records(b,g,scale,offset+out.len()));
     out.extend(straight_rib_records(b,g,scale,offset+out.len()));
     out.extend(multilevel_step_records(b,g,scale,offset+out.len()));
+    out.extend(nested_pocket_records(b,g,scale,offset+out.len()));
     out
 }
 
