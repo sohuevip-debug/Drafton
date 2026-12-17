@@ -872,6 +872,73 @@ mod tests{
         let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
         assert!(folded_candidates(&b,&g,&fold,1.).iter().all(|f|f.entity_id!=TopologyId(15)));
     }
+    #[test]
+    fn four_independent_chamfer_groups_recover_common_mouth_depth(){
+        use std::sync::Arc;
+        use crate::topology::aag_fold::FoldedAag;
+        use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
+        use EdgeAdjacencyKind::{Concave,Convex,Smooth};
+        let mut builder=Builder::new();
+        // Two bottom and two mouth chamfers, each split at y=4.
+        let section=[[-2,-2],[8,-2],[8,5],[6,5],[5,4],[5,1],[4,0],[2,0],[1,1],[1,4],[0,5],[-2,5]];
+        let point=|i:usize,y:i32|{let [x,z]=section[i];[x,y,z]};
+        let split=[3usize,5,7,9];
+        for i in 0..section.len(){
+            let j=(i+1)%section.len();
+            let normal=unit([f64::from(section[j][1]-section[i][1]),0.,f64::from(section[i][0]-section[j][0])]).unwrap();
+            if split.contains(&i){
+                for (k,(lo,hi)) in [(0,4),(4,8)].into_iter().enumerate(){
+                    builder.face(10+i as u64+100*k as u64,normal,&[vec![point(i,lo),point(j,lo),point(j,hi),point(i,hi)]]);
+                }
+            }else{
+                let mut ring=vec![point(i,0),point(j,0)];
+                // A vertex lies at a split transition endpoint if either
+                // adjacent section segment is split.
+                if split.contains(&j){ring.push(point(j,4));}
+                ring.extend([point(j,8),point(i,8)]);
+                if split.contains(&((i+section.len()-1)%section.len())){ring.push(point(i,4));}
+                builder.face(10+i as u64,normal,&[ring]);
+            }
+        }
+        for (id,y) in [(200,0),(201,8)]{
+            builder.face(id,[0.,1.,0.],&[(0..section.len()).map(|i|point(i,y)).collect()]);
+        }
+        let b=builder.finish();let mut g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let groups=[([13u64,113],[12u64,14],Convex),([15,115],[14,16],Concave),
+            ([17,117],[16,18],Concave),([19,119],[18,20],Convex)];
+        let labels=g.edges().iter().map(|(&id,e)|{
+            let pair=|a,b|e.faces.contains(&TopologyId(a))&&e.faces.contains(&TopologyId(b));
+            let mut kind=Convex;
+            for (members,hosts,sharp) in groups{
+                if pair(members[0],members[1]){kind=Smooth;}
+                else if members.iter().any(|&m|hosts.iter().any(|&h|pair(m,h))){kind=sharp;}
+            }
+            (id,kind)
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let make=|kind,face,related:Vec<u64>|TopoGeomFeature{kind,entity_id:TopologyId(face),entity_kind:"Face",
+            related_entity_ids:related.into_iter().map(TopologyId).collect(),detail:String::new()};
+        let mut features=Vec::new();
+        for (members,hosts,_) in groups{
+            for id in members{features.push(make(TopoGeomFeatureKind::ChamferTransitionFace,id,hosts.to_vec()));}
+            features.push(make(TopoGeomFeatureKind::ContinuousChamferGroup,members[0],vec![members[1]]));
+        }
+        let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+        assert_eq!(fold.hidden().len(),8);
+        let result=folded_candidates(&b,&g,&fold,1.);
+        let hit=result.iter().find(|f|f.entity_id==TopologyId(16)).expect("missing four-group recess");
+        let expected:BTreeSet<_>=[12,13,113,14,15,115,17,117,18,19,119,20].into_iter().map(TopologyId).collect();
+        assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),expected);
+        assert!(hit.detail.contains("局部支撑深度 5.000000 mm"));
+        let edge=g.shared_edges(TopologyId(13),TopologyId(14))[0];
+        let mut wrong=labels;wrong.insert(edge,Concave);g.set_dihedrals(&wrong,DihedralSource::Occt);
+        let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+        let result=folded_candidates(&b,&g,&fold,1.);
+        let hit=result.iter().find(|f|f.entity_id==TopologyId(16)).expect("bottom evidence must survive");
+        assert!(hit.detail.contains("槽口及深度未验证"));
+        assert!(!hit.related_entity_ids.contains(&TopologyId(13)));
+    }
     fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
     fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
         let mut b=Builder::new();
