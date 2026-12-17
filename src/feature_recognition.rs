@@ -2001,7 +2001,7 @@ mod tests {
     fn hole_annotations_generate_view_aware_center_marks_and_callout() {
         let mut hole = empty_recognized_feature("holes", serde_json::json!({
             "axis": [0.0, 0.0, 1.0],
-            "location": [10.0, 20.0, 30.0],
+            "location": {"value": [10.0, 20.0, 30.0], "frame": null},
             "diameter": 8.0,
             "depth": 20.0
         }));
@@ -2025,12 +2025,12 @@ mod tests {
     #[test]
     fn accepted_hole_pattern_creates_a_member_linked_callout() {
         let mut first = empty_recognized_feature("holes", serde_json::json!({
-            "axis": [0.0, 0.0, 1.0], "location": [0.0, 0.0, 0.0],
+            "axis": [0.0, 0.0, 1.0], "location": {"value": [0.0, 0.0, 0.0], "frame": null},
             "diameter": 6.0, "depth": 10.0
         }));
         first.defining_faces.push(TopologyId(601));
         let mut second = empty_recognized_feature("holes", serde_json::json!({
-            "axis": [0.0, 0.0, 1.0], "location": [20.0, 0.0, 0.0],
+            "axis": [0.0, 0.0, 1.0], "location": {"value": [20.0, 0.0, 0.0], "frame": null},
             "diameter": 6.0, "depth": 10.0
         }));
         second.defining_faces.push(TopologyId(602));
@@ -2051,13 +2051,13 @@ mod tests {
     fn coaxial_holes_group_by_axis_line_not_parallel_direction() {
         let mut features = vec![
             empty_recognized_feature("holes", serde_json::json!({
-                "axis": [0.0, 0.0, 1.0], "location": [10.0, 20.0, 0.0]
+                "axis": [0.0, 0.0, 1.0], "location": {"value": [10.0, 20.0, 0.0], "frame": null}
             })),
             empty_recognized_feature("holes", serde_json::json!({
-                "axis": [0.0, 0.0, -1.0], "location": [10.0, 20.0, 40.0]
+                "axis": [0.0, 0.0, -1.0], "location": {"value": [10.0, 20.0, 40.0], "frame": null}
             })),
             empty_recognized_feature("holes", serde_json::json!({
-                "axis": [0.0, 0.0, 1.0], "location": [10.01, 20.0, 0.0]
+                "axis": [0.0, 0.0, 1.0], "location": {"value": [10.01, 20.0, 0.0], "frame": null}
             })),
         ];
         derive_cross_face_relations(&mut features, 1.0e-3);
