@@ -1410,9 +1410,30 @@ fn open_step_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<Sup
                 let w=g.wire(b,face.wires[0])?;
                 if !w.is_closed||!source_wire_cycle(b,g,&w.edges){return None;}
             }
-            for end in ends{
-                if g.face_edges(end).len()!=6||g.neighbours()[&end].len()!=6||
+            for (i,end) in ends.into_iter().enumerate(){
+                let ep=plane(g,end)?;
+                if !parallel(ep.normal,x)||!near(dot(sub(ep.origin,a),x),if i==0{0.}else{span},t)||
+                    g.face_edges(end).len()!=6||g.neighbours()[&end].len()!=6||
                     g.neighbours()[&end].keys().any(|id|g.pair_kind(end,*id)!=Convex){return None;}
+                let face=g.face(b,end)?;let wire=g.wire(b,face.wires[0])?;
+                if wire.edges.len()!=6||wire.edges.iter().copied().collect::<BTreeSet<_>>()!=g.face_edges(end).iter().copied().collect(){return None;}
+                let mut remaining:BTreeSet<_>=wire.edges.iter().copied().collect();
+                let first=*remaining.iter().next()?;
+                let [(_,start),(next,_)]=edge_points(b,g,first,t)?;
+                let mut cur=next;let mut pts=vec![start];remaining.remove(&first);
+                while !remaining.is_empty(){
+                    let mut found=None;
+                    for &edge in &remaining{
+                        let p=edge_points(b,g,edge,t)?;
+                        if let Some(j)=p.iter().position(|v|v.0==cur){
+                            if found.replace((edge,p[j].1,p[1-j].0)).is_some(){return None;}
+                        }
+                    }
+                    let (edge,pt,next)=found?;pts.push(pt);cur=next;remaining.remove(&edge);
+                }
+                if pts.iter().any(|pt|!near(dot(sub(*pt,ep.origin),ep.normal),0.,t)){return None;}
+                let chart:Vec<_>=pts.iter().map(|pt|{let d=sub(*pt,a);[dot(d,p.normal),dot(d,z)]}).collect();
+                if !crate::topology::aag_fold::simple_polygon(&chart,t){return None;}
             }
             let hosts=vec![upper,ends[0],ends[1]];
             let dims=[terraces[0].0*scale,span*scale,height*scale];
@@ -2351,6 +2372,46 @@ mod tests{
                 }
             }
         }
+    }
+    #[test]
+    fn open_step_uses_complete_prismatic_section_and_rejects_missing_exterior_evidence(){
+        use crate::machining::feature_instances::{build,Family,RelationKind};
+        use EdgeAdjacencyKind::{Concave,Convex,Unknown};
+        let section=[[0,0],[6,0],[6,4],[3,4],[3,2],[0,2]];
+        let mut b=Builder::new();
+        for (id,y) in [(1,0),(2,8)]{
+            b.face(id,[0.,1.,0.],&[section.iter().map(|p|[p[0],y,p[1]]).collect()]);
+        }
+        for i in 0..section.len(){
+            let p=section[i];let q=section[(i+1)%section.len()];
+            b.face(10+i as u64,unit([f64::from(q[1]-p[1]),0.,f64::from(p[0]-q[0])]).unwrap(),
+                &[vec![[p[0],0,p[1]],[q[0],0,q[1]],[q[0],8,q[1]],[p[0],8,p[1]]]]);
+        }
+        let b=b.finish();let mut g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let corner=g.shared_edges(TopologyId(13),TopologyId(14))[0];
+        let labels:BTreeMap<_,_>=g.edges().keys().map(|&id|(id,if id==corner{Concave}else{Convex})).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let r=open_step_records(&b,&g,1.,5);
+        assert_eq!(r.len(),2); // two possible datum interpretations
+        assert!(r.iter().all(|r|r.record["span_mm"].as_f64()==Some(8.)));
+        let inv=build(&g,&r,&[],1.,100);
+        assert_eq!(inv.instances.len(),2);
+        assert!(inv.instances.iter().all(|v|v.key.family==Family::OpenStepCandidate));
+        assert_eq!(inv.relations.len(),1);
+        assert_eq!(inv.relations[0].kind,RelationKind::UnresolvedOverlap);
+        let mut invalid=r[0].clone();invalid.record["end_cap_ids"]=serde_json::json!([1,999]);
+        assert!(build(&g,&[invalid],&[],1.,100).instances.is_empty());
+        let mut wrong=labels.clone();
+        wrong.insert(g.shared_edges(TopologyId(1),TopologyId(13))[0],Unknown);
+        g.set_dihedrals(&wrong,DihedralSource::Occt);
+        assert!(open_step_records(&b,&g,1.,0).is_empty());
+        let mut wrong=b.clone();
+        wrong.faces.iter_mut().find(|f|f.id==TopologyId(1)).unwrap().surface=
+            SurfaceGeometry::Plane{origin:Point3([0.,1.,0.]),normal:Direction3([0.,1.,0.])};
+        let mut wrong_g=BrepAag::index(&wrong).unwrap();
+        wrong_g.set_dihedrals(&labels,DihedralSource::Occt);
+        assert!(open_step_records(&wrong,&wrong_g,1.,0).is_empty());
     }
     #[test]
     fn three_rectangular_recess_types_preserve_actual_open_ends_and_depth(){
