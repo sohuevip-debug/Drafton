@@ -10,7 +10,7 @@ use crate::machining::recess_seed::RecessFloorCandidate;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub enum Family{
     BoreWall,ShaftWall,ConicalBlind,Countersink,CompoundBlind,Counterbore,SteppedBore,
-    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,AxialKeyseatCandidate,FoldedRectangularPocketCandidate,NonconvexPolygonPocket,PolygonBossCandidate,OpenStepCandidate,StraightRibCandidate,IslandPocketCandidate,
+    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,AxialKeyseatCandidate,FoldedRectangularPocketCandidate,NonconvexPolygonPocket,PolygonBossCandidate,OpenStepCandidate,StraightRibCandidate,IslandPocketCandidate,MultilevelStepCandidate,
 }
 impl Family{
     fn parse(s:&str)->Option<Self>{
@@ -23,7 +23,7 @@ impl Family{
             "native_v_annular_recess"=>Self::VRecess,"native_round_annular_recess"=>Self::RoundRecess,
             "native_internal_round_recess"=>Self::InternalRoundRecess,
             "native_mixed_external_profile"=>Self::MixedExternalProfile,"native_mixed_internal_profile"=>Self::MixedInternalProfile,
-            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,_=>return None
+            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,"native_multilevel_step_candidate"=>Self::MultilevelStepCandidate,_=>return None
         })
     }
     pub fn label(self)->&'static str{
@@ -34,7 +34,7 @@ impl Family{
             Self::RectangularRing=>"矩形环槽",Self::VRecess=>"V 形环槽",Self::RoundRecess=>"外圆底环槽",
             Self::InternalRoundRecess=>"内圆底环槽",Self::ParallelWallRecess=>"平行双壁凹区候选",
             Self::MixedExternalProfile=>"混合外回转轮廓",Self::MixedInternalProfile=>"混合内回转轮廓",
-            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",Self::AxialKeyseatCandidate=>"轴向键槽几何候选",Self::FoldedRectangularPocketCandidate=>"折叠封闭矩形型腔候选",Self::NonconvexPolygonPocket=>"封闭非凸多边形型腔",Self::PolygonBossCandidate=>"多边形凸台候选",Self::OpenStepCandidate=>"开放式台阶候选",Self::StraightRibCandidate=>"直线筋板候选",Self::IslandPocketCandidate=>"带岛型腔候选",
+            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",Self::AxialKeyseatCandidate=>"轴向键槽几何候选",Self::FoldedRectangularPocketCandidate=>"折叠封闭矩形型腔候选",Self::NonconvexPolygonPocket=>"封闭非凸多边形型腔",Self::PolygonBossCandidate=>"多边形凸台候选",Self::OpenStepCandidate=>"开放式台阶候选",Self::StraightRibCandidate=>"直线筋板候选",Self::IslandPocketCandidate=>"带岛型腔候选",Self::MultilevelStepCandidate=>"多级台阶候选",
         }
     }
 }
@@ -191,6 +191,33 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
                 .filter(|id|g.edge_faces(*id).iter().filter(|f|owned.contains(f)).count()==1).collect();
             parts==p.iter().copied().collect()&&floor_edges==g.face_edges(d[0]).iter().copied().collect()&&
                 boundary==mouth.iter().copied().collect()&&boundary.len()==mouth.len()&&
+                r.record.get("automation_eligible").and_then(|v|v.as_bool())==Some(false)
+        }
+        Family::MultilevelStepCandidate=>{
+            use crate::topology::EdgeAdjacencyKind::{Concave,Convex};
+            if g.source()!=DihedralSource::Occt||!(2..=14).contains(&d.len())||p.len()!=d.len()+1||h.len()!=5||
+                !types(d,SurfaceKind::Plane)||!types(p,SurfaceKind::Plane)||!types(h,SurfaceKind::Plane){return None;}
+            let caps=r.record.get("end_cap_ids")?.as_array()?.iter()
+                .map(|v|v.as_u64().map(TopologyId)).collect::<Option<Vec<_>>>()?;
+            let dims=|name:&str,n:usize|->Option<Vec<f64>>{
+                let v=r.record.get(name)?.as_array()?.iter().map(|x|x.as_f64()).collect::<Option<Vec<_>>>()?;
+                (v.len()==n&&v.iter().all(|x|x.is_finite()&&*x>0.)).then_some(v)
+            };
+            let heights=dims("terrace_heights_mm",p.len())?;
+            let steps=dims("step_heights_mm",d.len())?;
+            let _widths=dims("terrace_widths_mm",p.len())?;
+            let native=|a,b,kind|{let e=g.shared_edges(a,b);e.len()==1&&g.dihedrals().get(&e[0])==Some(&kind)};
+            let strips:Vec<_>=d.iter().chain(p).chain(&h[..3]).copied().collect();
+            caps.as_slice()==&h[3..]&&caps.iter().all(|&cap|g.face_edges(cap).len()==strips.len()&&
+                strips.iter().all(|&id|native(id,cap,Convex)))&&
+                d.iter().enumerate().all(|(i,&id)|native(id,p[i],Concave)&&native(id,p[i+1],Convex))&&
+                native(h[0],h[1],Convex)&&native(h[0],h[2],Convex)&&
+                (native(p[0],h[1],Convex)&&native(*p.last()?,h[2],Convex)||
+                 native(p[0],h[2],Convex)&&native(*p.last()?,h[1],Convex))&&
+                heights.windows(2).zip(&steps).all(|(w,s)|w[1]>w[0]&&((w[1]-w[0])-s).abs()<=1e-6*s.max(1.))&&
+                r.record.get("datum_face_id")?.as_u64()==Some(h[0].0)&&
+                r.record.get("level_count")?.as_u64()==Some(p.len() as u64)&&
+                r.record.get("span_mm")?.as_f64().is_some_and(|x|x.is_finite()&&x>0.)&&
                 r.record.get("automation_eligible").and_then(|v|v.as_bool())==Some(false)
         }
         Family::StraightRibCandidate=>{

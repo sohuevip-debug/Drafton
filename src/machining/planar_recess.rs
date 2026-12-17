@@ -1714,6 +1714,145 @@ fn straight_rib_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<
     out
 }
 
+// Full orthogonal prism evidence, shared by multilevel section rules.
+// Native labels are checked against winding on every longitudinal seam.
+struct OrthogonalPrism{
+    verts:Vec<[f64;3]>,dirs:Vec<[f64;3]>,walls:Vec<TopologyId>,
+    caps:[TopologyId;2],span:f64,tol:f64,
+}
+fn orthogonal_prism(b:&BRepTopology,g:&BrepAag,cap:TopologyId)->Option<OrthogonalPrism>{
+    use EdgeAdjacencyKind::{Concave,Convex};
+            let f=plane(g,cap)?;
+            if !clean(g,cap,cap){return None;}
+            let n=g.face_edges(cap).len();
+            if !(8..=32).contains(&n)||n%2!=0{return None;}
+            let face=g.face(b,cap)?;
+            if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+            let w=g.wire(b,face.wires[0])?;
+            if !w.is_closed||w.edges.len()!=n||w.edges.iter().copied().collect::<BTreeSet<_>>()!=
+                g.face_edges(cap).iter().copied().collect(){return None;}
+            let t=4.*g.nodes()[&cap].tolerance.max(1e-8);
+            if !t.is_finite(){return None;}
+            let mut adj=BTreeMap::<TopologyId,Vec<(TopologyId,TopologyId)>>::new();
+            let mut points=BTreeMap::new();
+            for &edge in &w.edges{
+                let [(a,p),(c,q)]=edge_points(b,g,edge,t)?;
+                let e=g.edge(b,edge)?;
+                if !near(norm(sub(p,q)),e.range.end-e.range.start,t)||
+                    !near(dot(sub(p,f.origin),f.normal),0.,t)||!near(dot(sub(q,f.origin),f.normal),0.,t){return None;}
+                adj.entry(a).or_default().push((c,edge));adj.entry(c).or_default().push((a,edge));
+                points.insert(a,p);points.insert(c,q);
+            }
+            if adj.len()!=n||adj.values().any(|v|v.len()!=2){return None;}
+            let start=*adj.keys().next()?;let mut cur=start;let mut prev=None;let mut seen=BTreeSet::new();
+            let mut verts=Vec::new();let mut rim=Vec::new();
+            for _ in 0..n{
+                if !seen.insert(cur){return None;}
+                verts.push(points[&cur]);
+                let &(next,e)=adj[&cur].iter().find(|(id,_)|Some(*id)!=prev)?;
+                rim.push(e);prev=Some(cur);cur=next;
+            }
+            if cur!=start{return None;}
+            let dirs=(0..n).map(|i|unit(sub(verts[(i+1)%n],verts[i]))).collect::<Option<Vec<_>>>()?;
+            if (0..n).any(|i|dot(dirs[i],dirs[(i+1)%n]).abs()>1e-6){return None;}
+            let x=dirs[0];let y=cross(f.normal,x);
+            let chart:Vec<_>=verts.iter().map(|p|{let d=sub(*p,verts[0]);[dot(d,x),dot(d,y)]}).collect();
+            if !crate::topology::aag_fold::simple_polygon(&chart,t){return None;}
+            let area=(0..n).map(|i|chart[i][0]*chart[(i+1)%n][1]-chart[i][1]*chart[(i+1)%n][0]).sum::<f64>();
+            if !area.is_finite()||area.abs()<=200.*t*t{return None;}
+            let reflex:Vec<_>=(0..n).map(|i|dot(cross(dirs[(i+n-1)%n],dirs[i]),f.normal)*area.signum()<0.).collect();
+            let walls=rim.iter().map(|&id|neighbour(g,cap,id,Convex)).collect::<Option<Vec<_>>>()?;
+            if walls.iter().copied().collect::<BTreeSet<_>>().len()!=n{return None;}
+            let first=rectangle(b,g,walls[0],verts[0],[dirs[0],f.normal],t)?;
+            let z=if near(first.bounds[1][0],0.,t)&&first.bounds[1][1]>200.*t{f.normal}
+                else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]< -200.*t{f.normal.map(|v|-v)}else{return None;};
+            let span=first.bounds[1][1]-first.bounds[1][0];
+            let length=|i:usize|norm(sub(verts[(i+1)%n],verts[i]));
+            let mut opposite=None;let mut far_edges=Vec::new();
+            for i in 0..n{
+                let wall=walls[i];if !clean(g,wall,cap){return None;}
+                let r=rectangle(b,g,wall,verts[i],[dirs[i],z],t)?;
+                let kind=|j:usize|if reflex[j]{Concave}else{Convex};
+                if !near(r.bounds[0][0],0.,t)||!near(r.bounds[0][1],length(i),t)||
+                    !near(r.bounds[1][0],0.,t)||!near(r.bounds[1][1],span,t)||r.edges[2]!=rim[i]||
+                    neighbour(g,wall,r.edges[0],kind(i))!=Some(walls[(i+n-1)%n])||
+                    neighbour(g,wall,r.edges[1],kind((i+1)%n))!=Some(walls[(i+1)%n]){return None;}
+                let other=neighbour(g,wall,r.edges[3],Convex)?;
+                if opposite.is_some_and(|old|old!=other)||walls.contains(&other)||other==cap{return None;}
+                opposite=Some(other);far_edges.push(r.edges[3]);
+            }
+            let other=opposite?;
+            if cap>=other||!clean(g,other,cap){return None;}
+            let op=plane(g,other)?;
+            if !parallel(op.normal,z)||!near(dot(sub(op.origin,f.origin),z),span,t){return None;}
+            let face=g.face(b,other)?;
+            if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+            let w=g.wire(b,face.wires[0])?;
+            if !w.is_closed||w.edges.len()!=n||far_edges.iter().copied().collect::<BTreeSet<_>>()!=
+                w.edges.iter().copied().collect()||!source_wire_cycle(b,g,&w.edges){return None;}
+            for &edge in &w.edges{
+                if edge_points(b,g,edge,t)?.iter().any(|v|!near(dot(sub(v.1,op.origin),op.normal),0.,t)){return None;}
+            }
+    Some(OrthogonalPrism{verts,dirs,walls,caps:[cap,other],span,tol:t})
+}
+
+// A monotone staircase must have a continuous datum strip, two outer
+// side strips and alternating terrace/riser strips spanning both caps.
+// Keep each valid datum interpretation as its own candidate.
+fn multilevel_step_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
+    use EdgeAdjacencyKind::{Concave,Convex};
+    let mut out=Vec::new();
+    for &cap in g.nodes().keys(){
+        let Some(p)=orthogonal_prism(b,g,cap)else{continue;};
+        let n=p.verts.len();let t=p.tol;let levels=(n-2)/2;
+        if levels<3{continue;}
+        for base in 0..n{
+            let at=|i:usize|(base+i)%n;
+            let len=|i:usize|norm(sub(p.verts[(i+1)%n],p.verts[i]));
+            let x=p.dirs[base];let z=p.dirs[at(1)];
+            let coord=|i:usize,axis:[f64;3]|dot(sub(p.verts[i],p.verts[base]),axis);
+            // The base runs from one outer side to the other; its
+            // opposite chain must advance monotonically in -x.
+            if (0..n).any(|i|coord(i,z)< -t||coord(i,x)< -t||coord(i,x)>len(base)+t)||
+                dot(p.dirs[at(n-1)],z)> -1.+1e-6{continue;}
+            let terrace:Vec<_>=(2..n-1).step_by(2).map(at).collect();
+            let risers:Vec<_>=(3..n-1).step_by(2).map(at).collect();
+            if terrace.len()!=levels||risers.len()+1!=levels||
+                terrace.iter().any(|&i|dot(p.dirs[i],x)> -1.+1e-6){continue;}
+            let direction=dot(p.dirs[risers[0]],z);
+            if direction.abs()<1.-1e-6||risers.iter().any(|&i|dot(p.dirs[i],z)*direction<1.-1e-6){continue;}
+            let heights:Vec<_>=terrace.iter().map(|&i|coord(i,z)).collect();
+            if heights.iter().any(|&v|!v.is_finite()||v<=200.*t)||
+                heights.windows(2).any(|h|(h[1]-h[0])*direction<=200.*t){continue;}
+            let steps:Vec<_>=risers.iter().map(|&i|len(i)*scale).collect();
+            let widths:Vec<_>=terrace.iter().map(|&i|len(i)*scale).collect();
+            let heights:Vec<_>=heights.iter().map(|&h|h*scale).collect();
+            let span=p.span*scale;
+            if steps.iter().chain(&widths).chain(&heights).chain(std::iter::once(&span)).any(|v|!v.is_finite()||*v<=0.){continue;}
+            let mut def:Vec<_>=risers.iter().map(|&i|p.walls[i]).collect();
+            let mut parts:Vec<_>=terrace.iter().map(|&i|p.walls[i]).collect();
+            // Canonical ascending height order, independent of cap winding.
+            let (mut widths,mut steps,mut heights)=(widths,steps,heights);
+            if direction<0.{def.reverse();parts.reverse();widths.reverse();steps.reverse();heights.reverse();}
+            let native=|a,b,kind|{let e=g.shared_edges(a,b);e.len()==1&&g.dihedrals().get(&e[0])==Some(&kind)};
+            if !def.iter().enumerate().all(|(i,&id)|native(id,parts[i],Concave)&&native(id,parts[i+1],Convex)){continue;}
+            let hosts=vec![p.walls[base],p.walls[at(1)],p.walls[at(n-1)],p.caps[0],p.caps[1]];
+            let indices=|ids:&[TopologyId]|ids.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>();
+            let (Some(di),Some(pi),Some(hi))=(indices(&def),indices(&parts),indices(&hosts))else{continue;};
+            out.push(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+                family:"native_multilevel_step_candidate".into(),record:serde_json::json!({
+                    "level_count":levels,"terrace_widths_mm":widths,"terrace_heights_mm":heights,
+                    "step_heights_mm":steps,"span_mm":span,"datum_face_id":hosts[0].0,
+                    "end_cap_ids":p.caps.map(|id|id.0),"automation_eligible":false,
+                    "scope":"complete monotone orthogonal prism; datum interpretation provisional"}),
+                defining_faces:def,constituent_faces:parts,host_faces:hosts,
+                defining_face_indices:di,constituent_face_indices:pi,host_face_indices:hi,
+                instance_face_groups:Vec::new(),instance_face_group_indices:Vec::new()});
+        }
+    }
+    out
+}
+
 pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.0{return Vec::new();}
     let mut floors=BTreeMap::<TopologyId,Option<Verified>>::new();
@@ -1748,6 +1887,7 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
     let keyseats=keyseat_candidates(b,g,candidates,scale,offset+out.len());out.extend(keyseats);
     out.extend(open_step_records(b,g,scale,offset+out.len()));
     out.extend(straight_rib_records(b,g,scale,offset+out.len()));
+    out.extend(multilevel_step_records(b,g,scale,offset+out.len()));
     out
 }
 
