@@ -15,8 +15,8 @@ mod machining;
 mod drawing_engine;
 
 use topology::{brep_aag, aag_fold, aag_rules, topology_features};
-use machining::{feature_recognition, native_machining, feature_instances, hole_patterns, planar_recess, recess_seed};
-use feature_recognition::{
+use machining::{legacy_quiddity, native_machining, feature_instances, hole_patterns, planar_recess, recess_seed};
+use legacy_quiddity::{
     BRepProjectedCurve, DrawingAnnotationCandidate, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
 };
 use drawing_engine::{DrawingLineClass, DrawingSheet, DrawingTolerance, DrawingView};
@@ -538,13 +538,13 @@ struct ModelProjectionView {
 struct ModelGeometryTopology {
     model_index: usize,
     geometry_id: Option<cad_ir::GeometryId>,
-    summary: feature_recognition::GeometryTopologySummary,
+    summary: legacy_quiddity::GeometryTopologySummary,
     aag: Option<Arc<brep_aag::BrepAag>>,
     folded_aag: Option<Arc<aag_fold::FoldedAag>>,
     native_instances: Option<Arc<feature_instances::Inventory>>,
     hole_patterns: Option<Arc<hole_patterns::Patterns>>,
     topo_features: Vec<topology_features::TopoGeomFeature>,
-    supporting_evidence: Arc<Vec<feature_recognition::SupportingEvidenceRecord>>,
+    supporting_evidence: Arc<Vec<legacy_quiddity::SupportingEvidenceRecord>>,
     projection_views: Arc<Vec<ModelProjectionView>>,
     candidate_count: usize,
     rejected_candidate_count: usize,
@@ -2421,7 +2421,7 @@ impl MyCadApp {
                         if graph.source()!=brep_aag::DihedralSource::Unclassified{
                             Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
                         }
-                        let summary=feature_recognition::summarize_aag_topology(brep,&graph);
+                        let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
                         let topo_features=topology_features::recognize_with_aag(brep,&graph);
                         for model_index in model_indices {
                             topology_results.push(ModelGeometryTopology {
@@ -2502,7 +2502,7 @@ impl MyCadApp {
                     if !native_instances.relations_complete{
                         diagnostics.push(format!("Geometry {}：原生实例关系搜索超限；未发布部分关系，不可用于自动标注。",geometry_id.0));
                     }
-                    match feature_recognition::recognize_brep_with_aag(brep,&graph,unit_scale,native_adjacency.as_ref()) {
+                    match legacy_quiddity::recognize_brep_with_aag(brep,&graph,unit_scale,native_adjacency.as_ref()) {
                         Ok(mut recognition) => {
                             let native_faces = native_evidence.iter().flat_map(|record| record.defining_faces.iter().copied())
                                 .collect::<std::collections::BTreeSet<_>>();
@@ -2526,10 +2526,10 @@ impl MyCadApp {
                             let projection_inputs = projection_views.iter()
                                 .map(|projection| (projection.view, projection.curves.as_slice()))
                                 .collect::<Vec<_>>();
-                            let mut annotations = feature_recognition::build_drawing_annotation_candidates(
+                            let mut annotations = legacy_quiddity::build_drawing_annotation_candidates(
                                 &recognition.features, &projection_view_ids,
                             );
-                            annotations.extend(feature_recognition::build_overall_dimension_candidates(
+                            annotations.extend(legacy_quiddity::build_overall_dimension_candidates(
                                 &projection_inputs,
                             ));
                             let mut projection_views = projection_views;
@@ -2551,7 +2551,7 @@ impl MyCadApp {
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
                             }));
-                            let summary=feature_recognition::summarize_aag_topology(brep,&graph);
+                            let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
                             let supporting_evidence=Arc::new(recognition.supporting_evidence.clone());
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
@@ -2588,7 +2588,7 @@ impl MyCadApp {
                         Err(error) => {
                             let projection_views = Arc::new(projection_views);
                             diagnostics.push(format!("Geometry {}：{error}", geometry_id.0));
-                            let adjacency = match native_adjacency.clone().map(Ok).unwrap_or_else(|| feature_recognition::classify_brep_adjacencies_with_aag(brep,&graph,unit_scale)) {
+                            let adjacency = match native_adjacency.clone().map(Ok).unwrap_or_else(|| legacy_quiddity::classify_brep_adjacencies_with_aag(brep,&graph,unit_scale)) {
                                 Ok(value) => value,
                                 Err(adjacency_error) => {
                                     diagnostics.push(format!("Geometry {}：逐边二面角判定未完成：{adjacency_error}", geometry_id.0));
@@ -2603,7 +2603,7 @@ impl MyCadApp {
                                 Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
                             }else{None};
                             topo_features.extend(recess_candidates.iter().cloned());
-                            let summary=feature_recognition::summarize_aag_topology(brep,&graph);
+                            let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
                             let native_evidence = Arc::new(native_evidence);
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
@@ -2699,7 +2699,7 @@ impl MyCadApp {
                 let mut results = Vec::new();
                 let mut topology_results = Vec::new();
                 let mut diagnostics = Vec::new();
-                match feature_recognition::recognize_step_file(&path) {
+                match legacy_quiddity::recognize_step_file(&path) {
                     Ok(recognition) => {
                         topology_results.push(ModelGeometryTopology {
                             model_index: 0,
@@ -2868,7 +2868,7 @@ impl MyCadApp {
             self.mark_all_models_dirty();
             self.geometry_dirty = true;
             self.render_dirty = true;
-            self.status = format!("{}：当前没有通过验证的识别结果。", feature_recognition::family_label(family));
+            self.status = format!("{}：当前没有通过验证的识别结果。", legacy_quiddity::family_label(family));
             return;
         }
         self.active_feature_category = Some(FeatureCategory::from_family(family));
@@ -2902,7 +2902,7 @@ impl MyCadApp {
         self.render_dirty = true;
         self.status = format!(
             "{}：{} 项结果，覆盖 {} 个构件，精确高亮 {} 个 Face、{} 条 Edge",
-            feature_recognition::family_label(family),
+            legacy_quiddity::family_label(family),
             matches.len(),
             matches.iter().map(|item| item.0).collect::<std::collections::HashSet<_>>().len(),
             face_count,
@@ -3106,7 +3106,7 @@ impl MyCadApp {
                 "已定位 {} 的{}特征（{}）：精确高亮 {} 个 Face、{} 条 Edge",
                 model_name,
                 item.feature.category.label(),
-                feature_recognition::family_label(&item.feature.family),
+                legacy_quiddity::family_label(&item.feature.family),
                 face_ids.len(),
                 edge_ids.len(),
             )
@@ -3115,7 +3115,7 @@ impl MyCadApp {
                 "已定位 {} 的{}特征（{}）；当前没有可用的精确 Face/Edge 映射，暂以构件高亮代替",
                 model_name,
                 item.feature.category.label(),
-                feature_recognition::family_label(&item.feature.family),
+                legacy_quiddity::family_label(&item.feature.family),
             )
         };
     }
@@ -3632,7 +3632,7 @@ impl MyCadApp {
                                             for evidence in topology.supporting_evidence.iter()
                                                 .filter(|e| e.family.starts_with("native_")).take(128) {
                                                 ui.horizontal_wrapped(|ui| {
-                                                    ui.label(format!("{} #{}", feature_recognition::family_label(&evidence.family), evidence.family_record_index + 1));
+                                                    ui.label(format!("{} #{}", legacy_quiddity::family_label(&evidence.family), evidence.family_record_index + 1));
                                                     for face in evidence.defining_faces.iter().chain(evidence.constituent_faces.iter()) {
                                                         if ui.small_button(format!("Face #{}",face.0)).clicked() {
                                                             selected_projection_source = Some((topology_index, ProjectionSource::Face(*face)));
@@ -3729,7 +3729,7 @@ impl MyCadApp {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(format!(
                                                         "{} #{}",
-                                                        feature_recognition::family_label(&evidence.family),
+                                                        legacy_quiddity::family_label(&evidence.family),
                                                         evidence.family_record_index + 1,
                                                     ));
                                                     for face in evidence.defining_faces.iter().take(8) {
@@ -3798,7 +3798,7 @@ impl MyCadApp {
                                         .max(item.feature.constituent_faces.len());
                                     let label = format!(
                                         "{} · {} · {} 面",
-                                        feature_recognition::family_label(&item.feature.family),
+                                        legacy_quiddity::family_label(&item.feature.family),
                                         model_name,
                                         face_count,
                                     );
@@ -3877,7 +3877,7 @@ impl MyCadApp {
                                         ui.horizontal_wrapped(|ui| {
                                             for related_index in relation.related_feature_indices.iter().take(8) {
                                                 let Some(related) = self.feature_results.get(*related_index) else { continue };
-                                                let related_label = feature_recognition::family_label(&related.feature.family);
+                                                let related_label = legacy_quiddity::family_label(&related.feature.family);
                                                 if ui.small_button(format!("定位 {}", related_label)).clicked() {
                                                     selected_related_result = Some(*related_index);
                                                 }
@@ -5921,8 +5921,8 @@ impl eframe::App for MyCadApp {
                                         let items = families.iter().map(|family| {
                                             let count = self.feature_results.iter()
                                                 .filter(|item| item.feature.family == *family).count();
-                                            (format!("{} ({})", feature_recognition::family_label(*family), count),
-                                             format!("{}：{} 项加工特征；点击高亮该类型的全部识别结果。", feature_recognition::family_label(*family), count))
+                                            (format!("{} ({})", legacy_quiddity::family_label(*family), count),
+                                             format!("{}：{} 项加工特征；点击高亮该类型的全部识别结果。", legacy_quiddity::family_label(*family), count))
                                         }).collect::<Vec<_>>();
                                         ribbon_compact_group(ui, title, &items, |index| {
                                             if let Some(family) = families.get(index) {
@@ -6422,7 +6422,7 @@ impl eframe::App for MyCadApp {
 
 fn draw_geometry_topology_summary(
     ui: &mut egui::Ui,
-    summary: &feature_recognition::GeometryTopologySummary,
+    summary: &legacy_quiddity::GeometryTopologySummary,
     candidate_count: usize,
     rejected_candidate_count: usize,
     recognizer_failure_count: usize,

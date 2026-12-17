@@ -324,7 +324,7 @@ fn curve_kind(curve: &CurveGeometry) -> TopoGeomFeatureKind {
 /// as candidates; only accepted records receive these verified kinds.
 pub fn append_verified_transitions(
     features: &mut Vec<TopoGeomFeature>,
-    recognized: &[crate::machining::feature_recognition::RecognizedFeature],
+    recognized: &[crate::machining::legacy_quiddity::RecognizedFeature],
 ) {
     for feature in recognized {
         let kind = match feature.family.as_str() {

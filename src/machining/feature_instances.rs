@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap,BTreeSet};
 use cad_ir::topology::TopologyId;
 use crate::topology::brep_aag::{BrepAag,DihedralSource,SurfaceKind,EdgeTopology};
-use crate::machining::feature_recognition::SupportingEvidenceRecord;
+use crate::machining::evidence::SupportingEvidenceRecord;
 use crate::machining::recess_seed::RecessFloorCandidate;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]

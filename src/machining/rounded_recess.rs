@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap,BTreeSet};
 use cad_ir::topology::{BRepTopology,CurveGeometry,TopologyId,WireRole};
 use crate::topology::{EdgeAdjacencyKind,brep_aag::{BrepAag,AnalyticSurface,DihedralSource}};
-use super::{feature_recognition::SupportingEvidenceRecord,recess_seed::RecessFloorCandidate};
+use super::{evidence::SupportingEvidenceRecord,recess_seed::RecessFloorCandidate};
 use super::planar_recess::{sub,dot,cross,norm,unit,parallel,near,plane,clean,edge_points,exact_inner,rectangle,neighbour};
 #[derive(Clone,Copy,Debug)]
 struct ArcRim{center:[f64;3],radius:f64,vertices:[TopologyId;2]}
@@ -24,7 +24,7 @@ fn four_edges(b:&BRepTopology,g:&BrepAag,id:TopologyId)->Option<Vec<TopologyId>>
     let w=g.wire(b,f.wires[0])?;
     let set:BTreeSet<_>=w.edges.iter().copied().collect();
     if !w.is_closed||w.edges.len()!=4||set.len()!=4||g.face_edges(id).len()!=4||
-        set!=g.face_edges(id).iter().copied().collect(){return None;}
+        set!=g.face_edges(id).iter().copied().collect::<BTreeSet<_>>(){return None;}
     Some(w.edges.clone())
 }
 fn half_circle(b:&BRepTopology,g:&BrepAag,id:TopologyId,axis:[f64;3],t:f64)->Option<ArcRim>{
@@ -175,4 +175,66 @@ pub fn records(b:&BRepTopology,g:&BrepAag,seeds:&[RecessFloorCandidate],scale:f6
             defining_faces:vec![c.floor],constituent_faces:c.walls,host_faces:vec![c.host],instance_face_groups:Vec::new()});
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cad_ir::topology::{SurfaceGeometry,Point3,Direction3,ParameterRange};
+    use crate::machining::test_support::{Builder,xy,yz,xz};
+    fn fixture()->(BRepTopology,BrepAag,RecessFloorCandidate){
+        let mut b=Builder::new();let n=[0.,0.,1.];let x=[1.,0.,0.];let y=[0.,1.,0.];
+        b.face(1,n,&[xy(0,4,0,8,0)]);
+        b.face(2,x,&[yz(0,0,8,0,3)]);b.face(3,x,&[yz(4,0,8,0,3)]);
+        b.face(4,y,&[xz(0,0,4,0,3)]);b.face(5,y,&[xz(8,0,4,0,3)]);
+        b.face(6,n,&[xy(-2,6,-4,12,3),xy(0,4,0,8,3)]);
+        b.face(10,x,&[yz(-2,-4,12,-2,3)]);b.face(11,x,&[yz(6,-4,12,-2,3)]);
+        b.face(12,y,&[xz(-4,-2,6,-2,3)]);b.face(13,y,&[xz(12,-2,6,-2,3)]);
+        b.face(14,n,&[xy(-2,6,-4,12,-2)]);
+        for (face,end) in [(4,0),(5,8)]{
+            b.b.faces.iter_mut().find(|f|f.id==TopologyId(face)).unwrap().surface=
+                SurfaceGeometry::Cylinder{origin:Point3([2.,f64::from(end),0.]),axis:Direction3(n),radius:2.};
+            for z in [0,3]{
+                let id=b.edge([0,end,z],[4,end,z]);
+                let e=b.b.edges.iter_mut().find(|e|e.id==id).unwrap();
+                e.curve=CurveGeometry::Circle{center:Point3([2.,f64::from(end),f64::from(z)]),axis:Direction3(n),radius:2.};
+                e.range=ParameterRange{start:0.,end:std::f64::consts::PI};
+            }
+        }
+        let brep=b.finish();let mut g=BrepAag::index(&brep).unwrap();
+        let labels=g.edges().iter().filter_map(|(&id,e)|{
+            if e.faces.len()!=2{return None;}
+            let kind=if e.faces.contains(&TopologyId(1)){EdgeAdjacencyKind::Concave}
+                else if e.faces.iter().all(|f|(2..=5).contains(&f.0)){EdgeAdjacencyKind::Smooth}
+                else{EdgeAdjacencyKind::Convex};
+            Some((id,kind))
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let c=RecessFloorCandidate{floor:TopologyId(1),walls:[TopologyId(2),TopologyId(3)],
+            rims:[g.shared_edges(TopologyId(1),TopologyId(2))[0],g.shared_edges(TopologyId(1),TopologyId(3))[0]],width:4.,common_length:8.};
+        (brep,g,c)
+    }
+    #[test]
+    fn rounded_candidate_preserves_straight_span_without_claiming_arc_sweep(){
+        let (b,g,c)=fixture();
+        let r=records(&b,&g,&[c.clone(),c],2.,0);
+        assert_eq!(r.len(),1);
+        assert_eq!(r[0].record["width_mm"].as_f64(),Some(8.));
+        assert_eq!(r[0].record["straight_length_mm"].as_f64(),Some(16.));
+        assert_eq!(r[0].record["depth_mm"].as_f64(),Some(6.));
+        assert_eq!(r[0].record["arc_sweep_verified"].as_bool(),Some(false));
+    }
+    #[test]
+    fn rounded_candidate_rejects_wrong_sweep_and_sharp_side_seam(){
+        let (mut b,mut g,c)=fixture();
+        let edge=g.shared_edges(TopologyId(2),TopologyId(4))[0];
+        let mut labels=g.dihedrals().clone();labels.insert(edge,EdgeAdjacencyKind::Convex);
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        assert!(records(&b,&g,&[c.clone()],1.,0).is_empty());
+        labels.insert(edge,EdgeAdjacencyKind::Smooth);
+        let arc=g.shared_edges(TopologyId(1),TopologyId(4))[0];
+        b.edges.iter_mut().find(|e|e.id==arc).unwrap().range.end=1.;
+        let mut g=BrepAag::index(&b).unwrap();g.set_dihedrals(&labels,DihedralSource::Occt);
+        assert!(records(&b,&g,&[c],1.,0).is_empty());
+    }
 }

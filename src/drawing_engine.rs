@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::machining::feature_recognition::{
+use crate::machining::legacy_quiddity::{
     BRepProjectedCurve, ProjectionCurveClass, ProjectionCurveId, ProjectionSource, ProjectionView,
 };
 use cad_ir::topology::TopologyId;
@@ -293,10 +293,10 @@ fn classify(curve: &BRepProjectedCurve) -> DrawingLineClass {
         };
     }
     match curve.class {
-        crate::machining::feature_recognition::ProjectionCurveClass::Smooth => DrawingLineClass::VisibleSmooth,
-        crate::machining::feature_recognition::ProjectionCurveClass::Outline => DrawingLineClass::VisibleOutline,
-        crate::machining::feature_recognition::ProjectionCurveClass::Sharp => DrawingLineClass::VisibleSharp,
-        crate::machining::feature_recognition::ProjectionCurveClass::Other => DrawingLineClass::VisibleOther,
+        crate::machining::legacy_quiddity::ProjectionCurveClass::Smooth => DrawingLineClass::VisibleSmooth,
+        crate::machining::legacy_quiddity::ProjectionCurveClass::Outline => DrawingLineClass::VisibleOutline,
+        crate::machining::legacy_quiddity::ProjectionCurveClass::Sharp => DrawingLineClass::VisibleSharp,
+        crate::machining::legacy_quiddity::ProjectionCurveClass::Other => DrawingLineClass::VisibleOther,
     }
 }
 
