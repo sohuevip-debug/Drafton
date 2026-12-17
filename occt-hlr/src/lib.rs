@@ -2,6 +2,7 @@
 mod ffi {
     unsafe extern "C++" {
         include!("hlr.h");
+        fn extract_single_solid_topology(payload: &[u8]) -> Result<Vec<f64>>;
         fn classify_solid_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn classify_shell_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn recognize_cylindrical_segments(payload: &[u8]) -> Result<Vec<f64>>;
@@ -17,6 +18,11 @@ mod ffi {
             angular_tolerance: f64,
         ) -> Result<Vec<f64>>;
     }
+}
+
+/// Analytic recognition-only topology snapshot (versioned numeric protocol).
+pub fn extract_single_solid_topology(payload:&[u8])->Result<Vec<f64>,String>{
+    ffi::extract_single_solid_topology(payload).map_err(|e|e.to_string())
 }
 
 /// Per-solid unique edge traversal: 0 unknown, 1 convex, 2 concave, 3 smooth.

@@ -26,6 +26,11 @@
 #include <TopAbs_Orientation.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <gp_Elips.hxx>
+#include <gp_Sphere.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep_Algo.hxx>
@@ -59,6 +64,90 @@
 #include <vector>
 
 namespace drafton_hlr {
+
+// Recognition-only topology snapshot. Every index belongs to this single
+// serialized solid. No pointer IDs are exported, no sewing or tessellation.
+rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> payload) {
+    try {
+        TopoDS_Shape root;
+        std::istringstream input{std::string(reinterpret_cast<const char*>(payload.data()),payload.size())};
+        BinTools::Read(root,input);
+        TopExp_Explorer sx(root,TopAbs_SOLID);
+        if(!sx.More())throw std::runtime_error("Missing solid");
+        const TopoDS_Solid solid=TopoDS::Solid(sx.Current());sx.Next();
+        if(sx.More()||!BRepCheck_Analyzer(solid).IsValid())throw std::runtime_error("Expected one valid solid");
+        TopExp_Explorer sh(solid,TopAbs_SHELL);
+        if(!sh.More()||!sh.Current().Closed())throw std::runtime_error("Missing closed shell");
+        sh.Next();if(sh.More())throw std::runtime_error("Multiple shells unsupported");
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> vs,es,fs;
+        TopExp::MapShapes(solid,TopAbs_VERTEX,vs);
+        TopExp::MapShapes(solid,TopAbs_EDGE,es);
+        TopExp::MapShapes(solid,TopAbs_FACE,fs);
+        rust::Vec<double> out;
+        auto put=[&](double v){if(!std::isfinite(v))throw std::runtime_error("Nonfinite topology snapshot");out.push_back(v);};
+        auto point=[&](const gp_Pnt& p){put(p.X());put(p.Y());put(p.Z());};
+        auto dir=[&](const gp_Dir& d){put(d.X());put(d.Y());put(d.Z());};
+        auto orientation=[&](TopAbs_Orientation o){
+            if(o!=TopAbs_FORWARD&&o!=TopAbs_REVERSED)throw std::runtime_error("Unsupported topology orientation");
+            put(o==TopAbs_FORWARD?0:1);
+        };
+        put(1);put(vs.Extent());put(es.Extent());put(fs.Extent());
+        for(int i=1;i<=vs.Extent();++i){
+            const auto v=TopoDS::Vertex(vs(i));point(BRep_Tool::Pnt(v));put(BRep_Tool::Tolerance(v));
+        }
+        for(int i=1;i<=es.Extent();++i){
+            const auto e=TopoDS::Edge(es(i).Oriented(TopAbs_FORWARD));
+            if(BRep_Tool::Degenerated(e))throw std::runtime_error("Degenerated edge not supported by analytic snapshot");
+            BRepAdaptor_Curve a(e);
+            int kind=0;gp_Pnt o;gp_Dir d(0,0,1);double p1=0,p2=0;
+            switch(a.GetType()){
+            case GeomAbs_Line:{auto q=a.Line();kind=1;o=q.Location();d=q.Direction();break;}
+            case GeomAbs_Circle:{auto q=a.Circle();kind=2;o=q.Location();d=q.Axis().Direction();p1=q.Radius();break;}
+            case GeomAbs_Ellipse:{auto q=a.Ellipse();kind=3;o=q.Location();d=q.Axis().Direction();p1=q.MajorRadius();p2=q.MinorRadius();break;}
+            default:throw std::runtime_error("Nonanalytic edge snapshot unsupported");
+            }
+            put(kind);point(o);dir(d);put(p1);put(p2);put(BRep_Tool::Tolerance(e));
+            put(a.FirstParameter());put(a.LastParameter());
+            TopoDS_Vertex v1,v2;TopExp::Vertices(e,v1,v2);
+            if(v1.IsNull()||v2.IsNull())throw std::runtime_error("Missing edge vertices");
+            put(vs.FindIndex(v1));put(vs.FindIndex(v2));
+        }
+        for(int i=1;i<=fs.Extent();++i){
+            const auto f=TopoDS::Face(fs(i));BRepAdaptor_Surface a(f);
+            int kind=0;gp_Pnt o;gp_Dir d(0,0,1);double p1=0,p2=0;
+            switch(a.GetType()){
+            case GeomAbs_Plane:{auto q=a.Plane();kind=1;o=q.Location();d=q.Axis().Direction();break;}
+            case GeomAbs_Cylinder:{auto q=a.Cylinder();kind=2;o=q.Location();d=q.Axis().Direction();p1=q.Radius();break;}
+            case GeomAbs_Cone:{auto q=a.Cone();kind=3;o=q.Apex();d=q.Axis().Direction();p1=q.SemiAngle();break;}
+            case GeomAbs_Sphere:{auto q=a.Sphere();kind=4;o=q.Location();p1=q.Radius();break;}
+            case GeomAbs_Torus:{auto q=a.Torus();kind=5;o=q.Location();d=q.Axis().Direction();p1=q.MajorRadius();p2=q.MinorRadius();break;}
+            default:throw std::runtime_error("Nonanalytic face snapshot unsupported");
+            }
+            put(kind);point(o);dir(d);put(p1);put(p2);put(BRep_Tool::Tolerance(f));orientation(f.Orientation());
+            put(a.IsUPeriodic()?1:0);put(a.IsVPeriodic()?1:0);
+            GProp_GProps props;BRepGProp::SurfaceProperties(f,props);put(props.Mass());point(props.CentreOfMass());
+            // Orient the face forward for local wire edge orientations.
+            const auto forward=TopoDS::Face(f.Oriented(TopAbs_FORWARD));
+            const auto outer=BRepTools::OuterWire(forward);
+            if(outer.IsNull())throw std::runtime_error("Missing outer wire");
+            std::vector<TopoDS_Wire> wires;
+            for(TopExp_Explorer wx(forward,TopAbs_WIRE);wx.More();wx.Next())wires.push_back(TopoDS::Wire(wx.Current()));
+            put(wires.size());
+            for(const auto& w:wires){
+                put(w.IsSame(outer)?0:1);put(w.Closed()?1:0);
+                std::vector<TopoDS_Edge> uses;
+                for(BRepTools_WireExplorer ex(w,forward);ex.More();ex.Next())uses.push_back(ex.Current());
+                int raw_count=0;for(TopExp_Explorer ex(w,TopAbs_EDGE);ex.More();ex.Next())++raw_count;
+                if(uses.empty()||uses.size()!=static_cast<size_t>(raw_count))throw std::runtime_error("Incomplete wire traversal");
+                put(uses.size());
+                for(const auto& e:uses){put(es.FindIndex(e));orientation(e.Orientation());}
+            }
+        }
+        return out;
+    } catch(const Standard_Failure& e){throw std::runtime_error(e.GetMessageString());}
+}
+
+
 
 static int edge_dihedral(const TopoDS_Edge& edge, const std::vector<TopoDS_Face>& faces) {
     if (faces.size() != 2 || BRep_Tool::Degenerated(edge) || !BRep_Tool::SameParameter(edge)) return 0;
