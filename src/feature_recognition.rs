@@ -912,15 +912,13 @@ fn same_axis_line(
     b: ([f64; 3], [f64; 3]),
     linear_tolerance_mm: f64,
 ) -> bool {
-    vector_dot(a.1, b.1).abs() >= 1.0 - 1.0e-6
+    let angular_error = vector_dot(vector_cross(a.1, b.1), vector_cross(a.1, b.1)).sqrt();
+    angular_error <= 1.0e-6
         && vector_dot(vector_cross(vector_sub(b.0, a.0), a.1),
             vector_cross(vector_sub(b.0, a.0), a.1)).sqrt() <= linear_tolerance_mm
 }
 
-fn derive_cross_face_relations(
-    features: &mut [RecognizedFeature],
-    linear_tolerance_mm: f64,
-) {
+fn derive_cross_face_relations(features: &mut [RecognizedFeature]) {
     // Coaxial holes are grouped by their complete axis line, not by parallel direction alone.
     let holes: Vec<_> = features.iter().enumerate()
         .filter(|(_, feature)| feature.family == "holes")
@@ -930,7 +928,11 @@ fn derive_cross_face_relations(
     while let Some(first) = ungrouped.pop_first() {
         let Some((_, first_line)) = holes.iter().find(|(index, _)| *index == first) else { continue };
         let members = holes.iter().filter_map(|(index, line)| {
-            (*index == first || (ungrouped.contains(index) && same_axis_line(*first_line, *line, linear_tolerance_mm)))
+            (*index == first || (ungrouped.contains(index) && same_axis_line(
+                *first_line,
+                *line,
+                features[first].geometry_tolerance_mm.max(features[*index].geometry_tolerance_mm),
+            )))
                 .then_some(*index)
         }).collect::<Vec<_>>();
         if members.len() < 2 { continue; }
@@ -940,7 +942,12 @@ fn derive_cross_face_relations(
             features[*index].relations.push(FeatureRelation {
                 kind: FeatureRelationKind::CoaxialHoleAxis,
                 related_feature_indices: related,
-                detail: format!("{} 个已接受孔特征的轴线重合；线距容差 {:.4} mm。", members.len(), linear_tolerance_mm),
+                detail: format!(
+                    "{} 个已接受孔特征的轴线重合；局部线距容差 {:.4} mm，方向夹角容差 1e-6 rad。",
+                    members.len(),
+                    members.iter().map(|member| features[*member].geometry_tolerance_mm)
+                        .fold(1.0e-3_f64, f64::max),
+                ),
             });
         }
     }
@@ -2173,15 +2180,22 @@ mod tests {
 
     fn empty_recognized_feature(family: &str, parameters: Value) -> RecognizedFeature {
         RecognizedFeature {
+            evidence_index: 0,
+            family_record_index: 0,
             family: family.into(),
             category: FeatureCategory::from_family(family),
             parameters,
             defining_face_indices: Vec::new(),
             constituent_face_indices: Vec::new(),
+            host_face_indices: Vec::new(),
+            instance_face_group_indices: Vec::new(),
             defining_faces: Vec::new(),
             constituent_faces: Vec::new(),
+            host_faces: Vec::new(),
+            instance_face_groups: Vec::new(),
             defining_edge_indices: Vec::new(),
             defining_edges: Vec::new(),
+            geometry_tolerance_mm: 1.0e-3,
             boundary_edges: Vec::new(),
             boundary_chains: Vec::new(),
             relations: Vec::new(),
@@ -2269,10 +2283,24 @@ mod tests {
                 "axis": [0.0, 0.0, 1.0], "location": {"value": [10.01, 20.0, 0.0], "frame": null}
             })),
         ];
-        derive_cross_face_relations(&mut features, 1.0e-3);
+        derive_cross_face_relations(&mut features);
         assert!(features[0].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
         assert!(features[1].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
         assert!(!features[2].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
+    }
+
+    #[test]
+    fn coaxial_grouping_rejects_small_but_real_axis_angle_differences() {
+        let a = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let b = ([0.0, 0.0, 0.0], vector_unit([5.0e-4, 0.0, 1.0]).unwrap());
+        assert!(!same_axis_line(a, b, 1.0e-3));
+    }
+
+    #[test]
+    fn face_index_mapping_fails_closed_instead_of_silently_dropping_ids() {
+        let ids = [TopologyId(10), TopologyId(11)];
+        assert_eq!(map_face_indices(&[1], &ids).unwrap(), vec![TopologyId(11)]);
+        assert!(map_face_indices(&[2], &ids).is_err());
     }
 
     #[test]
