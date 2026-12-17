@@ -504,10 +504,21 @@ pub fn recognize_brep(
     brep: &BRepTopology,
     unit_scale_to_mm: f64,
 ) -> Result<BRepRecognition, String> {
+    recognize_brep_with_adjacencies(brep, unit_scale_to_mm, None)
+}
+
+/// Native adjacency is independent of Quiddity's conversion and remains available
+/// when machining recognition cannot construct its legacy Part.
+pub fn recognize_brep_with_adjacencies(
+    brep: &BRepTopology,
+    unit_scale_to_mm: f64,
+    native: Option<&BTreeMap<TopologyId, EdgeAdjacencyKind>>,
+) -> Result<BRepRecognition, String> {
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
         return Err("源长度单位未知或无效，拒绝按猜测单位执行 B-Rep 特征识别".into());
     }
     let mut topology = summarize_raw_cad_ir_topology(brep);
+    if let Some(edges) = native { apply_native_adjacencies(brep, &mut topology, edges); }
     let built = match build_haecceity_part(brep, unit_scale_to_mm) {
         Ok(built) => built,
         Err(error) => {
@@ -522,13 +533,15 @@ pub fn recognize_brep(
                 candidate_count: 0,
                 rejected_candidate_count: 0,
                 recognizer_failure_count: 1,
-                edge_adjacencies: BTreeMap::new(),
+                edge_adjacencies: native.cloned().unwrap_or_default(),
             });
         }
     };
-    let edge_adjacencies = classify_brep_adjacencies_from_part(brep, &built.part);
-    topology.solid_count = built.part.solids.len();
-    if !built.part.solids.is_empty() {
+    let edge_adjacencies = match native {
+        Some(edges) => edges.clone(),
+        None => classify_brep_adjacencies_from_part(brep, &built.part),
+    };
+    if native.is_none() && !built.part.solids.is_empty() {
         summarize_adjacency(&built.part, &mut topology);
     }
     if built.part.solids.is_empty() {

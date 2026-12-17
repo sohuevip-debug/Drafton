@@ -44,7 +44,7 @@
 namespace drafton_hlr {
 
 static int edge_dihedral(const TopoDS_Edge& edge, const std::vector<TopoDS_Face>& faces) {
-    if (faces.size() != 2 || BRep_Tool::Degenerated(edge)) return 0;
+    if (faces.size() != 2 || BRep_Tool::Degenerated(edge) || !BRep_Tool::SameParameter(edge)) return 0;
     try {
         TopoDS_Edge uses[2];
         for (int i=0; i<2; ++i) {
@@ -94,7 +94,7 @@ static int edge_dihedral(const TopoDS_Edge& edge, const std::vector<TopoDS_Face>
     } catch (const Standard_Failure&) { return 0; }
 }
 
-rust::Vec<uint8_t> classify_solid_edges(rust::Slice<const uint8_t> payload) {
+static rust::Vec<uint8_t> classify_shape_edges(rust::Slice<const uint8_t> payload, bool solid_mode) {
     rust::Vec<uint8_t> out;
     if (payload.size() == 0) return out;
     try {
@@ -102,7 +102,7 @@ rust::Vec<uint8_t> classify_solid_edges(rust::Slice<const uint8_t> payload) {
         std::istringstream input{std::string(reinterpret_cast<const char*>(payload.data()),payload.size())};
         BinTools::Read(root,input);
         if (root.IsNull()) throw std::runtime_error("Null OCCT solid payload");
-        for (TopExp_Explorer sx(root,TopAbs_SOLID);sx.More();sx.Next()) {
+        for (TopExp_Explorer sx(root,solid_mode ? TopAbs_SOLID : TopAbs_SHELL);sx.More();sx.Next()) {
             const TopoDS_Shape solid=sx.Current();
             NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
             TopExp::MapShapes(solid,TopAbs_EDGE,edges);
@@ -116,8 +116,11 @@ rust::Vec<uint8_t> classify_solid_edges(rust::Slice<const uint8_t> payload) {
                     if(index>0) adjacent[static_cast<size_t>(index-1)].push_back(face);
                 }
             }
-            for(int j=1;j<=edges.Extent();++j)
-                out.push_back(static_cast<uint8_t>(edge_dihedral(TopoDS::Edge(edges(j)),adjacent[static_cast<size_t>(j-1)])));
+            for(int j=1;j<=edges.Extent();++j) {
+                const int kind=edge_dihedral(TopoDS::Edge(edges(j)),adjacent[static_cast<size_t>(j-1)]);
+                // An open sheet has no authoritative inside/outside: report only G1.
+                out.push_back(static_cast<uint8_t>(solid_mode || kind==3 ? kind : 0));
+            }
         }
         return out;
     } catch(const Standard_Failure& failure) {
@@ -125,6 +128,13 @@ rust::Vec<uint8_t> classify_solid_edges(rust::Slice<const uint8_t> payload) {
     }
 }
 
+
+rust::Vec<uint8_t> classify_solid_edges(rust::Slice<const uint8_t> payload) {
+    return classify_shape_edges(payload,true);
+}
+rust::Vec<uint8_t> classify_shell_edges(rust::Slice<const uint8_t> payload) {
+    return classify_shape_edges(payload,false);
+}
 
 static void append_extracted(
     rust::Vec<double>& out,

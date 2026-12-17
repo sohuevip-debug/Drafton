@@ -5,6 +5,7 @@
 
 namespace drafton_hlr {
 rust::Vec<uint8_t> classify_solid_edges(rust::Slice<const uint8_t> payload);
+rust::Vec<uint8_t> classify_shell_edges(rust::Slice<const uint8_t> payload);
 rust::Vec<double> project_brep(
     rust::Slice<const uint8_t> solids_brep,
     rust::Slice<const uint8_t> shells_brep,

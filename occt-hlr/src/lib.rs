@@ -3,6 +3,7 @@ mod ffi {
     unsafe extern "C++" {
         include!("hlr.h");
         fn classify_solid_edges(payload: &[u8]) -> Result<Vec<u8>>;
+        fn classify_shell_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn project_brep(
             solids_brep: &[u8],
             shells_brep: &[u8],
@@ -18,6 +19,15 @@ mod ffi {
 pub fn classify_solid_edges(payload: &[u8]) -> Result<Vec<u8>, String> {
     let result = ffi::classify_solid_edges(payload).map_err(|e| e.to_string())?;
     if result.iter().any(|&kind| kind > 3) { return Err("Invalid OCCT dihedral code".into()); }
+    Ok(result)
+}
+
+/// Open shell: only verified G1 (3) or unknown (0); no material-side claims.
+pub fn classify_shell_edges(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let result = ffi::classify_shell_edges(payload).map_err(|e| e.to_string())?;
+    if result.iter().any(|&kind| kind != 0 && kind != 3) {
+        return Err("Invalid OCCT shell dihedral code".into());
+    }
     Ok(result)
 }
 
@@ -152,6 +162,17 @@ mod tests {
             0.01,
             0.05,
         ).expect("native OCCT HLR fixture should project")
+    }
+
+    #[test]
+    fn open_shell_does_not_claim_material_side() {
+        let cube = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0));
+        let shell = cadrum::Shell::sew(cube.iter_face().take(5), 1.0e-7).unwrap();
+        let mut payload = Vec::new();
+        cadrum::Shell::write_brep([&shell], &mut payload).unwrap();
+        let kinds = classify_shell_edges(&payload).unwrap();
+        assert_eq!(kinds.len(), 12);
+        assert!(kinds.iter().all(|&kind| kind == 0));
     }
 
     #[test]

@@ -2436,7 +2436,7 @@ impl MyCadApp {
                         brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
                     );
                     let native_adjacency = native_hlr.and_then(|native| {
-                        match drawing_engine::classify_occt_solid_adjacencies(&native.solids, &native.occt_edge_ids) {
+                        match drawing_engine::classify_occt_adjacencies(&native.solids, &native.shells, &native.occt_edge_ids) {
                             Ok(value) => Some(value),
                             Err(error) => {
                                 diagnostics.push(format!("Geometry {}：OCCT 逐边邻接失败：{error}", geometry_id.0));
@@ -2444,12 +2444,8 @@ impl MyCadApp {
                             }
                         }
                     });
-                    match feature_recognition::recognize_brep(brep, unit_scale) {
-                        Ok(mut recognition) => {
-                            if let Some(adjacency) = native_adjacency.as_ref() {
-                                feature_recognition::apply_native_adjacencies(brep, &mut recognition.topology, adjacency);
-                                recognition.edge_adjacencies = adjacency.clone();
-                            }
+                    match feature_recognition::recognize_brep_with_adjacencies(brep, unit_scale, native_adjacency.as_ref()) {
+                        Ok(recognition) => {
                             let projection_view_ids = projection_views.iter()
                                 .map(|projection| projection.view)
                                 .collect::<Vec<_>>();

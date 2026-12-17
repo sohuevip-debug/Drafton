@@ -306,9 +306,10 @@ fn source_ids(source: ProjectionSource) -> Vec<TopologyId> {
     }
 }
 
-/// Native closed-solid dihedral classification using the same edge ordering as HLR.
-pub fn classify_occt_solid_adjacencies(
+/// Native solid dihedrals and conservative shell G1 classification, in HLR edge order.
+pub fn classify_occt_adjacencies(
     solids: &[cadrum::Solid],
+    shells: &[cadrum::Shell],
     ids: &HashMap<TopologyId, u64>,
 ) -> Result<BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>, String> {
     use crate::feature_recognition::EdgeAdjacencyKind as Kind;
@@ -328,6 +329,25 @@ pub fn classify_occt_solid_adjacencies(
         for (edge, kind) in edges.into_iter().zip(kinds) {
             let id = *reverse.get(&edge.id()).ok_or("Unmapped OCCT Edge")?;
             let kind = match kind { 1 => Kind::Convex, 2 => Kind::Concave, 3 => Kind::Smooth, _ => Kind::Unknown };
+            if result.insert(id, kind).is_some() { return Err("Repeated CAD-IR edge identity".into()); }
+        }
+    }
+    for shell in shells {
+        let mut payload = Vec::new();
+        cadrum::Shell::write_brep([shell], &mut payload)
+            .map_err(|e| format!("OCCT shell serialization failed: {e:?}"))?;
+        let kinds = occt_hlr::classify_shell_edges(&payload)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut edges = Vec::new();
+        for face in shell.iter_face() {
+            for edge in face.iter_edge() {
+                if seen.insert(edge.id()) { edges.push(edge.id()); }
+            }
+        }
+        if kinds.len() != edges.len() { return Err("OCCT shell edge traversal count mismatch".into()); }
+        for (native_id, kind) in edges.into_iter().zip(kinds) {
+            let id = *reverse.get(&native_id).ok_or("Unmapped OCCT shell Edge")?;
+            let kind = if kind == 3 { Kind::Smooth } else { Kind::Unknown };
             if result.insert(id, kind).is_some() { return Err("Repeated CAD-IR edge identity".into()); }
         }
     }
