@@ -535,7 +535,7 @@ fn vector_unit(v: [f64; 3]) -> Option<[f64; 3]> {
     (length.is_finite() && length > 1.0e-12).then(|| v.map(|value| value / length))
 }
 
-fn boundary_tangent_at_vertex(
+fn boundary_outward_tangent_at_vertex(
     brep: &BRepTopology,
     edge: &cad_ir::topology::BRepEdge,
     vertex_id: TopologyId,
@@ -553,7 +553,15 @@ fn boundary_tangent_at_vertex(
         | CurveGeometry::BSpline(_)
         | CurveGeometry::Other { .. } => return None,
     };
-    vector_unit(tangent)
+    let tangent = vector_unit(tangent)?;
+    let oriented_start = edge.oriented_start_vertex(edge.orientation)?;
+    let orientation_sign = if edge.orientation == Orientation::Reversed { -1.0 } else { 1.0 };
+    let along_edge = tangent.map(|value| value * orientation_sign);
+    Some(if vertex_id == oriented_start {
+        along_edge
+    } else {
+        along_edge.map(|value| -value)
+    })
 }
 
 fn edge_use_counts_by_face(
@@ -685,10 +693,11 @@ fn transition_boundary_chains(
                 unknown += 1; continue;
             };
             let (Some(first_tangent), Some(second_tangent)) = (
-                boundary_tangent_at_vertex(brep, first_edge, vertex),
-                boundary_tangent_at_vertex(brep, second_edge, vertex),
+                boundary_outward_tangent_at_vertex(brep, first_edge, vertex),
+                boundary_outward_tangent_at_vertex(brep, second_edge, vertex),
             ) else { unknown += 1; continue };
-            if 1.0 - vector_dot(first_tangent, second_tangent).abs() > 1.0e-5 {
+            // Outward tangents at a smooth join point in opposite directions.
+            if 1.0 + vector_dot(first_tangent, second_tangent) > 1.0e-5 {
                 corner = true;
             }
         }
@@ -700,11 +709,11 @@ fn transition_boundary_chains(
             if let Some(vertex) = [a0, a1].into_iter().find(|vertex| *vertex == b0 || *vertex == b1) {
                 junctions.push(vertex);
                 let tangents = (
-                    boundary_tangent_at_vertex(brep, edge_by_id[&first], vertex),
-                    boundary_tangent_at_vertex(brep, edge_by_id[&last], vertex),
+                    boundary_outward_tangent_at_vertex(brep, edge_by_id[&first], vertex),
+                    boundary_outward_tangent_at_vertex(brep, edge_by_id[&last], vertex),
                 );
                 match tangents {
-                    (Some(a), Some(b)) if 1.0 - vector_dot(a, b).abs() <= 1.0e-5 => {},
+                    (Some(a), Some(b)) if 1.0 + vector_dot(a, b) <= 1.0e-5 => {},
                     (Some(_), Some(_)) => corner = true,
                     _ => unknown += 1,
                 }
