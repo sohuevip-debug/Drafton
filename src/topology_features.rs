@@ -319,16 +319,16 @@ pub fn recognize_topology_features(
                     related_entity_ids: incident.clone(),
                     detail: format!("连接两个 Face：{}、{}", a.0, b.0),
                 });
-                let kind = match edge_adjacencies.get(&edge.id).copied().unwrap_or(crate::feature_recognition::EdgeAdjacencyKind::Unknown) {
-                    crate::feature_recognition::EdgeAdjacencyKind::Convex => TopoGeomFeatureKind::ConvexEdge,
-                    crate::feature_recognition::EdgeAdjacencyKind::Concave => TopoGeomFeatureKind::ConcaveEdge,
-                    crate::feature_recognition::EdgeAdjacencyKind::Smooth => TopoGeomFeatureKind::SmoothEdge,
-                    crate::feature_recognition::EdgeAdjacencyKind::Unknown => TopoGeomFeatureKind::UnknownDihedralEdge,
+                let (kind, arc_evidence) = match edge_adjacencies.get(&edge.id).copied().unwrap_or(crate::feature_recognition::EdgeAdjacencyKind::Unknown) {
+                    crate::feature_recognition::EdgeAdjacencyKind::Convex => (TopoGeomFeatureKind::ConvexEdge, "Quiddity 判定为凸连接"),
+                    crate::feature_recognition::EdgeAdjacencyKind::Concave => (TopoGeomFeatureKind::ConcaveEdge, "Quiddity 判定为凹连接"),
+                    crate::feature_recognition::EdgeAdjacencyKind::Smooth => (TopoGeomFeatureKind::SmoothEdge, "Quiddity 判定为法向连续/光顺连接"),
+                    crate::feature_recognition::EdgeAdjacencyKind::Unknown => (TopoGeomFeatureKind::UnknownDihedralEdge, "缺少可靠逐边证据；单位未知、曲面求值失败或多边共享面歧义均不会猜测"),
                 };
                 features.push(TopoGeomFeature {
                     kind, entity_id: edge.id, entity_kind: "Edge",
                     related_entity_ids: incident,
-                    detail: format!("共享边两侧 Face={}、{}；二面角分类来自 Quiddity 精确 B-rep 邻接判定", a.0, b.0),
+                    detail: format!("共享边两侧 Face={}、{}；{}", a.0, b.0, arc_evidence),
                 });
             }
             n if n > 2 => features.push(TopoGeomFeature {
