@@ -558,6 +558,12 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
                 let first_point = *vertex_points.get(first)
                     .ok_or_else(|| format!("Edge {} 的起点坐标不可用。", source.id.0))?;
                 if source.is_closed {
+                    let second_point = *vertex_points.get(second)
+                        .ok_or_else(|| format!("Edge {} 的闭合终点坐标不可用。", source.id.0))?;
+                    let gap = (0..3).map(|axis| (first_point[axis] - second_point[axis]).powi(2)).sum::<f64>().sqrt();
+                    if gap > 1.0e-3 {
+                        return Err(format!("Edge {} 标记为闭合，但两个端点相距 {:.6} mm。", source.id.0, gap));
+                    }
                     (first_index, first_index, first_point, first_point)
                 } else {
                     let second_index = *vertex_indices.get(second)
