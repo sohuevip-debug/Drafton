@@ -278,8 +278,12 @@ fn quiddity_record_role(family: &str, record: &Value) -> QuiddityRecordRole {
     match family {
         "step_levels" | "risers" | "repeating_radial_profiles" =>
             QuiddityRecordRole::SupportingEvidence,
-        "section_recess_source_refusals" => QuiddityRecordRole::Refusal,
-        "section_recesses" if record.get("reason").is_some() =>
+        "section_recess_source_refusals" | "modelled_thread_refusals"
+        | "pad_refusals" | "pocket_refusals" | "prismatic_pocket_refusals"
+        | "section_passage_refusals" | "slot_refusals" | "oriented_slot_refusals"
+        | "reconciliation_refusals" | "polygonal_boss_refusals"
+        | "integration_budget_refusals" => QuiddityRecordRole::Refusal,
+        "section_recesses" | "interior_voids" if record.get("reason").is_some() =>
             QuiddityRecordRole::Refusal,
         "countersinks" | "holes" | "double_d_bores" | "bosses"
         | "polygonal_bosses" | "polygonal_stock" | "channels" | "slots"
@@ -296,7 +300,16 @@ fn quiddity_record_role(family: &str, record: &Value) -> QuiddityRecordRole {
         | "modelled_threads" | "helical_springs" | "hole_patterns"
         | "gusset_rib_patterns" | "slot_patterns" | "pocket_patterns"
         | "oriented_slot_patterns" | "section_recess_patterns"
-        | "fillet_chains" | "fillet_groups" =>
+        | "fillet_chains" | "fillet_groups"
+        // Keep this registry aligned with Draftwright's native recognition/6 FAMILIES.
+        // A family omitted here is reported as Unknown and its accepted records disappear
+        // from the manufacturing-feature inventory.
+        | "cylindrical_profiles" | "face_grooves" | "annular_grooves"
+        | "round_grooves" | "tapers" | "v_grooves"
+        | "semicircular_blind_slots" | "v_channels" | "rectangular_through_notches"
+        | "section_passages" | "prismatic_through_cuts"
+        | "cylindrical_pockets" | "cylindrical_passages"
+        | "cylindrical_channels" | "cylindrical_seats" =>
             QuiddityRecordRole::Feature,
         _ => QuiddityRecordRole::Unknown,
     }
@@ -2778,6 +2791,41 @@ mod tests {
             shells: Vec::new(), solids: Vec::new(), regions: Vec::new(),
             bodies: Vec::new(), compounds: Vec::new(),
         }
+    }
+
+    #[test]
+    fn draftwright_native_recognition_families_have_explicit_roles() {
+        for family in [
+            "cylindrical_profiles", "face_grooves", "annular_grooves",
+            "round_grooves", "tapers", "v_grooves",
+            "semicircular_blind_slots", "v_channels", "rectangular_through_notches",
+            "section_passages", "prismatic_through_cuts",
+            "cylindrical_pockets", "cylindrical_passages",
+            "cylindrical_channels", "cylindrical_seats",
+        ] {
+            assert_eq!(
+                quiddity_record_role(family, &serde_json::json!({})),
+                QuiddityRecordRole::Feature,
+                "Draftwright-supported family {family} must not be silently dropped",
+            );
+        }
+        for family in [
+            "modelled_thread_refusals", "pad_refusals", "pocket_refusals",
+            "prismatic_pocket_refusals", "section_passage_refusals",
+            "slot_refusals", "oriented_slot_refusals", "reconciliation_refusals",
+            "polygonal_boss_refusals", "integration_budget_refusals",
+            "section_recess_source_refusals",
+        ] {
+            assert_eq!(
+                quiddity_record_role(family, &serde_json::json!({"reason": "test"})),
+                QuiddityRecordRole::Refusal,
+                "refusal family {family} must never be promoted to a machining feature",
+            );
+        }
+        assert_eq!(
+            quiddity_record_role("future_unknown_family", &serde_json::json!({})),
+            QuiddityRecordRole::Unknown,
+        );
     }
 
     #[test]
