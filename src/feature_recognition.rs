@@ -869,6 +869,7 @@ fn annotation_source(feature: &RecognizedFeature) -> Option<ProjectionSource> {
     feature.defining_faces.first().copied()
         .or_else(|| feature.constituent_faces.first().copied())
         .map(ProjectionSource::Face)
+        .or_else(|| feature.defining_edges.first().copied().map(ProjectionSource::Edge))
         .or_else(|| feature.boundary_edges.first().copied().map(ProjectionSource::Edge))
 }
 
@@ -969,7 +970,7 @@ pub fn build_drawing_annotation_candidates(
                         source,
                     });
                 }
-                "fillets" | "blends" => {
+                "fillets" | "blends" | "fillet_chains" => {
                     let (Some(at), Some(radius)) = (
                         json_vec3(feature.parameters.get("at")),
                         feature.parameters.get("radius").and_then(Value::as_f64),
