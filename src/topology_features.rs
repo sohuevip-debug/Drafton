@@ -1,7 +1,11 @@
 //! Exact B-rep topology/geometric feature extraction for drawing preparation.
-//! This pass consumes CAD-IR B-rep entities only; tessellated geometry is never inspected.
+//! This module consumes CAD-IR B-rep entities only. It never reads tessellation.
 
-use cad_ir::topology::{BRepTopology, CurveGeometry, SurfaceGeometry, TopologyId};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use cad_ir::topology::{
+    BRepTopology, CurveGeometry, Point3, SurfaceGeometry, TopologyId,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TopoGeomFeatureKind {
@@ -25,6 +29,16 @@ pub enum TopoGeomFeatureKind {
     BoundaryEdge,
     ManifoldEdge,
     NonManifoldEdge,
+    ConvexEdge,
+    ConcaveEdge,
+    SmoothEdge,
+    UnknownDihedralEdge,
+    CoaxialFaces,
+    CoplanarFaces,
+    ParallelFaces,
+    PerpendicularFaces,
+    FilletTransitionFace,
+    ChamferTransitionFace,
 }
 
 impl TopoGeomFeatureKind {
@@ -50,6 +64,16 @@ impl TopoGeomFeatureKind {
             Self::BoundaryEdge => "边界边",
             Self::ManifoldEdge => "二流形邻接边",
             Self::NonManifoldEdge => "非流形边",
+            Self::ConvexEdge => "凸边",
+            Self::ConcaveEdge => "凹边",
+            Self::SmoothEdge => "相切/光顺边",
+            Self::UnknownDihedralEdge => "二面角未定边",
+            Self::CoaxialFaces => "同轴面",
+            Self::CoplanarFaces => "共面",
+            Self::ParallelFaces => "平行面",
+            Self::PerpendicularFaces => "垂直面",
+            Self::FilletTransitionFace => "圆角过渡面候选",
+            Self::ChamferTransitionFace => "倒角过渡面候选",
         }
     }
 
@@ -61,7 +85,12 @@ impl TopoGeomFeatureKind {
             | Self::OtherCurveEdge => "曲线类型",
             Self::OuterLoop | Self::InnerLoop | Self::OpenLoop
             | Self::ClosedWire | Self::OpenWire => "边界与轮廓",
-            Self::BoundaryEdge | Self::ManifoldEdge | Self::NonManifoldEdge => "拓扑连接",
+            Self::BoundaryEdge | Self::ManifoldEdge | Self::NonManifoldEdge
+            | Self::ConvexEdge | Self::ConcaveEdge | Self::SmoothEdge
+            | Self::UnknownDihedralEdge => "面邻接与二面角",
+            Self::CoaxialFaces | Self::CoplanarFaces | Self::ParallelFaces
+            | Self::PerpendicularFaces => "几何关系",
+            Self::FilletTransitionFace | Self::ChamferTransitionFace => "过渡特征",
         }
     }
 }
@@ -69,25 +98,111 @@ impl TopoGeomFeatureKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopoGeomFeature {
     pub kind: TopoGeomFeatureKind,
+    /// Primary source entity. For a relation this is the first face.
     pub entity_id: TopologyId,
     pub entity_kind: &'static str,
+    /// Other source entities involved in this relation/transition.
+    pub related_entity_ids: Vec<TopologyId>,
     /// Human-readable, unit-neutral geometry/topology facts for inspection.
     pub detail: String,
 }
 
-pub fn recognize_topology_features(brep: &BRepTopology) -> Vec<TopoGeomFeature> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AxisLine {
+    origin: [f64; 3],
+    direction: [f64; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plane {
+    origin: [f64; 3],
+    normal: [f64; 3],
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn length(v: [f64; 3]) -> f64 { dot(v, v).sqrt() }
+fn normalized(v: [f64; 3]) -> Option<[f64; 3]> {
+    let len = length(v);
+    (len.is_finite() && len > 1.0e-14).then(|| [v[0] / len, v[1] / len, v[2] / len])
+}
+fn parallel(a: [f64; 3], b: [f64; 3], angular_tolerance: f64) -> bool {
+    normalized(a).zip(normalized(b)).is_some_and(|(a, b)| cross(a, b).iter().map(|v| v*v).sum::<f64>().sqrt() <= angular_tolerance)
+}
+fn point3(point: Point3) -> [f64; 3] { point.0 }
+
+fn surface_axis(surface: &SurfaceGeometry) -> Option<AxisLine> {
+    match surface {
+        SurfaceGeometry::Cylinder { origin, axis, .. }
+        | SurfaceGeometry::Cone { origin, axis, .. }
+        | SurfaceGeometry::Torus { center: origin, axis, .. } => Some(AxisLine {
+            origin: point3(*origin),
+            direction: normalized(axis.0)?,
+        }),
+        _ => None,
+    }
+}
+fn surface_plane(surface: &SurfaceGeometry) -> Option<Plane> {
+    match surface {
+        SurfaceGeometry::Plane { origin, normal } => Some(Plane {
+            origin: point3(*origin),
+            normal: normalized(normal.0)?,
+        }),
+        _ => None,
+    }
+}
+fn line_distance(a: AxisLine, b: AxisLine) -> Option<f64> {
+    let direction = normalized(cross(a.direction, b.direction))?;
+    Some(dot(sub(b.origin, a.origin), direction).abs())
+}
+fn axis_offset(a: AxisLine, b: AxisLine) -> f64 {
+    length(cross(sub(b.origin, a.origin), a.direction))
+}
+
+fn face_surface_kind(surface: &SurfaceGeometry) -> TopoGeomFeatureKind {
+    match surface {
+        SurfaceGeometry::Plane { .. } => TopoGeomFeatureKind::PlaneFace,
+        SurfaceGeometry::Cylinder { .. } => TopoGeomFeatureKind::CylinderFace,
+        SurfaceGeometry::Cone { .. } => TopoGeomFeatureKind::ConeFace,
+        SurfaceGeometry::Sphere { .. } => TopoGeomFeatureKind::SphereFace,
+        SurfaceGeometry::Torus { .. } => TopoGeomFeatureKind::TorusFace,
+        SurfaceGeometry::BSpline(_) => TopoGeomFeatureKind::BSplineFace,
+        SurfaceGeometry::Other { .. } => TopoGeomFeatureKind::OtherSurfaceFace,
+    }
+}
+fn curve_kind(curve: &CurveGeometry) -> TopoGeomFeatureKind {
+    match curve {
+        CurveGeometry::Line { .. } => TopoGeomFeatureKind::LineEdge,
+        CurveGeometry::Circle { .. } => TopoGeomFeatureKind::CircleEdge,
+        CurveGeometry::Ellipse { .. } => TopoGeomFeatureKind::EllipseEdge,
+        CurveGeometry::BSpline(_) => TopoGeomFeatureKind::BSplineEdge,
+        CurveGeometry::Other { .. } => TopoGeomFeatureKind::OtherCurveEdge,
+    }
+}
+
+pub fn recognize_topology_features(
+    brep: &BRepTopology,
+    edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
+) -> Vec<TopoGeomFeature> {
     let mut features = Vec::new();
+    let faces: HashMap<_, _> = brep.faces.iter().map(|face| (face.id, face)).collect();
+    let mut face_neighbours = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
+    let edge_faces: BTreeMap<TopologyId, Vec<TopologyId>> = brep.edge_incidence()
+        .into_iter().map(|incidence| (incidence.edge, incidence.faces)).collect();
 
     for face in &brep.faces {
-        let kind = match &face.surface {
-            SurfaceGeometry::Plane { .. } => TopoGeomFeatureKind::PlaneFace,
-            SurfaceGeometry::Cylinder { .. } => TopoGeomFeatureKind::CylinderFace,
-            SurfaceGeometry::Cone { .. } => TopoGeomFeatureKind::ConeFace,
-            SurfaceGeometry::Sphere { .. } => TopoGeomFeatureKind::SphereFace,
-            SurfaceGeometry::Torus { .. } => TopoGeomFeatureKind::TorusFace,
-            SurfaceGeometry::BSpline(_) => TopoGeomFeatureKind::BSplineFace,
-            SurfaceGeometry::Other { .. } => TopoGeomFeatureKind::OtherSurfaceFace,
-        };
+        let kind = face_surface_kind(&face.surface);
         let detail = match &face.surface {
             SurfaceGeometry::Cylinder { radius, .. } => format!("半径 {:.6}；Wire {}；周期 U={} V={}", radius, face.wires.len(), face.u_periodic, face.v_periodic),
             SurfaceGeometry::Cone { semi_angle, .. } => format!("半锥角 {:.6} rad；Wire {}", semi_angle, face.wires.len()),
@@ -96,24 +211,24 @@ pub fn recognize_topology_features(brep: &BRepTopology) -> Vec<TopoGeomFeature> 
             SurfaceGeometry::BSpline(surface) => format!("次数 U={} V={}；周期 U={} V={}", surface.u_degree, surface.v_degree, surface.u_periodic, surface.v_periodic),
             _ => format!("Wire {}；周期 U={} V={}", face.wires.len(), face.u_periodic, face.v_periodic),
         };
-        features.push(TopoGeomFeature { kind, entity_id: face.id, entity_kind: "Face", detail });
+        features.push(TopoGeomFeature {
+            kind, entity_id: face.id, entity_kind: "Face",
+            related_entity_ids: Vec::new(), detail,
+        });
     }
 
     for edge in &brep.edges {
-        let kind = match &edge.curve {
-            CurveGeometry::Line { .. } => TopoGeomFeatureKind::LineEdge,
-            CurveGeometry::Circle { .. } => TopoGeomFeatureKind::CircleEdge,
-            CurveGeometry::Ellipse { .. } => TopoGeomFeatureKind::EllipseEdge,
-            CurveGeometry::BSpline(_) => TopoGeomFeatureKind::BSplineEdge,
-            CurveGeometry::Other { .. } => TopoGeomFeatureKind::OtherCurveEdge,
-        };
+        let kind = curve_kind(&edge.curve);
         let detail = match &edge.curve {
             CurveGeometry::Circle { radius, .. } => format!("半径 {:.6}；闭合={}；端点数={}", radius, edge.is_closed, edge.vertices.len()),
             CurveGeometry::Ellipse { major_radius, minor_radius, .. } => format!("长半轴 {:.6}；短半轴 {:.6}", major_radius, minor_radius),
             CurveGeometry::BSpline(curve) => format!("次数={}；控制点={}；周期={}", curve.degree, curve.control_points.len(), curve.periodic),
             _ => format!("闭合={}；端点数={}；参数区间 [{:.6}, {:.6}]", edge.is_closed, edge.vertices.len(), edge.range.start, edge.range.end),
         };
-        features.push(TopoGeomFeature { kind, entity_id: edge.id, entity_kind: "Edge", detail });
+        features.push(TopoGeomFeature {
+            kind, entity_id: edge.id, entity_kind: "Edge",
+            related_entity_ids: Vec::new(), detail,
+        });
     }
 
     for boundary_loop in &brep.loops {
@@ -127,9 +242,8 @@ pub fn recognize_topology_features(brep: &BRepTopology) -> Vec<TopoGeomFeature> 
             }
         };
         features.push(TopoGeomFeature {
-            kind,
-            entity_id: boundary_loop.id,
-            entity_kind: "Loop",
+            kind, entity_id: boundary_loop.id, entity_kind: "Loop",
+            related_entity_ids: vec![boundary_loop.face],
             detail: format!("所属 Face={}；Coedge 数={}；闭合={}", boundary_loop.face.0, boundary_loop.coedges.len(), boundary_loop.is_closed),
         });
     }
@@ -138,47 +252,158 @@ pub fn recognize_topology_features(brep: &BRepTopology) -> Vec<TopoGeomFeature> 
         let kind = if wire.is_closed { TopoGeomFeatureKind::ClosedWire } else { TopoGeomFeatureKind::OpenWire };
         let edge_count = if wire.edge_uses.is_empty() { wire.edges.len() } else { wire.edge_uses.len() };
         features.push(TopoGeomFeature {
-            kind,
-            entity_id: wire.id,
-            entity_kind: "Wire",
+            kind, entity_id: wire.id, entity_kind: "Wire",
+            related_entity_ids: Vec::new(),
             detail: format!("Edge 数={}；闭合={}", edge_count, wire.is_closed),
         });
     }
 
-    let edge_faces: std::collections::BTreeMap<TopologyId, Vec<TopologyId>> = brep.edge_incidence()
-        .into_iter()
-        .map(|incidence| (incidence.edge, incidence.faces))
-        .collect();
     for edge in &brep.edges {
-        match edge_faces.get(&edge.id).map_or(0, Vec::len) {
+        let incident = edge_faces.get(&edge.id).cloned().unwrap_or_default();
+        match incident.len() {
             1 => features.push(TopoGeomFeature {
                 kind: TopoGeomFeatureKind::BoundaryEdge,
-                entity_id: edge.id,
-                entity_kind: "Edge",
+                entity_id: edge.id, entity_kind: "Edge",
+                related_entity_ids: incident,
                 detail: "仅关联一个 Face，是开放壳边界候选".into(),
             }),
             2 => {
-                let adjacent_faces = edge_faces.get(&edge.id)
-                    .into_iter().flatten()
-                    .map(|face| face.0.to_string()).collect::<Vec<_>>();
+                let (a, b) = (incident[0], incident[1]);
+                face_neighbours.entry(a).or_default().insert(b);
+                face_neighbours.entry(b).or_default().insert(a);
                 features.push(TopoGeomFeature {
                     kind: TopoGeomFeatureKind::ManifoldEdge,
-                    entity_id: edge.id,
-                    entity_kind: "Edge",
-                    detail: format!("连接两个 Face：{}", adjacent_faces.join(", ")),
+                    entity_id: edge.id, entity_kind: "Edge",
+                    related_entity_ids: incident.clone(),
+                    detail: format!("连接两个 Face：{}、{}", a.0, b.0),
+                });
+                let kind = match edge_adjacencies.get(&edge.id).copied().unwrap_or(crate::feature_recognition::EdgeAdjacencyKind::Unknown) {
+                    crate::feature_recognition::EdgeAdjacencyKind::Convex => TopoGeomFeatureKind::ConvexEdge,
+                    crate::feature_recognition::EdgeAdjacencyKind::Concave => TopoGeomFeatureKind::ConcaveEdge,
+                    crate::feature_recognition::EdgeAdjacencyKind::Smooth => TopoGeomFeatureKind::SmoothEdge,
+                    crate::feature_recognition::EdgeAdjacencyKind::Unknown => TopoGeomFeatureKind::UnknownDihedralEdge,
+                };
+                features.push(TopoGeomFeature {
+                    kind, entity_id: edge.id, entity_kind: "Edge",
+                    related_entity_ids: incident,
+                    detail: format!("共享边两侧 Face={}、{}；二面角分类来自 Quiddity 精确 B-rep 邻接判定", a.0, b.0),
                 });
             }
             n if n > 2 => features.push(TopoGeomFeature {
                 kind: TopoGeomFeatureKind::NonManifoldEdge,
-                entity_id: edge.id,
-                entity_kind: "Edge",
+                entity_id: edge.id, entity_kind: "Edge",
+                related_entity_ids: incident.clone(),
                 detail: format!("关联 {} 个 Face", n),
             }),
             _ => {}
         }
     }
 
-    features.sort_by_key(|feature| (feature.kind, feature.entity_id));
+    // Pairwise analytic surface relations. All tests are invariant under a
+    // uniform change of length unit; positional tolerance is taken from the
+    // two source faces and a scale-relative numerical floor.
+    let mut relation_pairs = BTreeSet::new();
+    for (face_a, neighbours) in &face_neighbours {
+        for face_b in neighbours {
+            let pair = if face_a < face_b { (*face_a, *face_b) } else { (*face_b, *face_a) };
+            if !relation_pairs.insert(pair) { continue; }
+            let (Some(a), Some(b)) = (faces.get(&pair.0), faces.get(&pair.1)) else { continue };
+            let linear_tol = a.tolerance.max(b.tolerance).max(1.0e-8);
+            let angular_tol = 1.0e-6;
+            let mut relation = None;
+            let mut detail = String::new();
+
+            if let (Some(axis_a), Some(axis_b)) = (surface_axis(&a.surface), surface_axis(&b.surface)) {
+                if parallel(axis_a.direction, axis_b.direction, angular_tol)
+                    && axis_offset(axis_a, axis_b) <= linear_tol {
+                    relation = Some(TopoGeomFeatureKind::CoaxialFaces);
+                    detail = format!("Face {} 与 Face {} 的解析轴线重合；位置容差 {:.3e}", pair.0.0, pair.1.0, linear_tol);
+                }
+            }
+            if relation.is_none() {
+                if let (Some(plane_a), Some(plane_b)) = (surface_plane(&a.surface), surface_plane(&b.surface)) {
+                    if parallel(plane_a.normal, plane_b.normal, angular_tol) {
+                        let distance = dot(sub(plane_b.origin, plane_a.origin), plane_a.normal).abs();
+                        if distance <= linear_tol {
+                            relation = Some(TopoGeomFeatureKind::CoplanarFaces);
+                            detail = format!("两平面法向平行且间距 {:.3e} ≤ {:.3e}", distance, linear_tol);
+                        } else {
+                            relation = Some(TopoGeomFeatureKind::ParallelFaces);
+                            detail = format!("两平面法向平行；间距 {:.6}", distance);
+                        }
+                    } else if dot(plane_a.normal, plane_b.normal).abs() <= angular_tol {
+                        relation = Some(TopoGeomFeatureKind::PerpendicularFaces);
+                        detail = "两平面法向近似正交".into();
+                    }
+                } else if let (Some(plane), Some(axis)) = (
+                    surface_plane(&a.surface).or_else(|| surface_plane(&b.surface)),
+                    surface_axis(&a.surface).or_else(|| surface_axis(&b.surface)),
+                ) {
+                    let alignment = dot(plane.normal, axis.direction).abs();
+                    if alignment <= angular_tol {
+                        relation = Some(TopoGeomFeatureKind::ParallelFaces);
+                        detail = "平面与解析曲面轴线平行".into();
+                    } else if (alignment - 1.0).abs() <= angular_tol {
+                        relation = Some(TopoGeomFeatureKind::PerpendicularFaces);
+                        detail = "平面法向与解析曲面轴线平行".into();
+                    }
+                } else if let (Some(axis_a), Some(axis_b)) = (surface_axis(&a.surface), surface_axis(&b.surface)) {
+                    if parallel(axis_a.direction, axis_b.direction, angular_tol) {
+                        relation = Some(TopoGeomFeatureKind::ParallelFaces);
+                        detail = "两解析曲面的轴线平行".into();
+                    }
+                }
+            }
+            if let Some(kind) = relation {
+                features.push(TopoGeomFeature {
+                    kind, entity_id: pair.0, entity_kind: "Face",
+                    related_entity_ids: vec![pair.1], detail,
+                });
+            }
+        }
+    }
+
+    // Transition-face candidates are evidence-based, not asserted manufacturing
+    // intent. A toroidal face with at least two neighbours is a strong fillet
+    // candidate. A planar face between two non-parallel planar neighbours is a
+    // chamfer candidate; ambiguous cases are left unclassified.
+    for face in &brep.faces {
+        let neighbours: Vec<_> = face_neighbours.get(&face.id)
+            .into_iter().flatten().filter_map(|id| faces.get(id).copied()).collect();
+        if neighbours.len() < 2 { continue; }
+        match &face.surface {
+            SurfaceGeometry::Torus { .. } => {
+                features.push(TopoGeomFeature {
+                    kind: TopoGeomFeatureKind::FilletTransitionFace,
+                    entity_id: face.id, entity_kind: "Face",
+                    related_entity_ids: neighbours.iter().map(|item| item.id).collect(),
+                    detail: format!("环面过渡区连接 {} 个相邻 Face；作为圆角候选，仍需检查半径连续性与边界闭合", neighbours.len()),
+                });
+            }
+            SurfaceGeometry::Plane { normal, .. } => {
+                let adjacent_planes: Vec<_> = neighbours.iter()
+                    .filter_map(|other| surface_plane(&other.surface)).collect();
+                if adjacent_planes.len() >= 2 {
+                    let n = normalized(normal.0);
+                    let non_parallel = n.is_some_and(|n| adjacent_planes.iter().any(|p| !parallel(n, p.normal, 1.0e-5)));
+                    let distinct_directions = adjacent_planes.iter().enumerate().any(|(i, a)| {
+                        adjacent_planes.iter().skip(i + 1).any(|b| !parallel(a.normal, b.normal, 1.0e-5))
+                    });
+                    if non_parallel && distinct_directions {
+                        features.push(TopoGeomFeature {
+                            kind: TopoGeomFeatureKind::ChamferTransitionFace,
+                            entity_id: face.id, entity_kind: "Face",
+                            related_entity_ids: neighbours.iter().map(|item| item.id).collect(),
+                            detail: format!("平面过渡区连接 {} 个相互不平行的邻接面；作为倒角候选，需结合截面宽度进一步确认", neighbours.len()),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    features.sort_by_key(|feature| (feature.kind, feature.entity_id, feature.related_entity_ids.clone()));
     features
 }
 
@@ -186,12 +411,22 @@ pub fn recognize_topology_features(brep: &BRepTopology) -> Vec<TopoGeomFeature> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn empty_brep_has_no_topology_features() {
-        let brep = BRepTopology {
+    fn empty_brep() -> BRepTopology {
+        BRepTopology {
             vertices: vec![], edges: vec![], wires: vec![], loops: vec![], coedges: vec![],
             faces: vec![], shells: vec![], solids: vec![], regions: vec![], bodies: vec![], compounds: vec![],
-        };
-        assert!(recognize_topology_features(&brep).is_empty());
+        }
+    }
+
+    #[test]
+    fn empty_brep_has_no_topology_features() {
+        let brep = empty_brep();
+        assert!(recognize_topology_features(&brep, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn analytic_parallel_helper_is_unit_independent() {
+        assert!(parallel([0.0, 0.0, 2.0], [0.0, 0.0, -7.0], 1.0e-8));
+        assert!(!parallel([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0e-8));
     }
 }
