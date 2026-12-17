@@ -661,6 +661,9 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
             for shell_id in &solid.shells {
                 let shell = shells.get(shell_id)
                     .ok_or_else(|| format!("Solid {} 引用了不存在的 Shell {}。", solid.id.0, shell_id.0))?;
+                if !shell.is_closed {
+                    return Err(format!("Solid {} 引用了开放 Shell {}；拒绝把开放壳体当作闭合实体。", solid.id.0, shell_id.0));
+                }
                 for face_id in &shell.faces {
                     let index = *face_indices.get(face_id)
                         .ok_or_else(|| format!("Shell {} 引用了不存在的 Face {}。", shell_id.0, face_id.0))?;
@@ -681,6 +684,9 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
             for shell_id in std::iter::once(&region.outer_shell).chain(region.void_shells.iter()) {
                 let shell = shells.get(shell_id)
                     .ok_or_else(|| format!("Region {} 引用了不存在的 Shell {}。", region.id.0, shell_id.0))?;
+                if !shell.is_closed {
+                    return Err(format!("Region {} 引用了开放 Shell {}；无法构造闭合加工特征识别实体。", region.id.0, shell_id.0));
+                }
                 for face_id in &shell.faces {
                     let index = *face_indices.get(face_id)
                         .ok_or_else(|| format!("Shell {} 引用了不存在的 Face {}。", shell_id.0, face_id.0))?;
