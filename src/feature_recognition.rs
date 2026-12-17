@@ -967,7 +967,7 @@ pub fn build_drawing_annotation_candidates(
                     let offset = (diameter * 1.5).max(3.0);
                     let callout = [anchor[0] + offset, anchor[1] + offset];
                     candidates.push(DrawingAnnotationCandidate {
-                        feature_index,
+                        feature_index: Some(feature_index),
                         feature_family: feature.family.clone(),
                         view: *view,
                         kind: DrawingAnnotationKind::HoleCallout,
@@ -987,7 +987,7 @@ pub fn build_drawing_annotation_candidates(
                     let offset = radius.max(2.0);
                     let anchor = [point[0] + offset, point[1] + offset];
                     candidates.push(DrawingAnnotationCandidate {
-                        feature_index,
+                        feature_index: Some(feature_index),
                         feature_family: feature.family.clone(),
                         view: *view,
                         kind: DrawingAnnotationKind::FilletRadius,
@@ -1018,7 +1018,7 @@ pub fn build_drawing_annotation_candidates(
                     let offset = offset.max(2.0);
                     let anchor = [point[0] + offset, point[1] + offset];
                     candidates.push(DrawingAnnotationCandidate {
-                        feature_index,
+                        feature_index: Some(feature_index),
                         feature_family: feature.family.clone(),
                         view: *view,
                         kind: DrawingAnnotationKind::ChamferCallout,
@@ -1052,7 +1052,7 @@ pub fn build_drawing_annotation_candidates(
                     let offset = diameter.max(2.0);
                     let anchor = [point[0] + offset, point[1] + offset];
                     candidates.push(DrawingAnnotationCandidate {
-                        feature_index,
+                        feature_index: Some(feature_index),
                         feature_family: feature.family.clone(),
                         view: *view,
                         kind: DrawingAnnotationKind::StepDiameter,
