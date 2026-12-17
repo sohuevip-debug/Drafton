@@ -1393,7 +1393,7 @@ pub struct BRepProjectedCurve {
     pub exact: Option<haecceity::hlr::Exact>,
 }
 
-/// Draftwright's HLR kernel projection with the source edge/face identity preserved.
+/// Draftwright-compatible Haecceity HLR projection with the source edge/face identity preserved.
 /// Part-local HLR indices are mapped back through the exact CAD-IR traversal order.
 fn project_part_view_with_source(
     part: &Part,
