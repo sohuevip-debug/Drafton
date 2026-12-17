@@ -2495,6 +2495,16 @@ impl MyCadApp {
                     native_evidence.extend(planar_records);
                     let rounded_records=machining::rounded_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
                     native_evidence.extend(rounded_records);
+                    // Build native folds once before the instance inventory.
+                    let native_topo=if native_adjacency.is_some()&&graph.source()==brep_aag::DihedralSource::Occt{
+                        Some(topology_features::recognize_with_aag(brep,&graph))
+                    }else{None};
+                    let folded_aag=native_topo.as_ref().map(|features|
+                        Arc::new(aag_fold::FoldedAag::from_native_with_junctions(brep,graph.clone(),features)));
+                    let (folded_features,folded_records)=folded_aag.as_ref().map(|fold|
+                        planar_recess::folded_candidates_with_records(brep,&graph,fold,unit_scale,native_evidence.len()))
+                        .unwrap_or_default();
+                    native_evidence.extend(folded_records);
                     let native_instances=Arc::new(feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000));
                     let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
                     if !hole_patterns.complete{
@@ -2511,7 +2521,7 @@ impl MyCadApp {
                                 let covered = recognition.features.iter().flat_map(|feature| feature.defining_faces.iter()
                                     .chain(feature.constituent_faces.iter()).copied())
                                     .filter(|id| native_faces.contains(id)).collect::<std::collections::BTreeSet<_>>();
-                                diagnostics.push(format!("Geometry {}：OCCT 完整圆柱壁 {} 项，旧识别已接受特征覆盖其中 {} 个 Face；仅比较源面覆盖，不代表识别准确率。",
+                                diagnostics.push(format!("Geometry {}：原生识别定义面 {} 项，旧识别已接受特征覆盖其中 {} 个 Face；仅比较源面覆盖，不代表识别准确率。",
                                     geometry_id.0, native_faces.len(), covered.len()));
                             }
                             let offset = recognition.features.iter().map(|f|f.evidence_index)
@@ -2541,15 +2551,10 @@ impl MyCadApp {
                             }
                             let projection_views = Arc::new(projection_views);
                             if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);}
-                            let mut topo_features=topology_features::recognize_with_aag(brep,&graph);
-                            // Keep native virtual suppression separate from legacy evidence
-                            // and from the original graph used by exact feature rules.
-                            let folded_aag=if graph.source()==brep_aag::DihedralSource::Occt{
-                                Some(Arc::new(aag_fold::FoldedAag::from_native_with_junctions(brep,graph.clone(),&topo_features)))
-                            }else{None};
+                            let mut topo_features=native_topo.clone().unwrap_or_else(||topology_features::recognize_with_aag(brep,&graph));
                             if let Some(fold)=folded_aag.as_ref(){
                                 topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
-                                topo_features.extend(planar_recess::folded_candidates(brep,&graph,fold,unit_scale));
+                                topo_features.extend(folded_features.iter().cloned());
                             }
                             topo_features.extend(recess_candidates.iter().cloned());
                             topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
@@ -2601,15 +2606,10 @@ impl MyCadApp {
                                 }
                             };
                             if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&adjacency,brep_aag::DihedralSource::Legacy);}
-                            let mut topo_features=topology_features::recognize_with_aag(brep,&graph);
-                            // Keep native virtual suppression separate from legacy evidence
-                            // and from the original graph used by exact feature rules.
-                            let folded_aag=if graph.source()==brep_aag::DihedralSource::Occt{
-                                Some(Arc::new(aag_fold::FoldedAag::from_native_with_junctions(brep,graph.clone(),&topo_features)))
-                            }else{None};
+                            let mut topo_features=native_topo.clone().unwrap_or_else(||topology_features::recognize_with_aag(brep,&graph));
                             if let Some(fold)=folded_aag.as_ref(){
                                 topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
-                                topo_features.extend(planar_recess::folded_candidates(brep,&graph,fold,unit_scale));
+                                topo_features.extend(folded_features.iter().cloned());
                             }
                             topo_features.extend(recess_candidates.iter().cloned());
                             let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);

@@ -392,7 +392,7 @@ fn vertex_fan_valid(faces:&BTreeSet<TopologyId>,links:&[(TopologyId,TopologyId)]
     seen==*faces
 }
 
-fn patch_vertex_fans(b:&BRepTopology,g:&BrepAag,members:&BTreeSet<TopologyId>,
+pub(crate) fn patch_vertex_fans(b:&BRepTopology,g:&BrepAag,members:&BTreeSet<TopologyId>,
     edges:&BTreeSet<TopologyId>,boundary:&BTreeSet<TopologyId>)->bool{
     let mut incident=BTreeMap::<TopologyId,BTreeSet<TopologyId>>::new();
     let mut links=BTreeMap::<TopologyId,Vec<(TopologyId,TopologyId)>>::new();

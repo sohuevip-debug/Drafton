@@ -878,13 +878,81 @@ fn folded_closed_mouth(b:&BRepTopology,g:&BrepAag,wall_a:TopologyId,wall_c:Topol
     exact_inner(b,g,a.host,&edges)&&source_wire_cycle(b,g,&edges)
 }
 
+// A complete folded pocket is a single disk of owned source faces
+// bounded exclusively by one real entrance wire on a separate host.
+// Local contact witnesses alone are insufficient for instance promotion.
+fn complete_folded_region(b:&BRepTopology,g:&BrepAag,owned:&BTreeSet<TopologyId>,
+    host:TopologyId,rim:&[TopologyId])->bool{
+    if owned.is_empty()||owned.len()>128||owned.contains(&host)||g.subgraph_components(owned).len()!=1{return false;}
+    let wanted:BTreeSet<_>=rim.iter().copied().collect();
+    if wanted.len()!=rim.len()||!exact_inner(b,g,host,rim)||!source_wire_cycle(b,g,rim){return false;}
+    let mut edges=BTreeSet::new();let mut vertices=BTreeSet::new();let mut boundary=BTreeSet::new();
+    for &id in owned{
+        if !clean(g,id,host){return false;}
+        let Some(face)=g.face(b,id)else{return false;};
+        if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return false;}
+        let Some(w)=g.wire(b,face.wires[0])else{return false;};
+        let es:BTreeSet<_>=w.edges.iter().copied().collect();
+        if !w.is_closed||es!=g.face_edges(id).iter().copied().collect()||
+            !source_wire_cycle(b,g,&w.edges){return false;}
+        for edge in es{
+            let Some(e)=g.edge(b,edge)else{return false;};
+            edges.insert(edge);vertices.extend(e.vertices.iter().copied());
+            let fs=g.edge_faces(edge);
+            if fs.len()!=2||!fs.contains(&id){return false;}
+            let other=if fs[0]==id{fs[1]}else{fs[0]};
+            if !owned.contains(&other){
+                if other!=host{return false;}
+                boundary.insert(edge);
+            }
+        }
+    }
+    boundary==wanted&&vertices.len()+owned.len()==edges.len()+1&&
+        crate::topology::aag_fold::patch_vertex_fans(b,g,owned,&edges,&boundary)
+}
+fn folded_pocket_record(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
+    floor:TopologyId,walls:[TopologyId;2],a:&MouthSide,c:&MouthSide,ends:[ClosedEnd;2],
+    bottom:&[TopologyId],width:f64,span:f64,depth:f64,index:usize)->Option<SupportingEvidenceRecord>{
+    if a.host!=c.host||!folded_closed_mouth(b,g,walls[0],walls[1],a,c,ends){return None;}
+    let mut rim=mouth_rim_edges(g,walls[0],a)?;
+    rim.extend(mouth_rim_edges(g,walls[1],c)?);rim.extend(ends.map(|e|e.rim));rim.sort_unstable();
+    let mut base=walls.to_vec();base.extend(ends.map(|e|e.face));
+    let mut transitions=bottom.to_vec();transitions.extend(a.transitions.iter().copied());
+    transitions.extend(c.transitions.iter().copied());
+    for e in ends{transitions.extend([e.transition,e.bottom_transition].into_iter().flatten());}
+    transitions.sort_unstable();
+    if transitions.is_empty()||transitions.windows(2).any(|p|p[0]==p[1])||
+        transitions.iter().any(|id|!fold.hidden().contains(id)){return None;}
+    let mut parts=base.clone();parts.extend(transitions.iter().copied());parts.sort_unstable();
+    if parts.windows(2).any(|p|p[0]==p[1])||parts.contains(&floor)||parts.contains(&a.host){return None;}
+    let owned:BTreeSet<_>=std::iter::once(floor).chain(parts.iter().copied()).collect();
+    if !complete_folded_region(b,g,&owned,a.host,&rim){return None;}
+    let indices=|ids:&[TopologyId]|ids.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>();
+    Some(SupportingEvidenceRecord{evidence_index:index,family_record_index:index,
+        family:"native_folded_rectangular_pocket_candidate".into(),
+        record:serde_json::json!({"width_mm":width,"common_length_mm":span,"depth_mm":depth,
+            "wall_ids":base.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "transition_ids":transitions.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "mouth_edge_ids":rim.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "complete_owned_boundary":true,"automation_eligible":false,
+            "scope":"closed geometric candidate; material side and process not certified"}),
+        defining_face_indices:indices(&[floor])?,constituent_face_indices:indices(&parts)?,
+        host_face_indices:indices(&[a.host])?,instance_face_group_indices:Vec::new(),
+        defining_faces:vec![floor],constituent_faces:parts,host_faces:vec![a.host],instance_face_groups:Vec::new()})
+}
+
 // The folded graph supplies adjacency only. Physical contact edges on both
 // hosts must still support the same straight longitudinal interval.
 pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,scale:f64)
     ->Vec<crate::topology::topology_features::TopoGeomFeature>{
+    folded_candidates_with_records(b,g,fold,scale,0).0
+}
+pub fn folded_candidates_with_records(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,scale:f64,offset:usize)
+    ->(Vec<crate::topology::topology_features::TopoGeomFeature>,Vec<SupportingEvidenceRecord>){
     use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
     use EdgeAdjacencyKind::Concave;
-    if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.{return Vec::new();}
+    if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.{return (Vec::new(),Vec::new());}
+    let mut records=Vec::new();
     // Bound pair enumeration. If incomplete, publish no partial inventory.
     let mut work=0usize;let mut out=Vec::new();
     for &floor in g.nodes().keys(){
@@ -894,7 +962,7 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
             clean(g,id,floor)&&plane(g,id).is_some_and(|p|dot(p.normal,f.normal).abs()<=1e-6)).collect();
         for (i,&a) in walls.iter().enumerate(){
             for &c in &walls[i+1..]{
-                if work>=500_000{return Vec::new();}work+=1;
+                if work>=500_000{return (Vec::new(),Vec::new());}work+=1;
                 let Some(pa)=plane(g,a)else{continue;};let Some(pc)=plane(g,c)else{continue;};
                 if !parallel(pa.normal,pc.normal){continue;}
                 let x=pa.normal;let Some(y)=unit(cross(f.normal,x))else{continue;};
@@ -950,7 +1018,7 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 let mut related=vec![a,c];related.extend(ta.iter().copied());
                 let ma=folded_mouth_side(b,g,fold,floor,a,f,x,y,x0,x1,sa,za,ba,&ta,t,&mut work);
                 let mc=folded_mouth_side(b,g,fold,floor,c,f,x,y,x1,x0,sc,zc,bc,&ta,t,&mut work);
-                if work>=500_000{return Vec::new();}
+                if work>=500_000{return (Vec::new(),Vec::new());}
                 let mut mouth_detail="槽口及深度未验证".to_string();
                 let mut mouth_blend=false;
                 if let (Some(ma),Some(mc))=(ma,mc){
@@ -1009,6 +1077,9 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                             if let [Some(e0),Some(e1)]=closed{
                                 if folded_closed_mouth(b,g,a,c,&ma,&mc,[e0,e1]){
                                     mouth_detail.push_str("；同一入口面完整真实内环已验证");
+                                    if let Some(r)=folded_pocket_record(b,g,fold,floor,[a,c],&ma,&mc,[e0,e1],&ta,w,len,depth,offset+records.len()){
+                                        records.push(r);
+                                    }
                                 }
                             }
                         }
@@ -1018,11 +1089,11 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 out.push(TopoGeomFeature{kind:TopoGeomFeatureKind::ParallelWallRecessCandidate,entity_id:floor,
                     entity_kind:"Face",related_entity_ids:related,
                     detail:format!("虚拟折叠 AAG 凹区边界候选：底部过渡面 {} 个；理论壁间距 {:.6} mm，实际接触公共直段 {:.6} mm；{}；圆角凹凸、未验证端部及完整入口不作推断，不用于自动标注",ta.len(),w,len,mouth_detail)});
-                if out.len()>20_000{return Vec::new();}
+                if out.len()>20_000{return (Vec::new(),Vec::new());}
             }
         }
     }
-    out
+    (out,records)
 }
 
 
