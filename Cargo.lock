@@ -1172,6 +1172,7 @@ dependencies = [
  "egui-wgpu",
  "egui_extras",
  "haecceity",
+ "quiddity",
  "rfd",
  "serde_json",
  "wgpu",
@@ -3524,6 +3525,20 @@ checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr 2.8.4",
  "serde",
+]
+
+[[package]]
+name = "quiddity"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "287601646a994a7dfdefff794ea58a22abdcc7608e7de55e4294f797163ee236"
+dependencies = [
+ "flate2 1.1.10",
+ "haecceity",
+ "i_overlay",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
 ]
 
 [[package]]
