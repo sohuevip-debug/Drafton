@@ -143,6 +143,7 @@ mod tests {
         cadrum::Solid::write_brep([&solid], &mut payload).unwrap();
         let curves = project(
             &payload,
+            &[],
             [1.0, 1.0, 1.0],
             [0.0, 0.0, 1.0],
             0.02,
@@ -167,6 +168,7 @@ mod tests {
         cadrum::Solid::write_brep([&sphere], &mut payload).unwrap();
         let projection = project(
             &payload,
+            &[],
             [0.0, 0.0, 1.0],
             [0.0, 1.0, 0.0],
             0.01,
@@ -189,6 +191,7 @@ mod tests {
             cadrum::Solid::write_brep([solid], &mut payload).unwrap();
             let projection = project(
                 &payload,
+                &[],
                 [1.0, 1.0, 1.0],
                 [0.0, 0.0, 1.0],
                 0.01,
