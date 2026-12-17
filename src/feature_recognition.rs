@@ -502,10 +502,20 @@ fn recognize_part(
         &quiddity::RecognitionOptions::default(),
     )
     .map_err(|error| format!("Quiddity B-Rep 识别失败：{error}"))?;
-    if evidence.face_count != part.faces.len() {
+    if evidence.schema_version != "quiddity-rust/evidence/1" || evidence.coordinate_space != "file" {
         return Err(format!(
-            "Quiddity Evidence face_count={} 与输入 Part face_count={} 不一致，拒绝映射特征 ID。",
-            evidence.face_count, part.faces.len(),
+            "不支持的 Quiddity Evidence 契约：schema={} coordinate_space={}；当前只接受 quiddity-rust/evidence/1 的 file 坐标。",
+            evidence.schema_version, evidence.coordinate_space,
+        ));
+    }
+    if evidence.face_count != part.faces.len()
+        || evidence.face_sources.len() != part.faces.len()
+        || evidence.edge_sources.len() != part.edges.len()
+    {
+        return Err(format!(
+            "Quiddity Evidence 拓扑数量不一致：Face={} / Part Face={} / FaceSource={}；EdgeSource={} / Part Edge={}，拒绝映射特征 ID。",
+            evidence.face_count, part.faces.len(), evidence.face_sources.len(),
+            evidence.edge_sources.len(), part.edges.len(),
         ));
     }
     if let Some(brep) = source_brep {
@@ -531,14 +541,72 @@ fn recognize_part(
 
     let edge_ids = source_brep.map(|brep| brep.edges.iter().map(|edge| edge.id).collect::<Vec<_>>());
     let mut evidence_to_result = HashMap::<usize, usize>::new();
-    let mut pending_members = Vec::<(usize, Vec<usize>, String)>::new();
+    let mut pending_members = Vec::<(usize, Vec<usize>, FeatureRelationKind)>::new();
     for (evidence_index, record) in evidence.features.iter().enumerate() {
-        // Quiddity's evidence view also carries explicit refusal records. Do not mistake
-        // a legitimate physical record with an unrelated "reason" field for a refusal.
-        if record.family.ends_with("refusals")
-            || (record.family == "section_recesses" && record.record.get("reason").is_some())
-        {
-            continue;
+        match quiddity_record_role(record.family, &record.record) {
+            QuiddityRecordRole::SupportingEvidence => {
+                let defining_face_indices = record.defining_faces.clone();
+                let constituent_face_indices = record.constituent_faces.clone();
+                let host_face_indices = record.host_faces.clone();
+                let instance_face_group_indices = record.instance_faces.clone();
+                let (defining_faces, constituent_faces, host_faces, instance_face_groups) =
+                    if let Some(ids) = face_ids.as_deref() {
+                        let mapped = (
+                            map_face_indices(&defining_face_indices, ids),
+                            map_face_indices(&constituent_face_indices, ids),
+                            map_face_indices(&host_face_indices, ids),
+                            map_face_groups(&instance_face_group_indices, ids),
+                        );
+                        match mapped {
+                            (Ok(defining), Ok(constituent), Ok(host), Ok(groups)) =>
+                                (defining, constituent, host, groups),
+                            (a, b, c, d) => {
+                                let error = [a.err(), b.err(), c.err(), d.err()]
+                                    .into_iter().flatten().next()
+                                    .unwrap_or_else(|| "未知 Face 映射错误".into());
+                                result.diagnostics.push(format!(
+                                    "保留失败：Quiddity 辅助证据 {}[{}] Face 映射失败：{error}",
+                                    record.family, record.index,
+                                ));
+                                continue;
+                            }
+                        }
+                    } else {
+                        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+                    };
+                result.supporting_evidence.push(SupportingEvidenceRecord {
+                    evidence_index,
+                    family_record_index: record.index,
+                    family: record.family.to_string(),
+                    record: record.record.clone(),
+                    defining_face_indices,
+                    constituent_face_indices,
+                    host_face_indices,
+                    instance_face_group_indices,
+                    defining_faces,
+                    constituent_faces,
+                    host_faces,
+                    instance_face_groups,
+                });
+                continue;
+            }
+            QuiddityRecordRole::Refusal => {
+                let reason = record.record.get("reason")
+                    .and_then(Value::as_str).unwrap_or("Quiddity 拒绝记录");
+                result.diagnostics.push(format!(
+                    "Quiddity 拒绝记录 {}[{}]：{}；不作为已识别加工特征。",
+                    record.family, record.index, reason,
+                ));
+                continue;
+            }
+            QuiddityRecordRole::Unknown => {
+                result.diagnostics.push(format!(
+                    "Quiddity 返回未知 family '{}'（记录 {}）；拒绝静默归入 Other。",
+                    record.family, record.index,
+                ));
+                continue;
+            }
+            QuiddityRecordRole::Feature => {}
         }
         let defining_face_indices = record.defining_faces.clone();
         let constituent_face_indices = record.constituent_faces.clone();
@@ -630,7 +698,16 @@ fn recognize_part(
             .collect::<BTreeSet<_>>().into_iter().collect();
         let result_index = result.features.len();
         evidence_to_result.insert(evidence_index, result_index);
-        pending_members.push((result_index, record.members.clone(), record.family.to_string()));
+        if !record.members.is_empty() {
+            if let Some(kind) = member_relation_kind(record.family) {
+                pending_members.push((result_index, record.members.clone(), kind));
+            } else {
+                result.diagnostics.push(format!(
+                    "Quiddity {}[{}] 含成员索引，但该 family 尚无明确组合关系类型；成员链接未发布。",
+                    record.family, record.index,
+                ));
+            }
+        }
         result.features.push(RecognizedFeature {
             evidence_index,
             family_record_index: record.index,
@@ -653,7 +730,7 @@ fn recognize_part(
             relations: Vec::new(),
         });
     }
-    for (result_index, evidence_members, family) in pending_members {
+    for (result_index, evidence_members, kind) in pending_members {
         let mut related = evidence_members.iter()
             .filter_map(|index| evidence_to_result.get(index).copied())
             .filter(|index| *index != result_index)
@@ -661,16 +738,34 @@ fn recognize_part(
         related.sort_unstable();
         related.dedup();
         if related.is_empty() { continue; }
+        let family = result.features[result_index].family.clone();
+        let detail = match kind {
+            FeatureRelationKind::PatternMember =>
+                format!("{family} 的成员关系来自 Quiddity 已接受的阵列证据。"),
+            FeatureRelationKind::FilletChainMember =>
+                "该圆角链由 Quiddity 明确接受的圆角面组成。".into(),
+            FeatureRelationKind::FilletGroupMember =>
+                "该圆角组由 Quiddity 明确接受的圆角链组成。".into(),
+            _ => "该组合成员关系来自 Quiddity 已接受的证据。".into(),
+        };
         result.features[result_index].relations.push(FeatureRelation {
-            kind: FeatureRelationKind::PatternMember,
+            kind,
             related_feature_indices: related.clone(),
-            detail: format!("{family} 的成员关系来自 Quiddity 已接受的组合证据。"),
+            detail,
         });
         for member in related {
             result.features[member].relations.push(FeatureRelation {
-                kind: FeatureRelationKind::PatternMember,
+                kind,
                 related_feature_indices: vec![result_index],
-                detail: format!("该特征属于 Quiddity 已接受的 {family} 阵列。"),
+                detail: match kind {
+                    FeatureRelationKind::PatternMember =>
+                        format!("该特征属于 Quiddity 已接受的 {family} 阵列。"),
+                    FeatureRelationKind::FilletChainMember =>
+                        "该圆角面属于 Quiddity 已接受的圆角链。".into(),
+                    FeatureRelationKind::FilletGroupMember =>
+                        "该圆角链属于 Quiddity 已接受的圆角组。".into(),
+                    _ => "该特征属于 Quiddity 已接受的组合。".into(),
+                },
             });
         }
     }
@@ -681,6 +776,24 @@ fn recognize_part(
             "Quiddity 拒绝了 {} 个候选特征；这些候选不会计入识别结果。",
             evidence.rejected_candidates.len()
         ));
+        for candidate_index in evidence.rejected_candidates.iter().take(16) {
+            if let Some(candidate) = evidence.candidates.get(*candidate_index) {
+                result.diagnostics.push(format!(
+                    "拒绝候选 {}[{}]：{}。",
+                    candidate.family, candidate.index, candidate.reason_value(),
+                ));
+            } else {
+                result.diagnostics.push(format!(
+                    "Quiddity rejected_candidates 引用了越界候选索引 {candidate_index}。",
+                ));
+            }
+        }
+        if evidence.rejected_candidates.len() > 16 {
+            result.diagnostics.push(format!(
+                "另有 {} 个拒绝候选的逐项原因未展开。",
+                evidence.rejected_candidates.len() - 16,
+            ));
+        }
     }
     if let Some(complete) = evidence.complete {
         if !complete {
@@ -689,9 +802,18 @@ fn recognize_part(
     }
     if !evidence.failures.is_empty() {
         result.diagnostics.push(format!(
-            "{} 个 Quiddity 识别器发生局部失败；请检查上游识别证据。",
+            "{} 个 Quiddity 识别器发生局部失败；已保留其他成功 family 的结果。",
             evidence.failures.len(),
         ));
+        for failure in &evidence.failures {
+            result.diagnostics.push(format!(
+                "识别器失败：family={} stage={} message={} blocked_by={}",
+                failure.family,
+                failure.stage,
+                failure.message.as_deref().unwrap_or("未提供"),
+                if failure.blocked_by.is_empty() { "无".to_string() } else { failure.blocked_by.join(", ") },
+            ));
+        }
     }
     if result.features.is_empty() {
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
