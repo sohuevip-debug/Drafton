@@ -92,7 +92,7 @@ impl FeatureCategory {
     }
 }
 
-pub fn family_label(family: &str) -> &'static str {
+pub fn family_label(family: &str) -> &str {
     match family {
         "holes" => "孔",
         "countersinks" => "沉头/锥孔",
