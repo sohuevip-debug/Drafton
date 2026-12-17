@@ -283,12 +283,19 @@ pub fn recognize_topology_features(
         });
     }
 
+    let mut wire_faces = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
+    for face in &brep.faces {
+        for wire_id in &face.wires {
+            wire_faces.entry(*wire_id).or_default().insert(face.id);
+        }
+    }
     for wire in &brep.wires {
         let kind = if wire.is_closed { TopoGeomFeatureKind::ClosedWire } else { TopoGeomFeatureKind::OpenWire };
         let edge_count = if wire.edge_uses.is_empty() { wire.edges.len() } else { wire.edge_uses.len() };
         features.push(TopoGeomFeature {
             kind, entity_id: wire.id, entity_kind: "Wire",
-            related_entity_ids: Vec::new(),
+            related_entity_ids: wire_faces.get(&wire.id)
+                .map(|ids| ids.iter().copied().collect()).unwrap_or_default(),
             detail: format!("Edge 数={}；闭合={}", edge_count, wire.is_closed),
         });
     }
