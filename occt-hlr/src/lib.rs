@@ -562,6 +562,47 @@ mod tests {
     }
 
     #[test]
+    fn native_round_recess_measures_torus_cut_in_shaft() {
+        let shaft=cadrum::Solid::cylinder(5.0,cadrum::DVec3::Z*12.0);
+        let cutter=cadrum::Solid::torus(5.0,1.0,cadrum::DVec3::Z)
+            .translate(cadrum::DVec3::Z*6.0);
+        let part=(&shaft-&cutter).build().expect("round annular groove fixture");
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&part],&mut payload).unwrap();
+        let (count,grooves)=recognize_round_recesses(&payload).unwrap();
+        assert_eq!(count,part.iter_face().count());
+        assert_eq!(grooves.len(),1,"{grooves:?}");
+        let g=&grooves[0];
+        assert!((g.width-2.0).abs()<1.0e-6);
+        assert!((g.root_radius-4.0).abs()<1.0e-6);
+        assert!((g.flank_radius-5.0).abs()<1.0e-6);
+        assert!((g.minor_radius-1.0).abs()<1.0e-6);
+        assert!((g.center[2]-6.0).abs()<1.0e-6);
+    }
+
+    #[test]
+    fn full_torus_is_not_a_round_recess() {
+        let torus=cadrum::Solid::torus(5.0,1.0,cadrum::DVec3::Z);
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&torus],&mut payload).unwrap();
+        assert!(recognize_round_recesses(&payload).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn round_recess_decoder_rejects_inconsistent_dimensions_and_identity() {
+        let good=[3.0,1.0,5.0,1.0,5.0,4.0,2.0,0.0,0.0,1.0,0.0,0.0,6.0,1.0e-7];
+        assert_eq!(decode_round_recesses(&good).unwrap().1.len(),1);
+        let mut bad=good;bad[5]=3.0;
+        assert!(decode_round_recesses(&bad).is_err());
+        let mut bad=good;bad[6]=3.0;
+        assert!(decode_round_recesses(&bad).is_err());
+        let mut bad=good;bad[1]=3.0;
+        assert!(decode_round_recesses(&bad).is_err());
+        let mut duplicate=good.to_vec();duplicate.extend_from_slice(&good[1..]);
+        assert!(decode_round_recesses(&duplicate).is_err());
+    }
+
+    #[test]
     fn native_cylinder_box_has_no_cylindrical_segments() {
         let solid = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0));
         let mut payload = Vec::new();

@@ -1017,6 +1017,50 @@ mod tests {
     }
 
     #[test]
+    fn round_recess_requires_two_distinct_coaxial_shaft_rims() {
+        use cad_ir::topology::{BRepEdge,BRepFace,BRepVertex,BRepWire,Direction3,Orientation,ParameterRange,Point3};
+        let mut shafts=[shaft(1,5.0,2.5,1.0),shaft(2,5.0,9.5,-1.0)];
+        let groove=occt_hlr::RoundRecess{face_index:2,major_radius:5.0,minor_radius:1.0,
+            flank_radius:5.0,root_radius:4.0,width:2.0,axis:[0.0,0.0,1.0],center:[0.0,0.0,6.0],tolerance:1.0e-7};
+        let make_edge=|id:u64,z:f64|BRepEdge{
+            id:TopologyId(id),vertices:vec![TopologyId(id+100)],
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,z]),axis:Direction3([0.0,0.0,1.0]),radius:5.0},
+            range:ParameterRange{start:0.0,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:true,
+        };
+        let make_wire=|id:u64,e:u64|BRepWire{id:TopologyId(id),edges:vec![TopologyId(e)],edge_uses:Vec::new(),is_closed:true};
+        let make_face=|id:u64,w:Vec<TopologyId>,surface:SurfaceGeometry|BRepFace{
+            id:TopologyId(id),wire_roles:vec![WireRole::Outer;w.len()],wires:w,edge_curves:Vec::new(),uv_bounds:None,
+            u_periodic:true,v_periodic:false,surface,orientation:Orientation::Forward,tolerance:1.0e-7,material_index:None,
+        };
+        let cylinder=||SurfaceGeometry::Cylinder{origin:Point3([0.0,0.0,0.0]),axis:Direction3([0.0,0.0,1.0]),radius:5.0};
+        let mut brep=BRepTopology{
+            vertices:vec![BRepVertex{id:TopologyId(120),point:Point3([5.0,0.0,5.0]),tolerance:1.0e-7},
+                BRepVertex{id:TopologyId(121),point:Point3([5.0,0.0,7.0]),tolerance:1.0e-7}],
+            edges:vec![make_edge(20,5.0),make_edge(21,7.0)],
+            wires:vec![make_wire(30,20),make_wire(31,21)],
+            faces:vec![make_face(1,vec![TopologyId(30)],cylinder()),
+                make_face(2,vec![TopologyId(31)],cylinder()),
+                make_face(3,vec![TopologyId(30),TopologyId(31)],SurfaceGeometry::Torus{
+                    center:Point3([0.0,0.0,6.0]),axis:Direction3([0.0,0.0,1.0]),major_radius:5.0,minor_radius:1.0})],
+            loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),regions:Vec::new(),
+            bodies:Vec::new(),compounds:Vec::new(),
+        };
+        let all=HashSet::from([TopologyId(1),TopologyId(2),TopologyId(3)]);
+        let verify=|brep:&BRepTopology,shafts:&[MappedBore],solid:&HashSet<TopologyId>|
+            verify_round_recess(brep,TopologyId(3),2,1.0e-7,&groove,shafts,solid);
+        assert_eq!(verify(&brep,&shafts,&all),Some([0,1]));
+        shafts[1].segment.center[0]=0.1;
+        assert!(verify(&brep,&shafts,&all).is_none(),"off-axis shaft");
+        shafts[1].segment.center[0]=0.0;
+        shafts[1].segment.kind=CylindricalKind::BoreWall;
+        assert!(verify(&brep,&shafts,&all).is_none(),"inward material wall");
+        shafts[1].segment.kind=CylindricalKind::ShaftWall;
+        assert!(verify(&brep,&shafts,&HashSet::from([TopologyId(1),TopologyId(3)])).is_none(),"different solid");
+        brep.faces[2].wires.pop();
+        assert!(verify(&brep,&shafts,&all).is_none(),"missing shared rim");
+    }
+
+    #[test]
     fn annular_shoulder_requires_shared_rims_and_correct_wire_roles() {
         use cad_ir::topology::{BRepEdge,BRepFace,BRepVertex,BRepWire,Direction3,Orientation,ParameterRange,Point3};
         use CylinderEnd::*;
