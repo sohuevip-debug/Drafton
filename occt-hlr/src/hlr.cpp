@@ -32,6 +32,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace drafton_hlr {
 
@@ -100,11 +101,11 @@ rust::Vec<double> project_brep(
     if (x.Magnitude() <= 1.0e-10)
         throw std::runtime_error("HLR up vector must not be parallel to view direction");
     x.Normalize();
-    const gp_Vec y = z.Crossed(x);
     const gp_Ax2 frame(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(z), gp_Dir(x));
 
-    std::istringstream input(std::string(
-        reinterpret_cast<const char*>(brep.data()), brep.size()));
+    std::istringstream input{
+        std::string(reinterpret_cast<const char*>(brep.data()), brep.size())
+    };
     TopoDS_Shape shape;
     try { BinTools::Read(shape, input); }
     catch (const Standard_Failure& failure) {
