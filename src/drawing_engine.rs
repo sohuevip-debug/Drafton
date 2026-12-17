@@ -758,6 +758,54 @@ mod tests {
     }
 
     #[test]
+    fn native_hlr_holed_part_keeps_topology_ids_and_closed_top_view_loops() {
+        let block = cadrum::Solid::cube(
+            cadrum::DVec3::ZERO,
+            cadrum::DVec3::splat(20.0),
+        );
+        let cutter = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 24.0)
+            .translate(cadrum::DVec3::new(10.0, 10.0, -2.0));
+        let holed = (&block - &cutter).build().expect("through-hole B-Rep fixture");
+        let mut edge_ids = HashMap::new();
+        let mut face_ids = HashMap::new();
+        for (index, edge) in holed.iter_edge().enumerate() {
+            edge_ids.insert(TopologyId(index as u64 + 1), edge.id());
+        }
+        for (index, face) in holed.iter_face().enumerate() {
+            face_ids.insert(TopologyId(index as u64 + 1001), face.id());
+        }
+
+        let projected = project_occt_views_with_source(
+            &[holed],
+            &[],
+            &edge_ids,
+            &face_ids,
+            1.0,
+            &ProjectionView::ALL,
+        ).expect("native HLR must map the holed part back to CAD-IR TopologyIds");
+        let (_, top_curves) = projected.iter()
+            .find(|(view, _)| *view == ProjectionView::Top)
+            .expect("top view must be generated");
+        assert!(!top_curves.is_empty());
+        assert!(top_curves.iter().all(|curve| match curve.source {
+            ProjectionSource::Edge(id) => edge_ids.contains_key(&id),
+            ProjectionSource::Face(id) => face_ids.contains_key(&id),
+        }));
+
+        let (cleaned, diagnostics) = clean_curves(
+            top_curves.clone(),
+            ProjectionView::Top,
+            DrawingTolerance::default(),
+        ).unwrap();
+        let (loops, _open_chains, branched_nodes) =
+            find_closed_loops(&cleaned, DrawingTolerance::default().endpoint_mm).unwrap();
+        assert!(!loops.is_empty(), "the holed top view must retain closed outer/inner contours");
+        assert_eq!(branched_nodes, 0, "hole contours must not be joined through false branches");
+        assert!(diagnostics.output_curves > 0);
+        assert!(cleaned.iter().any(|curve| !curve.source_topology_ids.is_empty()));
+    }
+
+    #[test]
     fn hidden_line_endpoints_do_not_shift_visible_contours() {
         let visible = curve(&[[0.0, 0.0], [1.0, 0.0]]);
         let mut hidden = curve(&[[0.0008, 0.0], [1.0, 1.0]]);
