@@ -968,7 +968,14 @@ mod tests {
         assert_eq!(front_scale, right_scale);
         assert_eq!(right_scale, iso_scale, "all four views must use one drawing scale");
         assert!(top_y < front_y, "Top must be above Front");
-        assert!(iso_x > top_x && iso_y < right_y, "Isometric must occupy the upper-right cell");
+        assert!(iso_y < right_y, "Isometric must occupy the upper row");
+        let top_label = svg.find(">俯视图</text>").unwrap();
+        let iso_label = svg.find(">等轴测</text>").unwrap();
+        let front_label = svg.find(">主视图</text>").unwrap();
+        let right_label = svg.find(">右视图</text>").unwrap();
+        assert!(top_label < iso_label && iso_label < front_label && front_label < right_label);
+        assert!(svg.contains(r#"<g transform="translate(600.000 0.000)">"#));
+        assert!(svg.contains(r#"<g transform="translate(0.000 400.000)">"#));
     }
 
     #[test]
