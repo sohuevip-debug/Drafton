@@ -684,6 +684,7 @@ fn recognize_part(
             }
             QuiddityRecordRole::Refusal => {
                 let reason = record.record.get("reason")
+                    .or_else(|| record.record.get("refused"))
                     .and_then(Value::as_str).unwrap_or("Quiddity 拒绝记录");
                 result.diagnostics.push(format!(
                     "Quiddity 拒绝记录 {}[{}]：{}；不作为已识别加工特征。",
@@ -2628,6 +2629,10 @@ mod tests {
         );
         assert_eq!(
             quiddity_record_role("section_recesses", &serde_json::json!({"reason": "ambiguous"})),
+            QuiddityRecordRole::Refusal,
+        );
+        assert_eq!(
+            quiddity_record_role("interior_voids", &serde_json::json!({"reason": "ambiguous"})),
             QuiddityRecordRole::Refusal,
         );
         assert_eq!(
