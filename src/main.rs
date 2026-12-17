@@ -22,6 +22,70 @@ use cad_ir_consumer::{
 /// Apply an IR placed-instance transform to a local OCCT solid for STEP export.
 /// STEP output is millimetre-based here; unsupported affine transforms are rejected
 /// instead of silently exporting local-space or distorted geometry.
+fn draw_projection_preview(ui: &mut egui::Ui, projection: &ModelProjectionView) {
+    let mut min = [f64::INFINITY; 2];
+    let mut max = [f64::NEG_INFINITY; 2];
+    let mut include = |point: [f64; 2]| {
+        for axis in 0..2 {
+            min[axis] = min[axis].min(point[axis]);
+            max[axis] = max[axis].max(point[axis]);
+        }
+    };
+    for curve in &projection.curves {
+        for point in &curve.points { include(*point); }
+    }
+    for annotation in &projection.annotations {
+        include(annotation.anchor);
+        for point in &annotation.geometry { include(*point); }
+    }
+    if !min.iter().chain(max.iter()).all(|value| value.is_finite()) {
+        ui.label("当前视图没有可绘制的投影曲线或标注候选。");
+        return;
+    }
+    let width = (max[0] - min[0]).max(1.0e-6);
+    let height = (max[1] - min[1]).max(1.0e-6);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(320.0, 190.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let margin = 14.0;
+    let scale = ((rect.width() - margin * 2.0) / width as f32)
+        .min((rect.height() - margin * 2.0) / height as f32);
+    let center = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5];
+    let map = |point: [f64; 2]| -> Pos2 {
+        Pos2::new(
+            rect.center().x + ((point[0] - center[0]) as f32) * scale,
+            rect.center().y - ((point[1] - center[1]) as f32) * scale,
+        )
+    };
+    painter.text(
+        rect.left_top() + Vec2::splat(6.0),
+        egui::Align2::LEFT_TOP,
+        projection.view.label(),
+        egui::FontId::proportional(12.0),
+        Color32::DARK_GRAY,
+    );
+    for curve in &projection.curves {
+        let color = if curve.visible { Color32::from_gray(55) } else { Color32::from_gray(175) };
+        for pair in curve.points.windows(2) {
+            painter.line_segment([map(pair[0]), map(pair[1])], egui::Stroke::new(1.0, color));
+        }
+    }
+    for annotation in &projection.annotations {
+        let color = Color32::from_rgb(30, 110, 210);
+        for pair in annotation.geometry.chunks_exact(2) {
+            painter.line_segment([map(pair[0]), map(pair[1])], egui::Stroke::new(1.1, color));
+        }
+        if !annotation.text.is_empty() {
+            painter.text(
+                map(annotation.anchor),
+                egui::Align2::LEFT_TOP,
+                &annotation.text,
+                egui::FontId::proportional(10.0),
+                color,
+            );
+        }
+    }
+}
+
 fn project_geometry_views(
     brep: &cad_ir::topology::BRepTopology,
     unit_scale_to_mm: f64,
@@ -2687,7 +2751,7 @@ impl MyCadApp {
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.status = format!(
-            "{} 投影曲线来源 {:?} #{}；关联加工特征 {} 项，精确高亮 {} 个 Face、{} 条 Edge",
+            "{} 投影曲线来源 {} #{}；关联加工特征 {} 项，精确高亮 {} 个 Face、{} 条 Edge",
             model_name,
             match source { ProjectionSource::Edge(_) => "Edge", ProjectionSource::Face(_) => "Face" },
             source_id.0,
@@ -2770,6 +2834,7 @@ impl MyCadApp {
                                     ui.separator();
                                     ui.collapsing(format!("Draftwright HLR 投影溯源（{} 个视图）", topology.projection_views.len()), |ui| {
                                         for projection in topology.projection_views.iter() {
+                                            draw_projection_preview(ui, projection);
                                             let edge_count = projection.curves.iter()
                                                 .filter(|curve| matches!(curve.source, ProjectionSource::Edge(_))).count();
                                             let face_count = projection.curves.len() - edge_count;
