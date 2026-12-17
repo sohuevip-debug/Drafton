@@ -838,6 +838,7 @@ fn transition_boundary_chains(
             if 1.0 + vector_dot(first_tangent, second_tangent) > 1.0e-5 {
                 corner = true;
             }
+            }
         }
         if traversal_complete && closed && ordered_edges.len() > 1 {
             let first = ordered_edges[0];
