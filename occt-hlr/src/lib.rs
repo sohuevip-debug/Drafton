@@ -3,7 +3,8 @@ mod ffi {
     unsafe extern "C++" {
         include!("hlr.h");
         fn project_brep(
-            brep: &[u8],
+            solids_brep: &[u8],
+            shells_brep: &[u8],
             dx: f64, dy: f64, dz: f64,
             ux: f64, uy: f64, uz: f64,
             chord_tolerance: f64,
@@ -44,13 +45,16 @@ pub struct Projection {
 }
 
 pub fn project(
-    brep: &[u8],
+    solids_brep: &[u8],
+    shells_brep: &[u8],
     direction: [f64; 3],
     up: [f64; 3],
     chord_tolerance: f64,
     angular_tolerance: f64,
 ) -> Result<Projection, String> {
-    if brep.is_empty() { return Err("OCCT HLR received an empty B-Rep payload".into()); }
+    if solids_brep.is_empty() && shells_brep.is_empty() {
+        return Err("OCCT HLR received no solid or shell B-Rep payload".into());
+    }
     if !direction.iter().chain(up.iter()).all(|v| v.is_finite()) {
         return Err("OCCT HLR camera vectors must be finite".into());
     }
@@ -59,7 +63,7 @@ pub fn project(
         return Err("OCCT HLR approximation tolerances must be positive and finite".into());
     }
     let raw = ffi::project_brep(
-        brep, direction[0], direction[1], direction[2],
+        solids_brep, shells_brep, direction[0], direction[1], direction[2],
         up[0], up[1], up[2], chord_tolerance, angular_tolerance,
     ).map_err(|e| e.to_string())?;
     if raw.len() < 3 || raw[0] != -1.0 {
@@ -197,9 +201,31 @@ mod tests {
     }
 
     #[test]
+    fn native_hlr_projects_open_shell_payloads_without_promoting_them_to_solids() {
+        let source_solid = cadrum::Solid::cube(
+            cadrum::DVec3::ZERO,
+            cadrum::DVec3::splat(10.0),
+        );
+        let shell = cadrum::Shell::sew(source_solid.iter_face(), 1.0e-7).unwrap();
+        let mut shell_payload = Vec::new();
+        cadrum::Shell::write_brep([&shell], &mut shell_payload).unwrap();
+        let projection = project(
+            &[],
+            &shell_payload,
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            0.01,
+            0.05,
+        ).expect("native HLR should support an exact open/closed shell payload");
+        assert_eq!(projection.source_edge_count, 12);
+        assert_eq!(projection.source_face_count, 6);
+        assert!(!projection.curves.is_empty());
+    }
+
+    #[test]
     fn rejects_invalid_camera_and_tolerances_before_ffi() {
-        assert!(project(&[1], [0.0; 3], [0.0; 3], 0.01, 0.1).is_err());
-        assert!(project(&[1], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.0, 0.1).is_err());
-        assert!(project(&[], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.01, 0.1).is_err());
+        assert!(project(&[1], &[], [0.0; 3], [0.0; 3], 0.01, 0.1).is_err());
+        assert!(project(&[1], &[], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.0, 0.1).is_err());
+        assert!(project(&[], &[], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.01, 0.1).is_err());
     }
 }
