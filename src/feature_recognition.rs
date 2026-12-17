@@ -427,6 +427,7 @@ pub fn recognize_brep(
         Err(error) => {
             return Ok(BRepRecognition {
                 features: Vec::new(),
+                supporting_evidence: Vec::new(),
                 topology,
                 diagnostics: vec![format!(
                     "几何/拓扑分析已完成；Quiddity B-Rep 转换不完整，已跳过加工特征识别：{error}"
@@ -474,6 +475,7 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
     if part.solids.is_empty() {
         return Ok(BRepRecognition {
             features: Vec::new(),
+            supporting_evidence: Vec::new(),
             topology,
             diagnostics: vec!["STEP B-Rep 没有闭合 Solid；仅完成几何/拓扑分析，跳过加工特征识别。".into()],
             face_count: part.faces.len(),
