@@ -55,6 +55,86 @@ pub struct DrawingSheet {
     pub views: Vec<DrawingView>,
 }
 
+impl DrawingSheet {
+    /// Export the four orthographic/isometric views as a standalone SVG sheet.
+    /// Coordinates are normalized per view; source B-Rep geometry is never altered.
+    pub fn to_svg(&self, width: u32, height: u32) -> Result<String, String> {
+        if width < 400 || height < 300 {
+            return Err("SVG 图纸尺寸至少为 400 × 300。".into());
+        }
+        if self.views.is_empty() {
+            return Err("没有可导出的工程视图。".into());
+        }
+        let cell_w = width as f64 / 2.0;
+        let cell_h = height as f64 / 2.0;
+        let mut svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><rect width="100%" height="100%" fill="white"/>"#
+        );
+        for (view_index, view) in self.views.iter().enumerate() {
+            let col = view_index % 2;
+            let row = view_index / 2;
+            let ox = col as f64 * cell_w;
+            let oy = row as f64 * cell_h;
+            let mut min = [f64::INFINITY; 2];
+            let mut max = [f64::NEG_INFINITY; 2];
+            for curve in &view.curves {
+                for point in &curve.points {
+                    min[0] = min[0].min(point[0]);
+                    min[1] = min[1].min(point[1]);
+                    max[0] = max[0].max(point[0]);
+                    max[1] = max[1].max(point[1]);
+                }
+            }
+            svg.push_str(&format!(
+                r#"<g transform="translate({ox:.3} {oy:.3})"><rect x="0.5" y="0.5" width="{:.3}" height="{:.3}" fill="none" stroke="#b8b8b8" stroke-width="0.7"/>"#,
+                cell_w - 1.0, cell_h - 1.0
+            ));
+            svg.push_str(&format!(
+                r#"<text x="12" y="20" font-family="sans-serif" font-size="12" fill="#333">{}</text>"#,
+                view.view.map(|v| v.label()).unwrap_or("工程视图")
+            ));
+            if min[0].is_finite() && min[1].is_finite() && max[0].is_finite() && max[1].is_finite() {
+                let span_x = (max[0] - min[0]).max(1.0e-9);
+                let span_y = (max[1] - min[1]).max(1.0e-9);
+                let margin = 24.0;
+                let scale = ((cell_w - margin * 2.0) / span_x)
+                    .min((cell_h - margin * 2.0) / span_y);
+                let draw_w = span_x * scale;
+                let draw_h = span_y * scale;
+                let tx = (cell_w - draw_w) * 0.5 - min[0] * scale;
+                let ty = (cell_h - draw_h) * 0.5 + max[1] * scale;
+                svg.push_str(&format!(r#"<g transform="translate({tx:.6} {ty:.6}) scale({scale:.8} {-scale:.8})">"#));
+                for curve in &view.curves {
+                    if curve.points.len() < 2 { continue; }
+                    let (stroke, dash, stroke_width) = match curve.line_class {
+                        DrawingLineClass::VisibleOutline => ("#111111", "", 0.28),
+                        DrawingLineClass::VisibleSmooth => ("#333333", "", 0.22),
+                        DrawingLineClass::VisibleOther => ("#222222", "", 0.18),
+                        DrawingLineClass::Hidden => ("#777777", " stroke-dasharray=\"1.8 1.2\"", 0.18),
+                    };
+                    let mut path = String::new();
+                    for (point_index, point) in curve.points.iter().enumerate() {
+                        if point_index == 0 {
+                            path.push_str(&format!("M {:.6} {:.6}", point[0], point[1]));
+                        } else {
+                            path.push_str(&format!(" L {:.6} {:.6}", point[0], point[1]));
+                        }
+                    }
+                    svg.push_str(&format!(
+                        r#"<path d="{path}" fill="none" stroke="{stroke}" stroke-width="{stroke_width}"{dash}/>"#
+                    ));
+                }
+                svg.push_str("</g>");
+            } else {
+                svg.push_str(r#"<text x="12" y="42" font-family="sans-serif" font-size="10" fill="#888">无可绘制曲线</text>"#);
+            }
+            svg.push_str("</g>");
+        }
+        svg.push_str("</svg>");
+        Ok(svg)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DrawingTolerance {
     /// Linear tolerance in millimetres. This is a drawing/topology joining
@@ -421,6 +501,29 @@ mod tests {
         for item in &mut curves { item.line_class = DrawingLineClass::Hidden; }
         let (loops, _open, _branches) = find_closed_loops(&curves, 1.0e-6).unwrap();
         assert!(loops.is_empty());
+    }
+
+    #[test]
+    fn svg_export_contains_all_viewports_and_hidden_line_style() {
+        let mut visible = curve(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
+        visible.view = ProjectionView::Front;
+        let mut hidden = curve(&[[0.0, 10.0], [10.0, 10.0]]);
+        hidden.view = ProjectionView::Front;
+        hidden.line_class = DrawingLineClass::Hidden;
+        let sheet = DrawingSheet {
+            views: vec![
+                DrawingView { view: Some(ProjectionView::Front), curves: vec![visible, hidden], ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Top), ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Right), ..Default::default() },
+                DrawingView { view: Some(ProjectionView::Isometric), ..Default::default() },
+            ],
+        };
+        let svg = sheet.to_svg(1200, 800).unwrap();
+        assert!(svg.contains("主视图"));
+        assert!(svg.contains("俯视图"));
+        assert!(svg.contains("右视图"));
+        assert!(svg.contains("等轴测"));
+        assert!(svg.contains("stroke-dasharray"));
     }
 
     #[test]
