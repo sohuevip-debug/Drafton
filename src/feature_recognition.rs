@@ -2885,7 +2885,8 @@ mod tests {
         );
         assert!(resolve_evidence_members(&[3], 3, &mapping, 10).is_err());
         assert!(resolve_evidence_members(&[1], 3, &mapping, 10).is_err());
-        assert!(resolve_evidence_members(&[0], 3, &mapping, 10).is_err());
+        let self_mapping = HashMap::from([(0usize, 10usize)]);
+        assert!(resolve_evidence_members(&[0], 1, &self_mapping, 10).is_err());
         assert!(resolve_evidence_members(&[0, 0], 3, &mapping, 10).is_err());
     }
 
