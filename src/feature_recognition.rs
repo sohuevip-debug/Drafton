@@ -2023,6 +2023,24 @@ mod tests {
     }
 
     #[test]
+    fn turned_step_annotation_reads_placed_profile_station_and_axis() {
+        let mut step = empty_recognized_feature("turned_steps", serde_json::json!({
+            "profile": {
+                "axis": "z",
+                "axis_origin": {"value": [0.0, 0.0, 0.0], "frame": null}
+            },
+            "diameter": 12.0,
+            "lo": {"value": 5.0, "frame": null},
+            "hi": {"value": 15.0, "frame": null}
+        }));
+        step.defining_faces.push(TopologyId(701));
+        let annotations = build_drawing_annotation_candidates(&[step], &[ProjectionView::Front]);
+        let diameter = annotations.iter().find(|item| item.kind == DrawingAnnotationKind::StepDiameter).unwrap();
+        assert_eq!(diameter.text, "⌀12");
+        assert_eq!(diameter.source, ProjectionSource::Face(TopologyId(701)));
+    }
+
+    #[test]
     fn accepted_hole_pattern_creates_a_member_linked_callout() {
         let mut first = empty_recognized_feature("holes", serde_json::json!({
             "axis": [0.0, 0.0, 1.0], "location": {"value": [0.0, 0.0, 0.0], "frame": null},
