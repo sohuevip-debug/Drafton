@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Evaluate definition-local Drafton inventory against explicitly aligned truth."""
+import argparse
+from collections import defaultdict, deque
+from fractions import Fraction
+import json
+from pathlib import Path
+
+
+def load(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def face_set(values):
+    require(isinstance(values, list) and all(type(x) is int and x >= 0 for x in values),
+            "face IDs must be nonnegative integers")
+    require(len(set(values)) == len(values) and values, "empty or duplicate face set")
+    return set(values)
+
+
+def metrics(tp, fp, fn):
+    return dict(tp=tp, fp=fp, fn=fn,
+                precision=tp / (tp + fp) if tp + fp else None,
+                recall=tp / (tp + fn) if tp + fn else None,
+                f1=2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None)
+
+
+def match(pred, truth, threshold):
+    # Maximum cardinality bipartite matching, deterministic IoU-first traversal.
+    # Not maximum-total-IoU assignment. No duplicate predictions can reuse truth.
+    adj = []
+    for p in pred:
+        choices = []
+        for j, t in enumerate(truth):
+            if p["family"] != t["family"]:
+                continue
+            iou = Fraction(len(p["faces"] & t["faces"]), len(p["faces"] | t["faces"]))
+            if iou >= threshold:
+                choices.append((j, iou))
+        adj.append(sorted(choices, key=lambda x: (-x[1], x[0])))
+    right = {}
+    left = {}
+    for start in range(len(pred)):
+        queue, visited, prev = deque([start]), {start}, {}
+        end = None
+        while queue and end is None:
+            i = queue.popleft()
+            for j, _ in adj[i]:
+                if j in prev:
+                    continue
+                prev[j] = i
+                if j not in right:
+                    end = j
+                    break
+                k = right[j]
+                if k not in visited:
+                    visited.add(k)
+                    queue.append(k)
+        while end is not None:
+            i = prev[end]
+            old = left.get(i)
+            left[i] = end
+            right[end] = i
+            end = old
+    return [(i, j, float(dict(adj[i])[j])) for i, j in sorted(left.items())]
+
+
+def evaluate(inventory, truth, alignment, class_map, mode, threshold, allow_incomplete=False):
+    require(inventory["schema"] == "drafton.feature-inventory.v1", "unsupported inventory schema")
+    require(truth["schema"] == "drafton.feature-truth.v1", "unsupported truth schema")
+    require(alignment["schema"] == "drafton.face-alignment.v1", "unsupported alignment schema")
+    require(inventory["geometry_id"] == alignment["geometry_id"], "geometry mismatch")
+    require(truth["case_id"] == alignment["case_id"], "case mismatch")
+    require(inventory["complete"] or allow_incomplete, "incomplete inventory; use explicit override for diagnostics")
+    source = face_set([v["id"] for v in inventory["faces"]])
+    target = face_set(truth["face_ids"])
+    rows = alignment["pairs"]
+    require(all(isinstance(p, list) and len(p) == 2 and all(type(x) is int for x in p) for p in rows),
+            "invalid face alignment pair")
+    require(len(rows) == len(source) == len(target) and {p[0] for p in rows} == source
+            and {p[1] for p in rows} == target, "face alignment must be a complete bijection")
+    mapping = dict(rows)
+    pred, actual = [], []
+    excluded = defaultdict(int)
+    for v in inventory["instances"]:
+        f = face_set(v["faces"])
+        require(f <= source, "prediction outside source face universe")
+        if mode == "primary" and (v["disposition"] != "primary" or v["grade"] != "candidate"):
+            excluded[v["grade"] + "/" + v["disposition"]] += 1
+            continue
+        family = class_map.get(v["family"], "unmapped:" + v["family"])
+        require(isinstance(family, str) and family, "invalid mapped class")
+        pred.append(dict(id=v["id"], family=family, faces={mapping[i] for i in f}))
+    for t in truth["instances"]:
+        f = face_set(t["faces"])
+        require(f <= target, "truth outside target face universe")
+        require(isinstance(t["family"], str) and t["family"], "invalid truth class")
+        actual.append(dict(id=t["id"], family=t["family"], faces=f))
+    for rows in (pred, actual):
+        require(len({r["id"] for r in rows}) == len(rows), "duplicate instance ID")
+    hits = match(pred, actual, threshold)
+    pi, ti = {i for i, _, _ in hits}, {j for _, j, _ in hits}
+    classes = sorted({r["family"] for r in pred + actual})
+    per_class = {}
+    for c in classes:
+        tp = sum(pred[i]["family"] == c for i, _, _ in hits)
+        np = sum(r["family"] == c for r in pred)
+        nt = sum(r["family"] == c for r in actual)
+        pf = set().union(*(r["faces"] for r in pred if r["family"] == c))
+        tf = set().union(*(r["faces"] for r in actual if r["family"] == c))
+        per_class[c] = dict(**metrics(tp, np-tp, nt-tp),
+                            face_intersection=len(pf & tf), face_union=len(pf | tf),
+                            face_iou=len(pf & tf)/len(pf | tf) if pf | tf else None)
+    return dict(case_id=truth["case_id"], mode=mode, complete=inventory["complete"],
+                threshold=float(threshold), excluded=dict(excluded),
+                overall=metrics(len(hits), len(pred)-len(hits), len(actual)-len(hits)),
+                per_class=per_class,
+                matches=[dict(prediction=pred[i]["id"], truth=actual[j]["id"], iou=s) for i,j,s in hits],
+                false_positives=[dict(id=r["id"], family=r["family"], faces=sorted(r["faces"])) for i,r in enumerate(pred) if i not in pi],
+                false_negatives=[dict(id=r["id"], family=r["family"], faces=sorted(r["faces"])) for j,r in enumerate(actual) if j not in ti])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("manifest", type=Path)
+    p.add_argument("--mode", choices=["raw", "primary"], default="primary")
+    p.add_argument("--iou", type=Fraction, default=Fraction(1, 2))
+    p.add_argument("--allow-incomplete", action="store_true")
+    p.add_argument("--output", type=Path, required=True)
+    args = p.parse_args()
+    require(0 < args.iou <= 1, "IoU threshold must be in (0,1]")
+    doc = load(args.manifest)
+    base = args.manifest.parent
+    reports = []
+    for case in doc["cases"]:
+        reports.append(evaluate(load(base/case["inventory"]), load(base/case["truth"]),
+                                load(base/case["alignment"]), doc["class_map"], args.mode,
+                                args.iou, args.allow_incomplete))
+    require(reports and len({r["case_id"] for r in reports}) == len(reports), "empty or duplicate evaluation cases")
+    counts = [sum(r["overall"][k] for r in reports) for k in ("tp","fp","fn")]
+    result = dict(schema="drafton.feature-evaluation.v1", mode=args.mode,
+                  threshold=float(args.iou), all_complete=all(r["complete"] for r in reports),
+                  overall=metrics(*counts), cases=reports)
+    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
