@@ -174,6 +174,9 @@ pub struct BRepRecognition {
     pub candidate_count: usize,
     pub rejected_candidate_count: usize,
     pub recognizer_failure_count: usize,
+    /// Exact per-edge adjacency classes computed from the same converted B-rep
+    /// used by the machining recognisers.
+    pub edge_adjacencies: BTreeMap<TopologyId, EdgeAdjacencyKind>,
 }
 
 /// Geometry/topology-only pass for B-Reps whose length unit is unknown.
@@ -200,6 +203,13 @@ pub fn classify_brep_adjacencies(
         return Err("单位未确认，不能运行依赖几何公差的凸凹/相切判定。".into());
     }
     let built = build_haecceity_part(brep, unit_scale_to_mm)?;
+    Ok(classify_brep_adjacencies_from_part(brep, &built.part))
+}
+
+fn classify_brep_adjacencies_from_part(
+    brep: &BRepTopology,
+    part: &Part,
+) -> BTreeMap<TopologyId, EdgeAdjacencyKind> {
     let face_indices: HashMap<_, _> = brep.faces.iter().enumerate()
         .map(|(index, face)| (face.id, index)).collect();
     let edge_indices: HashMap<_, _> = brep.edges.iter().enumerate()
@@ -219,11 +229,11 @@ pub fn classify_brep_adjacencies(
         // accept that aggregate only when this pair shares exactly this one edge.
         // Multi-edge face pairs remain Unknown rather than copying one pair result
         // onto several geometrically distinct boundaries.
-        let shared_edges = built.part.shared_edges(a, b);
+        let shared_edges = part.shared_edges(a, b);
         let kind = if shared_edges.len() != 1 || shared_edges[0] != source_edge_index {
             EdgeAdjacencyKind::Unknown
         } else {
-            match built.part.arc(a, b) {
+            match part.arc(a, b) {
                 Some(BrepArc::Convex) => EdgeAdjacencyKind::Convex,
                 Some(BrepArc::Concave) => EdgeAdjacencyKind::Concave,
                 Some(BrepArc::Smooth) => EdgeAdjacencyKind::Smooth,
@@ -233,7 +243,7 @@ pub fn classify_brep_adjacencies(
         };
         result.insert(incidence.edge, kind);
     }
-    Ok(result)
+    result
 }
 
 /// Run Quiddity on one CAD-IR B-Rep definition. The caller must supply a verified
