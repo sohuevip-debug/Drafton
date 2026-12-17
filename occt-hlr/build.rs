@@ -1,6 +1,12 @@
 use std::{env, path::{Path, PathBuf}};
 
 fn main() {
+    // Cargo package names may contain hyphens ("occt-hlr"), while the C++
+    // bridge include uses the Rust crate identifier ("occt_hlr"). Pin the
+    // generated-header prefix explicitly so the generated path matches
+    // #include "occt_hlr/src/lib.rs.h" in src/hlr.cpp on every platform.
+    cxx_build::CFG.include_prefix = "occt_hlr";
+
     let target = env::var("TARGET").expect("TARGET");
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let build = out.ancestors().find(|p| p.file_name().is_some_and(|n| n == "build"))
