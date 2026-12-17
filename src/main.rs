@@ -1657,7 +1657,7 @@ impl MyCadApp {
                     for (index, solid) in solids.iter().enumerate() {
                         let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation { deflection_linear: 0.0005, deflection_angular: 0.10, relative_linear: true })
                             .map_err(|e| format!("实体 {} 网格生成失败：{e:?}", index + 1))?;
-                        let vertices = Self::build_model_vertices(&mesh, index, Some(0), None, None, &[], None);
+                        let vertices = Self::build_model_vertices(&mesh, index, Some(0), None, None, &[], None, false);
                         batch_meshes.push(mesh);
                         batch_vertices.push(vertices);
                         if batch_meshes.len() >= BATCH_SIZE {
@@ -2856,6 +2856,7 @@ impl MyCadApp {
         selected_edge: Option<usize>,
         clash_triangles: &[usize],
         color_override: Option<[f32; 3]>,
+        highlight_model: bool,
     ) -> (Vec<GpuVertex>, Vec<GpuVertex>) {
         let mut triangles = Vec::<GpuVertex>::with_capacity(mesh.indices.len());
         let mut lines = Vec::<GpuVertex>::with_capacity(mesh.edges.len().saturating_mul(2));
@@ -2957,6 +2958,8 @@ impl MyCadApp {
             if let Some(last) = previous {
                 let edge_color = if selected_model == Some(model_index) && selected_edge == Some(edge_index) {
                     [1.0, 0.48, 0.08, 1.0]
+                } else if highlight_model {
+                    [1.0, 0.58, 0.12, 1.0]
                 } else {
                     [0.12, 0.14, 0.18, 1.0]
                 };
@@ -2995,8 +2998,9 @@ impl MyCadApp {
             if authored_segments.contains(&(a, b)) {
                 continue;
             }
-            let mut va = Self::make_vertex(mesh.vertices[a], [0.12, 0.14, 0.18, 1.0]);
-            let mut vb = Self::make_vertex(mesh.vertices[b], [0.12, 0.14, 0.18, 1.0]);
+            let line_color = if highlight_model { [1.0, 0.58, 0.12, 1.0] } else { [0.12, 0.14, 0.18, 1.0] };
+            let mut va = Self::make_vertex(mesh.vertices[a], line_color);
+            let mut vb = Self::make_vertex(mesh.vertices[b], line_color);
             let inside_face = count == 2 && fa.is_some() && fa == fb;
             let flag = if count != 2 || (!inside_face && na.dot(nb) < threshold) { 0.0 } else if mesh.edges.is_empty() { 1.0 } else { 3.0 };
             va.normal = [na.x as f32, na.y as f32, na.z as f32, flag];
@@ -3113,6 +3117,7 @@ impl MyCadApp {
                         (self.display_mode == DisplayMode::FreeShaded)
                             .then(|| Self::automatic_part_color(model_index))
                     },
+                    self.feature_highlight_models.contains(&model_index),
                 )
             } else {
                 (Vec::new(), Vec::new())
