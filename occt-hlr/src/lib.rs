@@ -1,7 +1,7 @@
 #[cxx::bridge(namespace = "drafton_hlr")]
 mod ffi {
     unsafe extern "C++" {
-        include!("occt_hlr/include/hlr.h");
+        include!("hlr.h");
         fn project_brep(
             brep: &[u8],
             dx: f64, dy: f64, dz: f64,
