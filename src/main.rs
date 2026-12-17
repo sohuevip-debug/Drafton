@@ -2180,7 +2180,7 @@ impl MyCadApp {
             .collect();
         let mut native_hlr_inputs = std::collections::HashMap::<cad_ir::GeometryId, NativeHlrInput>::new();
         for exact in &self.ir_exact_geometries {
-            if exact.occt_solids.is_empty() || exact.occt_edge_ids.is_empty() || exact.occt_face_ids.is_empty() {
+            if exact.occt_solids.is_empty() || exact.occt_face_ids.is_empty() {
                 continue;
             }
             native_hlr_inputs.entry(exact.geometry_id).or_insert_with(|| NativeHlrInput {
