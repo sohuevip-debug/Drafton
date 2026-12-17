@@ -2085,9 +2085,10 @@ impl MyCadApp {
                             std::collections::BTreeMap::new()
                         }
                     };
-                    let topo_features = topology_features::recognize_topology_features(brep, &adjacency);
+                    let mut topo_features = topology_features::recognize_topology_features(brep, &adjacency);
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
+                            topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
                             }));
