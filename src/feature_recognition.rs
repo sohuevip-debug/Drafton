@@ -202,21 +202,34 @@ pub fn classify_brep_adjacencies(
     let built = build_haecceity_part(brep, unit_scale_to_mm)?;
     let face_indices: HashMap<_, _> = brep.faces.iter().enumerate()
         .map(|(index, face)| (face.id, index)).collect();
+    let edge_indices: HashMap<_, _> = brep.edges.iter().enumerate()
+        .map(|(index, edge)| (edge.id, index)).collect();
     let mut result = BTreeMap::new();
     for incidence in brep.edge_incidence() {
         if incidence.faces.len() != 2 {
             continue;
         }
-        let (Some(&a), Some(&b)) = (
+        let (Some(&a), Some(&b), Some(&source_edge_index)) = (
             face_indices.get(&incidence.faces[0]),
             face_indices.get(&incidence.faces[1]),
+            edge_indices.get(&incidence.edge),
         ) else { continue };
-        let kind = match built.part.arc(a, b) {
-            Some(BrepArc::Convex) => EdgeAdjacencyKind::Convex,
-            Some(BrepArc::Concave) => EdgeAdjacencyKind::Concave,
-            Some(BrepArc::Smooth) => EdgeAdjacencyKind::Smooth,
-            Some(BrepArc::Unknown) | None => EdgeAdjacencyKind::Unknown,
-            _ => EdgeAdjacencyKind::Unknown,
+        // Part::arc is intentionally a face-pair aggregate: it returns Unknown
+        // when the pair's shared edges disagree. For a genuinely per-edge result,
+        // accept that aggregate only when this pair shares exactly this one edge.
+        // Multi-edge face pairs remain Unknown rather than copying one pair result
+        // onto several geometrically distinct boundaries.
+        let shared_edges = built.part.shared_edges(a, b);
+        let kind = if shared_edges.len() != 1 || shared_edges[0] != source_edge_index {
+            EdgeAdjacencyKind::Unknown
+        } else {
+            match built.part.arc(a, b) {
+                Some(BrepArc::Convex) => EdgeAdjacencyKind::Convex,
+                Some(BrepArc::Concave) => EdgeAdjacencyKind::Concave,
+                Some(BrepArc::Smooth) => EdgeAdjacencyKind::Smooth,
+                Some(BrepArc::Unknown) | None => EdgeAdjacencyKind::Unknown,
+                _ => EdgeAdjacencyKind::Unknown,
+            }
         };
         result.insert(incidence.edge, kind);
     }
