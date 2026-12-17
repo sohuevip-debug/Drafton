@@ -1315,7 +1315,7 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
         capacity: &mut u64,
         vertices: &[GpuVertex],
         label: &'static str,
-    ) {
+    ) -> bool {
         if vertices.is_empty() {
             return true;
         }
