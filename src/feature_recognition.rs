@@ -2245,6 +2245,11 @@ mod tests {
         }).collect::<BTreeSet<_>>();
         assert!(!source_edges.is_empty());
         assert!(source_edges.iter().all(|id| (201..=204).contains(&id.0)));
+        assert!(curves.iter().all(|curve| {
+            curve.id.view == ProjectionView::Top
+                && curve.id.source == curve.source
+                && curve.id.segment_index == curve.segment_index
+        }));
     }
 
     #[test]
