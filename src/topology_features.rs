@@ -288,7 +288,7 @@ pub fn append_verified_transitions(
 ) {
     for feature in recognized {
         let kind = match feature.family.as_str() {
-            "fillets" | "blends" | "fillet_chains" | "fillet_groups" => TopoGeomFeatureKind::VerifiedFilletFace,
+            "fillets" | "blends" => TopoGeomFeatureKind::VerifiedFilletFace,
             "chamfers" | "oriented_chamfers" | "internal_bevels" => TopoGeomFeatureKind::VerifiedChamferFace,
             _ => continue,
         };
@@ -296,6 +296,7 @@ pub fn append_verified_transitions(
             .chain(feature.constituent_faces.iter()).copied()
             .collect::<BTreeSet<_>>();
         if face_ids.is_empty() { continue; }
+        let face_count = face_ids.len();
         let Some(entity_id) = face_ids.iter().next().copied() else { continue };
         face_ids.remove(&entity_id);
         features.push(TopoGeomFeature {
@@ -306,7 +307,7 @@ pub fn append_verified_transitions(
             detail: format!(
                 "Quiddity 已接受加工特征 family={}；映射 {} 个 CAD-IR Face、{} 条边界链、{} 条边界 Edge。{}",
                 feature.family,
-                feature.defining_faces.len() + feature.constituent_faces.len(),
+                face_count,
                 feature.boundary_chains.len(),
                 feature.boundary_edges.len(),
                 feature.boundary_chains.iter()
