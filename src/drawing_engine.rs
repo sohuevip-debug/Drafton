@@ -181,7 +181,10 @@ impl DrawingSheet {
                         DrawingLineClass::VisibleSharp => ("#222222", "", 0.24),
                         DrawingLineClass::VisibleSmooth => ("#444444", "", 0.20),
                         DrawingLineClass::VisibleOther => ("#222222", "", 0.18),
-                        DrawingLineClass::Hidden => ("#777777", " stroke-dasharray=\"1.8 1.2\"", 0.18),
+                        DrawingLineClass::HiddenOutline
+                        | DrawingLineClass::HiddenSharp
+                        | DrawingLineClass::HiddenSmooth
+                        | DrawingLineClass::HiddenOther => ("#777777", " stroke-dasharray=\"1.8 1.2\"", 0.18),
                     };
                     let mut path = String::new();
                     for (point_index, point) in curve.points.iter().enumerate() {
@@ -944,7 +947,7 @@ mod tests {
         visible.view = ProjectionView::Front;
         let mut hidden = curve(&[[0.0, 10.0], [10.0, 10.0]]);
         hidden.view = ProjectionView::Front;
-        hidden.line_class = DrawingLineClass::Hidden;
+        hidden.line_class = DrawingLineClass::HiddenSharp;
         let sheet = DrawingSheet {
             views: vec![
                 DrawingView { view: Some(ProjectionView::Front), curves: vec![visible, hidden], ..Default::default() },
