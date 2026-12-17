@@ -1,14 +1,13 @@
 //! Drafton drawing engine: deterministic post-processing and boundary reconstruction
 //! for exact OCCT HLR output. Production drawings enter through
-//! project_occt_views_with_source; the Haecceity/Draftwright-compatible path below
-//! remains only as a reference implementation for parity comparisons.
+//! project_occt_views_with_source; OCCT is the sole drawing projection backend.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::feature_recognition::{
-    project_brep_views_with_source, BRepProjectedCurve, ProjectionCurveClass, ProjectionCurveId, ProjectionSource, ProjectionView,
+    BRepProjectedCurve, ProjectionCurveClass, ProjectionCurveId, ProjectionSource, ProjectionView,
 };
-use cad_ir::topology::{BRepTopology, TopologyId};
+use cad_ir::topology::TopologyId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DrawingLineClass {
@@ -457,55 +456,12 @@ pub fn project_occt_views_with_source(
                 points: curve.points.into_iter()
                     .map(|point| [point[0] * unit_scale_to_mm, point[1] * unit_scale_to_mm])
                     .collect(),
-                exact: None,
             });
             *segment_index += 1;
         }
         output.push((view, curves));
     }
     Ok(output)
-}
-
-/// Reference-only Haecceity projection retained for parity comparisons.
-/// Production CAD-IR drawings must use project_occt_views_with_source instead.
-#[deprecated(note = "Use project_occt_views_with_source for production OCCT B-Rep drawings.")]
-pub fn project_sheet(
-    brep: &BRepTopology,
-    unit_scale_to_mm: f64,
-    tolerance: DrawingTolerance,
-) -> Result<DrawingSheet, String> {
-    let tolerance = tolerance.validate()?;
-    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
-        return Err("工程投影要求已确认的长度单位，拒绝猜测比例。".into());
-    }
-    let projected = project_brep_views_with_source(
-        brep,
-        unit_scale_to_mm,
-        &ProjectionView::ALL,
-    )?;
-    let mut sheet = DrawingSheet::default();
-    for (view, curves) in projected {
-        let (curves, diagnostics) = clean_curves(curves, view, tolerance)?;
-        let (closed_loops, open_chains, branched_nodes) =
-            find_closed_loops(&curves, tolerance.endpoint_mm)?;
-        let mut diagnostics = diagnostics;
-        diagnostics.closed_loops = closed_loops.len();
-        diagnostics.open_chains = open_chains;
-        diagnostics.branched_nodes = branched_nodes;
-        if branched_nodes > 0 {
-            diagnostics.messages.push(format!(
-                "{} 存在 {branched_nodes} 个分叉节点；这些区域不会被强行拼成闭环。",
-                view.label()
-            ));
-        }
-        sheet.views.push(DrawingView {
-            view: Some(view),
-            curves,
-            closed_loops,
-            diagnostics,
-        });
-    }
-    Ok(sheet)
 }
 
 /// Remove zero-length fragments and duplicate projected polylines while preserving
@@ -839,7 +795,6 @@ mod tests {
                     visible: true,
                     class: ProjectionCurveClass::Sharp,
                     points: visible.points,
-                    exact: None,
                 },
                 BRepProjectedCurve {
                     id: ProjectionCurveId { view: ProjectionView::Front, source: hidden.source, segment_index: 0 },
@@ -848,7 +803,6 @@ mod tests {
                     visible: false,
                     class: ProjectionCurveClass::Sharp,
                     points: hidden.points,
-                    exact: None,
                 },
             ],
             ProjectionView::Front,
@@ -921,7 +875,6 @@ mod tests {
                 visible: false,
                 class: source_class,
                 points: vec![[index as f64 * 2.0, 0.0], [index as f64 * 2.0 + 1.0, 0.0]],
-                exact: None,
             };
             let (cleaned, _) = clean_curves(
                 vec![input],

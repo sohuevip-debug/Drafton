@@ -1362,6 +1362,23 @@ fn format_mm(value: f64) -> String {
     value.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
+/// Orthographic frame matching OCCT gp_Ax2: X = up × Z, Y = Z × X.
+struct DrawingCamera {
+    x: [f64; 3],
+    y: [f64; 3],
+}
+impl DrawingCamera {
+    fn new(toward: [f64; 3], up: [f64; 3]) -> Option<Self> {
+        let z = vector_unit(toward)?;
+        let x = vector_unit(vector_cross(up, z))?;
+        let y = vector_unit(vector_cross(z, x))?;
+        Some(Self { x, y })
+    }
+    fn map(&self, p: [f64; 3]) -> [f64; 2] {
+        [vector_dot(p, self.x), vector_dot(p, self.y)]
+    }
+}
+
 /// Build conservative, source-linked annotation candidates from accepted B-rep features.
 /// These are measured geometry candidates; final collision-aware placement/rendering remains
 /// the responsibility of the drawing layout engine.
@@ -1381,7 +1398,7 @@ pub fn build_drawing_annotation_candidates(
         let Some(source) = source else { continue };
         for view in views {
             let (toward, up) = view.camera();
-            let Some(camera) = haecceity::hlr::View::new(toward, up) else { continue };
+            let Some(camera) = DrawingCamera::new(toward, up) else { continue };
             match feature.family.as_str() {
                 "holes" => {
                     let (Some(location), Some(axis), Some(diameter), Some(depth)) = (
@@ -2013,84 +2030,6 @@ pub struct BRepProjectedCurve {
     pub visible: bool,
     pub class: ProjectionCurveClass,
     pub points: Vec<[f64; 2]>,
-    pub exact: Option<haecceity::hlr::Exact>,
-}
-
-/// Draftwright-compatible Haecceity HLR projection with the source edge/face identity preserved.
-/// Part-local HLR indices are mapped back through the exact CAD-IR traversal order.
-fn project_part_view_with_source(
-    part: &Part,
-    brep: &BRepTopology,
-    view: ProjectionView,
-) -> Result<Vec<BRepProjectedCurve>, String> {
-    let (toward, up) = view.camera();
-    let camera = haecceity::hlr::View::new(toward, up)
-        .ok_or_else(|| format!("{} 相机方向无效。", view.label()))?;
-    let projected = haecceity::hlr::project_with_origin(part, &camera)
-        .map_err(|error| format!("{} HLR 投影失败：{error}", view.label()))?;
-    let mut segment_counts = BTreeMap::<ProjectionSource, usize>::new();
-    let mut curves = Vec::with_capacity(projected.len());
-    for (piece, origin) in projected {
-        let source = match origin {
-            haecceity::hlr::ProjectionOrigin::Edge(index) => {
-                let edge = brep.edges.get(index)
-                    .ok_or_else(|| format!("HLR 返回越界 Edge 源索引 {index}。"))?;
-                ProjectionSource::Edge(edge.id)
-            }
-            haecceity::hlr::ProjectionOrigin::Face(index) => {
-                let face = brep.faces.get(index)
-                    .ok_or_else(|| format!("HLR 返回越界 Face 源索引 {index}。"))?;
-                ProjectionSource::Face(face.id)
-            }
-            _ => continue,
-        };
-        let segment_index = segment_counts.entry(source).or_default();
-        curves.push(BRepProjectedCurve {
-            id: ProjectionCurveId { view, source, segment_index: *segment_index },
-            source,
-            segment_index: *segment_index,
-            visible: piece.visible,
-            class: {
-                let label = format!("{:?}", piece.class).to_ascii_lowercase();
-                if label.contains("smooth") || label.contains("tangent") || label.contains("rg1") {
-                    ProjectionCurveClass::Smooth
-                } else if label.contains("silhouette") || label.contains("outline") {
-                    ProjectionCurveClass::Outline
-                } else if label.contains("sharp") || label.contains("visible") {
-                    ProjectionCurveClass::Sharp
-                } else {
-                    ProjectionCurveClass::Other
-                }
-            },
-            points: piece.points,
-            exact: piece.exact,
-        });
-        *segment_index += 1;
-    }
-    Ok(curves)
-}
-
-pub fn project_brep_views_with_source(
-    brep: &BRepTopology,
-    unit_scale_to_mm: f64,
-    views: &[ProjectionView],
-) -> Result<Vec<(ProjectionView, Vec<BRepProjectedCurve>)>, String> {
-    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
-        return Err("投影要求已确认的源长度单位，拒绝猜测比例。".into());
-    }
-    let built = build_haecceity_part(brep, unit_scale_to_mm)?;
-    views.iter().copied().map(|view| {
-        project_part_view_with_source(&built.part, brep, view).map(|curves| (view, curves))
-    }).collect()
-}
-
-pub fn project_brep_view_with_source(
-    brep: &BRepTopology,
-    unit_scale_to_mm: f64,
-    view: ProjectionView,
-) -> Result<Vec<BRepProjectedCurve>, String> {
-    project_brep_views_with_source(brep, unit_scale_to_mm, &[view])
-        .map(|mut views| views.pop().map(|(_, curves)| curves).unwrap_or_default())
 }
 
 struct BuiltPart {
@@ -3091,8 +3030,15 @@ mod tests {
 
     #[test]
     fn overall_dimensions_are_measured_from_hlr_extrema_and_link_both_sources() {
-        let brep = square_projection_brep();
-        let curves = project_brep_view_with_source(&brep, 2.0, ProjectionView::Top).unwrap();
+        let corners = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        let curves: Vec<_> = (0..4).map(|i| {
+            let source = ProjectionSource::Edge(TopologyId(201 + i as u64));
+            BRepProjectedCurve {
+                id: ProjectionCurveId { view: ProjectionView::Top, source, segment_index: 0 },
+                source, segment_index: 0, visible: true, class: ProjectionCurveClass::Sharp,
+                points: vec![corners[i], corners[(i + 1) % 4]],
+            }
+        }).collect();
         let views = vec![
             (ProjectionView::Top, curves.as_slice()),
             (ProjectionView::Isometric, curves.as_slice()),
@@ -3111,21 +3057,17 @@ mod tests {
     }
 
     #[test]
-    fn hlr_projection_curves_keep_original_cad_ir_edge_ids() {
-        let brep = square_projection_brep();
-        let curves = project_brep_view_with_source(&brep, 1.0, ProjectionView::Top).unwrap();
-        assert!(!curves.is_empty());
-        let source_edges = curves.iter().filter_map(|curve| match curve.source {
-            ProjectionSource::Edge(id) => Some(id),
-            ProjectionSource::Face(_) => None,
-        }).collect::<BTreeSet<_>>();
-        assert!(!source_edges.is_empty());
-        assert!(source_edges.iter().all(|id| (201..=204).contains(&id.0)));
-        assert!(curves.iter().all(|curve| {
-            curve.id.view == ProjectionView::Top
-                && curve.id.source == curve.source
-                && curve.id.segment_index == curve.segment_index
-        }));
+    fn drawing_camera_matches_occt_axis_convention() {
+        for view in ProjectionView::ALL {
+            let (direction, up) = view.camera();
+            let frame = DrawingCamera::new(direction, up).unwrap();
+            assert!((vector_dot(frame.x, frame.y)).abs() < 1.0e-12);
+            assert!((vector_dot(frame.x, direction)).abs() < 1.0e-12);
+            assert!((vector_dot(frame.y, direction)).abs() < 1.0e-12);
+            assert!(vector_dot(frame.y, up) > 0.0);
+        }
+        let top = DrawingCamera::new([0.0,0.0,1.0], [0.0,1.0,0.0]).unwrap();
+        assert_eq!(top.map([2.0,3.0,4.0]), [2.0,3.0]);
     }
 
     #[test]
