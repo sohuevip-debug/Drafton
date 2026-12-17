@@ -102,6 +102,8 @@ pub fn family_label(family: &str) -> &str {
         "circular_blind_steps" => "圆形盲台阶",
         "hole_patterns" => "孔阵列",
         "circular_face_patterns" => "圆周面阵列",
+        "oriented_slot_patterns" => "定向槽阵列",
+        "section_recess_patterns" => "凹腔阵列",
         "modelled_threads" => "实体螺纹",
         "turned_bodies" => "回转体/轴",
         "turned_steps" => "阶梯轴段",
