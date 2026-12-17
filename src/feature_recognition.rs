@@ -2755,6 +2755,35 @@ mod tests {
     }
 
     #[test]
+    fn hole_callout_uses_the_complete_quiddity_hole_record_schema() {
+        let mut hole = empty_recognized_feature("holes", serde_json::json!({
+            "axis": [0.0, 0.0, 1.0],
+            "location": [0.0, 0.0, 0.0],
+            "diameter": 8.0,
+            "depth": 20.0,
+            "bottom": "through",
+            "cbore": {"diameter": 12.0, "depth": 2.0},
+            "spotface": {"diameter": 14.0, "depth": 1.0},
+            "csink": {"major_diameter": 16.0, "included_angle": 90.0, "depth": 1.5},
+            "outer_steps": [{"diameter": 18.0, "depth": 3.0}],
+            "far_steps": [{"diameter": 10.0, "depth": 2.0}],
+            "mouth_chamfers": [{"diameter": 8.0, "angle": 45.0}],
+            "exit_obstructions": [{"covered_fraction": 0.25}]
+        }));
+        hole.defining_faces.push(TopologyId(601));
+        let candidates = build_drawing_annotation_candidates(&[hole], &[ProjectionView::Top]);
+        let callout = candidates.iter()
+            .find(|candidate| candidate.kind == DrawingAnnotationKind::HoleCallout)
+            .unwrap();
+        for expected in [
+            "⌀8", "通", "沉孔 ⌀12", "锪平 ⌀14", "锥沉孔 ⌀16×90°",
+            "外侧阶梯孔 ⌀18", "远端阶梯孔 ⌀10", "孔口倒角 ⌀8×45°", "出口遮挡 25%",
+        ] {
+            assert!(callout.text.contains(expected), "missing {expected} in {}", callout.text);
+        }
+    }
+
+    #[test]
     fn overall_dimensions_are_measured_in_orthographic_views_and_source_linked() {
         let brep = square_projection_brep();
         let views = vec![ProjectionView::Top, ProjectionView::Isometric];
