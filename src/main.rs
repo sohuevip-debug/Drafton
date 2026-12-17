@@ -1704,6 +1704,21 @@ impl MyCadApp {
         }
     }
 
+    fn can_export_selected_drawing(&self) -> bool {
+        let Some(model_index) = self.selected_model else { return false };
+        if let Some((topology_index, _)) = self.selected_topology_entity {
+            if let Some(topology) = self.geometry_topology_results.get(topology_index) {
+                if topology.model_index == model_index {
+                    return topology.projection_views.len() == 4;
+                }
+            }
+        }
+        let candidates: Vec<_> = self.geometry_topology_results.iter()
+            .filter(|topology| topology.model_index == model_index)
+            .collect();
+        candidates.len() == 1 && candidates[0].projection_views.len() == 4
+    }
+
     fn selected_drawing_sheet(&self) -> Result<(DrawingSheet, Option<cad_ir::GeometryId>), String> {
         let model_index = self.selected_model
             .ok_or_else(|| "请先在模型树或视口中选择一个构件。".to_string())?;
@@ -5609,7 +5624,7 @@ impl eframe::App for MyCadApp {
                                             if ribbon_button(ui, "📐\\n导出四视图", "将当前选中 B-Rep 几何导出为统一比例、正投影对齐的 SVG 工程图") {
                                                 self.export_selected_drawing();
                                             }
-                                            let available = self.selected_drawing_sheet().is_ok();
+                                            let available = self.can_export_selected_drawing();
                                             ui.label(egui::RichText::new(
                                                 if available { "主视 · 俯视 · 右视 · 等轴测" } else { "选择已识别的 B-Rep 几何后可出图" }
                                             ).small().weak());
