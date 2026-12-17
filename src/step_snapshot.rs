@@ -1,0 +1,180 @@
+//! Strict recognition-only conversion of one valid analytic OCCT solid.
+//! IDs are local to the snapshot; never infer dataset labels from ordinals.
+use cad_ir::topology::*;
+use std::collections::{BTreeMap,BTreeSet,HashMap};
+use cadrum::Solid;
+use crate::topology::brep_aag::BrepAag;
+type R<T>=Result<T,String>;
+pub struct Snapshot{
+    pub brep:BRepTopology,
+    pub faces:HashMap<TopologyId,u64>,
+    pub edges:HashMap<TopologyId,u64>,
+    pub signatures:Vec<serde_json::Value>,
+}
+struct Reader<'a>{v:&'a[f64],i:usize}
+impl Reader<'_>{
+    fn f(&mut self)->R<f64>{
+        let x=*self.v.get(self.i).ok_or("truncated topology snapshot")?;self.i+=1;
+        if x.is_finite(){Ok(x)}else{Err("nonfinite snapshot value".into())}
+    }
+    fn n(&mut self,max:usize)->R<usize>{
+        let x=self.f()?;if x>=0.&&x.fract()==0.&&x<=max as f64{Ok(x as usize)}else{Err("invalid snapshot index".into())}
+    }
+    fn p(&mut self)->R<[f64;3]>{Ok([self.f()?,self.f()?,self.f()?])}
+    fn flag(&mut self)->R<bool>{Ok(self.n(1)?==1)}
+    fn orientation(&mut self)->R<Orientation>{Ok(if self.flag()?{Orientation::Reversed}else{Orientation::Forward})}
+}
+fn id(base:u64,i:usize)->TopologyId{TopologyId(base+i as u64)}
+const VERT:u64=1_000_000_000;
+const EDGE:u64=2_000_000_000;
+const FACE:u64=3_000_000_000;
+const WIRE:u64=4_000_000_000;
+const SHELL:TopologyId=TopologyId(5_000_000_001);
+const SOLID:TopologyId=TopologyId(5_000_000_002);
+#[derive(Clone)]
+struct FaceSignature{area:f64,center:[f64;3]}
+fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
+    let mut r=Reader{v:raw,i:0};
+    if r.n(1)?!=1{return Err("unsupported topology snapshot".into());}
+    let nv=r.n(1_000_000)?;let ne=r.n(1_000_000)?;let nf=r.n(1_000_000)?;
+    if nv==0||ne==0||nf==0{return Err("empty topology".into());}
+    let mut b=BRepTopology{vertices:Vec::new(),edges:Vec::new(),wires:Vec::new(),faces:Vec::new(),
+        loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),
+        regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()};
+    for i in 1..=nv{
+        let point=Point3(r.p()?);let tolerance=r.f()?;
+        if tolerance<0.{return Err("negative vertex tolerance".into());}
+        b.vertices.push(BRepVertex{id:id(VERT,i),point,tolerance});
+    }
+    for i in 1..=ne{
+        let kind=r.n(3)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
+        let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;
+        let range=ParameterRange{start:r.f()?,end:r.f()?};
+        let (u,v)=(r.n(nv)?,r.n(nv)?);
+        if u==0||v==0||tolerance<0.||range.end<=range.start{return Err("invalid edge trim".into());}
+        let curve=match kind{
+            1=>CurveGeometry::Line{origin:o,direction:a},
+            2 if p1>0.=>CurveGeometry::Circle{center:o,axis:a,radius:p1},
+            3 if p1>=p2&&p2>0.=>CurveGeometry::Ellipse{center:o,axis:a,major_radius:p1,minor_radius:p2},
+            _=>return Err("invalid edge carrier".into())
+        };
+        let mut vertices=vec![id(VERT,u)];if u!=v{vertices.push(id(VERT,v));}
+        b.edges.push(BRepEdge{id:id(EDGE,i),vertices,curve,range,orientation:Orientation::Forward,
+            tolerance,is_closed:u==v});
+    }
+    let mut signatures=Vec::new();
+    for i in 1..=nf{
+        let kind=r.n(5)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
+        let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;let orientation=r.orientation()?;
+        let u_periodic=r.flag()?;let v_periodic=r.flag()?;
+        let area=r.f()?;let center=r.p()?;
+        if tolerance<0.||area<=0.{return Err("invalid face tolerance or area".into());}
+        let surface=match kind{
+            1=>SurfaceGeometry::Plane{origin:o,normal:a},
+            2 if p1>0.=>SurfaceGeometry::Cylinder{origin:o,axis:a,radius:p1},
+            3 if p1.abs()>0.&&p1.abs()<std::f64::consts::FRAC_PI_2=>SurfaceGeometry::Cone{origin:o,axis:a,semi_angle:p1},
+            4 if p1>0.=>SurfaceGeometry::Sphere{center:o,radius:p1},
+            5 if p1>p2&&p2>0.=>SurfaceGeometry::Torus{center:o,axis:a,major_radius:p1,minor_radius:p2},
+            _=>return Err("invalid face carrier".into()),
+        };
+        let count=r.n(4096)?;let mut wires=Vec::new();let mut roles=Vec::new();
+        for _ in 0..count{
+            let role=if r.flag()?{WireRole::Inner}else{WireRole::Outer};
+            let is_closed=r.flag()?;let uses=r.n(1_000_000)?;
+            if !is_closed||uses==0{return Err("open or empty native wire".into());}
+            let mut edge_uses=Vec::new();let mut endpoints=Vec::new();
+            for _ in 0..uses{
+                let e=r.n(ne)?;if e==0{return Err("unknown native edge".into());}
+                let orientation=r.orientation()?;let edge=&b.edges[e-1];
+                let first=edge.vertices[0];let last=*edge.vertices.last().ok_or("missing edge end")?;
+                endpoints.push(if orientation==Orientation::Forward{(first,last)}else{(last,first)});
+                edge_uses.push(EdgeUse{edge:edge.id,orientation});
+            }
+            if (0..uses).any(|j|endpoints[j].1!=endpoints[(j+1)%uses].0){return Err("disconnected native wire".into());}
+            let wid=id(WIRE,b.wires.len()+1);
+            b.wires.push(BRepWire{id:wid,edges:edge_uses.iter().map(|e|e.edge).collect(),edge_uses,is_closed});
+            wires.push(wid);roles.push(role);
+        }
+        if roles.iter().filter(|&&r|r==WireRole::Outer).count()!=1{return Err("ambiguous face outer wire".into());}
+        b.faces.push(BRepFace{id:id(FACE,i),wires,wire_roles:roles,edge_curves:Vec::new(),uv_bounds:None,
+            u_periodic,v_periodic,surface,orientation,tolerance,material_index:None});
+        signatures.push(FaceSignature{area,center});
+    }
+    if r.i!=raw.len(){return Err("unexpected trailing snapshot data".into());}
+    b.shells.push(BRepShell{id:SHELL,faces:b.faces.iter().map(|f|f.id).collect(),is_closed:true});
+    b.solids.push(BRepSolid{id:SOLID,shells:vec![SHELL]});
+    Ok((b,signatures))
+}
+fn distance(a:[f64;3],b:[f64;3])->f64{(a[0]-b[0]).hypot(a[1]-b[1]).hypot(a[2]-b[2])}
+fn unique<T:Copy>(mut items:impl Iterator<Item=T>)->R<T>{
+    let x=items.next().ok_or("no geometry identity match")?;
+    if items.next().is_some(){Err("ambiguous geometry identity match".into())}else{Ok(x)}
+}
+pub fn extract(solid:&Solid)->R<Snapshot>{
+    let mut payload=Vec::new();
+    Solid::write_brep([solid],&mut payload).map_err(|e|format!("native snapshot write: {e:?}"))?;
+    let (brep,sig)=read(&occt_hlr::extract_single_solid_topology(&payload)?)?;
+    let graph=BrepAag::index(&brep)?;
+    let native_faces:Vec<_>=solid.iter_face().collect();
+    let native_edges:Vec<_>=solid.iter_edge().collect();
+    if native_faces.len()!=brep.faces.len()||native_edges.len()!=brep.edges.len(){return Err("native topology count mismatch".into());}
+    let mut faces=HashMap::new();let mut reverse=HashMap::new();
+    for (f,s) in brep.faces.iter().zip(&sig){
+        let tolerance=4.*f.tolerance.max(1e-8);
+        let edge_count=graph.face_edges(f.id).len();
+        let native=unique(native_faces.iter().filter(|n|{
+            let a=n.area();let c=n.center().to_array();
+            a.is_finite()&&c.iter().all(|x|x.is_finite())&&
+                (a-s.area).abs()<=s.area*1e-8+tolerance*tolerance&&distance(c,s.center)<=tolerance&&
+                n.iter_edge().map(|e|e.id()).collect::<BTreeSet<_>>().len()==edge_count
+        }).map(|n|n.id()))?;
+        if reverse.insert(native,f.id).is_some(){return Err("duplicate face mapping".into());}
+        faces.insert(f.id,native);
+    }
+    let mut native_incidence=BTreeMap::<u64,BTreeSet<TopologyId>>::new();
+    for f in native_faces{
+        let source=*reverse.get(&f.id()).ok_or("unmapped face")?;
+        for e in f.iter_edge(){native_incidence.entry(e.id()).or_default().insert(source);}
+    }
+    let vertices:HashMap<_,_>=brep.vertices.iter().map(|v|(v.id,v.point.0)).collect();
+    let mut edges=HashMap::new();let mut used=BTreeSet::new();
+    for e in &brep.edges{
+        let p=vertices[&e.vertices[0]];let q=vertices[e.vertices.last().ok_or("missing edge vertex")?];
+        let wanted:BTreeSet<_>=graph.edge_faces(e.id).iter().copied().collect();
+        let t=4.*e.tolerance.max(1e-8);
+        let native=unique(native_edges.iter().filter(|n|{
+            let a=n.start_point().to_array();let b=n.end_point().to_array();
+            let data=n.topology_data();
+            native_incidence.get(&n.id())==Some(&wanted)&&n.is_closed()==e.is_closed&&
+                ((distance(p,a)<=t&&distance(q,b)<=t)||(distance(p,b)<=t&&distance(q,a)<=t))&&
+                (data.first-e.range.start).abs()<=1e-8&&(data.last-e.range.end).abs()<=1e-8
+        }).map(|n|n.id()))?;
+        if !used.insert(native){return Err("duplicate edge mapping".into());}
+        edges.insert(e.id,native);
+    }
+    let signatures=brep.faces.iter().zip(&sig).map(|(f,s)|serde_json::json!({"face_id":f.id.0,
+        "area_mm2":s.area,"center_mm":s.center,
+        "edge_ids":graph.face_edges(f.id).iter().map(|e|e.0).collect::<Vec<_>>() })).collect();
+    Ok(Snapshot{brep,faces,edges,signatures})
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn native_cube_snapshot_preserves_faces_edges_and_wires(){
+        let s=Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::new(2.,3.,4.));
+        let snapshot=extract(&s).unwrap();
+        assert_eq!(snapshot.brep.faces.len(),6);assert_eq!(snapshot.faces.len(),6);
+        assert_eq!(snapshot.brep.edges.len(),12);assert_eq!(snapshot.edges.len(),12);
+        assert_eq!(snapshot.brep.vertices.len(),8);assert_eq!(snapshot.brep.wires.len(),6);
+        assert!(snapshot.brep.wires.iter().all(|w|w.is_closed&&w.edge_uses.len()==4));
+        assert_eq!(snapshot.signatures.len(),6);
+    }
+    #[test]
+    fn rejects_truncation_and_ambiguity(){
+        assert!(read(&[1.,8.,12.,6.]).is_err());
+        assert!(read(&[2.,8.,12.,6.]).is_err());
+        assert!(unique([1,2].into_iter()).is_err());
+        assert!(unique(std::iter::empty::<u64>()).is_err());
+    }
+}

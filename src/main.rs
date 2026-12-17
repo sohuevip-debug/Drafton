@@ -13,6 +13,7 @@ use cad_ir::{Document, PropertyValue, UnitSystem};
 mod topology;
 mod machining;
 mod drawing_engine;
+mod step_snapshot;
 
 use topology::{brep_aag, aag_fold, aag_rules, topology_features};
 use machining::{legacy_quiddity, native_machining, feature_instances, hole_patterns, planar_recess, recess_seed};
@@ -374,33 +375,23 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             if !path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("step")||s.eq_ignore_ascii_case("stp")){
                 return Err("evaluation currently requires STEP".into());
             }
-            let document=cad_ir::formats::import_document(&path).map_err(|e|format!("import: {e}"))?;
-            let scene=consume_ir_document(&document).map_err(|e|format!("consume: {e:?}"))?;
-            // MFInstSeg samples are single geometry definitions. Do not
-            // combine or silently discard assembly definitions.
-            let defs:BTreeSet<_>=scene.exact_geometries.iter().map(|e|e.geometry_id.0).collect();
-            if defs.len()!=1{return Err("expected exactly one exact geometry definition".into());}
-            let exact=scene.exact_geometries.iter().find(|e|!e.occt_solids.is_empty()).ok_or("missing native solid")?;
-            let gid=exact.geometry_id;
-            let geometry=document.geometries.get(&gid).ok_or("missing source geometry")?;
-            let brep=match &geometry.data{
-                cad_ir::GeometryData::BRep(b)|cad_ir::GeometryData::Hybrid{brep:b,..}=>b,
-                _=>return Err("not B-Rep".into()),
-            };
-            let scale=exact.unit_scale_to_mm.or_else(||document.units.convert_length(1.,UnitSystem::Millimeter))
-                .filter(|s|s.is_finite()&&*s>0.).ok_or("unknown units")?;
-            let mut graph=brep_aag::BrepAag::build(brep)?;
-            // Verify the existing recovery map is a bijection onto the
-            // observed native face IDs. This is NOT dataset traversal order.
-            if !exact.occt_shells.is_empty(){return Err("open shells are not supported by this benchmark".into());}
-            verify_native_identity(graph.nodes().keys().copied(),&exact.occt_face_ids,
-                exact.occt_solids.iter().flat_map(|solid|solid.iter_face().map(|face|face.id())))
-                .map_err(|e|format!("face mapping: {e}"))?;
-            verify_native_identity(graph.edges().keys().copied(),&exact.occt_edge_ids,
-                exact.occt_solids.iter().flat_map(|solid|solid.iter_edge().map(|edge|edge.id())))
-                .map_err(|e|format!("edge mapping: {e}"))?;
-            let native=NativeHlrInput{solids:exact.occt_solids.clone(),shells:exact.occt_shells.clone(),
-                occt_face_ids:exact.occt_face_ids.clone(),occt_edge_ids:exact.occt_edge_ids.clone()};
+            let mut file=File::open(&path).map_err(|e|e.to_string())?;
+            let mut assembly=Solid::read_step_assembly(&mut file).map_err(|e|format!("STEP: {e:?}"))?;
+            if assembly.solids.len()!=1{return Err("expected a single STEP solid".into());}
+            let (_,solid)=assembly.solids.pop().ok_or("missing STEP solid")?;
+            let snapshot=step_snapshot::extract(&solid)?;
+            let gid=cad_ir::GeometryId(1);
+            // OCCT STEP reader uses millimetres. The snapshot was verified
+            // against the same native entity, without cloning or tessellation.
+            let scale=1.;
+            let brep=&snapshot.brep;
+            let mut graph=brep_aag::BrepAag::index(brep)?;
+            verify_native_identity(graph.nodes().keys().copied(),&snapshot.faces,
+                solid.iter_face().map(|face|face.id()))?;
+            verify_native_identity(graph.edges().keys().copied(),&snapshot.edges,
+                solid.iter_edge().map(|edge|edge.id()))?;
+            let native=NativeHlrInput{solids:vec![solid],shells:Vec::new(),
+                occt_face_ids:snapshot.faces,occt_edge_ids:snapshot.edges};
             let adjacency=drawing_engine::classify_occt_adjacencies(&native.solids,&native.shells,&native.occt_edge_ids)?;
             if graph.edges().keys().any(|id|!adjacency.contains_key(id)){
                 return Err("native edge classification incomplete".into());
@@ -412,6 +403,8 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             export["case_id"]=serde_json::json!(id);
             export["source_native_face_bijection"]=serde_json::json!(true);
             export["source_native_edge_bijection"]=serde_json::json!(true);
+            export["step_face_signatures"]=serde_json::json!(snapshot.signatures);
+            export["dataset_face_alignment_verified"]=serde_json::json!(false);
             export["diagnostics"]=serde_json::json!(diagnostics);
             Ok(export)
         })();

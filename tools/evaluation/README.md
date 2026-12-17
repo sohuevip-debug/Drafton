@@ -40,4 +40,6 @@ python tools/evaluation/convert_mfinstseg.py dataset/labels/sample01.json --outp
 cargo run --release --bin drafton -- --evaluate-batch batch.json output
 ```
 
-输入 `{"cases":[{"case_id":"sample01","step":"models/sample01.step"}]}`。输出每个样本的 inventory JSON 与 batch-report.json；失败保留记录并返回非零退出码。与 GUI 共用原生识别管线，不初始化 wgpu 或投影，现阶段仍复用 CAD-IR consumer（可能生成 CPU 显示网格）。只接受单一精确几何定义、可信单位和完整 CAD-IR/OCCT 面身份双射。此双射并非 MFInstSeg 标签的 STEP 面遍历编号；仍需独立标签面映射。
+输入 `{"cases":[{"case_id":"sample01","step":"models/sample01.step"}]}`。输出每个样本的 inventory JSON 与 batch-report.json；失败保留记录并返回非零退出码。与 GUI 共用原生识别管线，不初始化 wgpu 或投影，STEP 批量入口现直接使用 OCCT STEP/XDE 读取，不经不支持 STEP 的 CAD-IR formats 入口，不生成显示网格。首批仅支持单一有效闭合实体、单壳和非退化解析曲线/曲面；保留源线框和真实边使用，按面积、重心、面边关联及端点范围校验双射；非解析载体和歧义明确报错。此双射并非 MFInstSeg 标签的 STEP 面遍历编号；仍需独立标签面映射。
+
+快照为识别专用 CAD-IR 拓扑子集，尚未恢复完整 p-curve/NURBS 基础及 STEP 实体号，不作为通用 CAD 导入。导出 `step_face_signatures` 供独立标签对齐核验；`dataset_face_alignment_verified` 固定为 false，不能将快照编号直接当作 MFInstSeg 面编号。
