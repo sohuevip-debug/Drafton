@@ -16,6 +16,7 @@ use serde_json::Value;
 use quiddity::kernel::brep::{Arc as BrepArc, Edge, Face, Loop, Part, Pcurve, Solid};
 use quiddity::kernel::geom::{self, Curve, Frame, Surface};
 use quiddity::kernel::nurbs::{NurbsCurve, NurbsSurface};
+use quiddity::kernel::sampling::sample_edge;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FeatureCategory {
@@ -587,11 +588,7 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
             Orientation::Reversed => false,
             _ => return Err(format!("Edge {} 的方向不是 Forward/Reversed。", source.id.0)),
         };
-        let samples = (0..=16).map(|step| {
-            let t = source.range.start
-                + (source.range.end - source.range.start) * (step as f64 / 16.0);
-            curve.value(t)
-        }).collect::<Vec<_>>();
+        let samples = sample_edge(&curve, start, end, same_sense, source.is_closed);
         if samples.iter().any(|point| point.iter().any(|value| !value.is_finite())) {
             return Err(format!("Edge {} 的曲线采样产生非有限坐标。", source.id.0));
         }
@@ -860,11 +857,9 @@ fn convert_curve(source: &CurveGeometry, scale: f64) -> Result<Curve, String> {
             frame: frame_for_axis(scale_point(*center, scale), axis.0)?,
             radius: radius * scale,
         },
-        CurveGeometry::Ellipse { center, axis, major_radius, minor_radius } => Curve::Ellipse {
-            frame: frame_for_axis(scale_point(*center, scale), axis.0)?,
-            major: major_radius * scale,
-            minor: minor_radius * scale,
-        },
+        CurveGeometry::Ellipse { .. } => {
+            return Err("CAD-IR 椭圆曲线描述缺少主轴参考方向；拒绝用任意局部坐标系制造错误椭圆。".into());
+        }
         CurveGeometry::BSpline(spline) if spline.periodic => {
             return Err("周期 NURBS 边曲线尚不能无损映射到 Haecceity；该 B-Rep 的加工识别已跳过。".into());
         }
