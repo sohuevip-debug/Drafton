@@ -419,6 +419,7 @@ pub struct BRepRecognition {
 
 /// Geometry/topology-only pass for B-Reps whose length unit is unknown.
 /// It deliberately does not run dimensional machining recognisers.
+use crate::brep_aag::{BrepAag,EdgeTopology};
 pub fn analyze_topology_only(brep: &BRepTopology) -> GeometryTopologySummary {
     summarize_raw_cad_ir_topology(brep)
 }
@@ -441,27 +442,20 @@ pub fn classify_brep_adjacencies(
         return Err("单位未确认，不能运行依赖几何公差的凸凹/相切判定。".into());
     }
     let built = build_haecceity_part(brep, unit_scale_to_mm)?;
-    Ok(classify_brep_adjacencies_from_part(brep, &built.part))
+    let graph=BrepAag::build(brep)?;
+    Ok(classify_brep_adjacencies_from_part(&graph, &built.part))
 }
 
 fn classify_brep_adjacencies_from_part(
-    brep: &BRepTopology,
+    graph: &BrepAag,
     part: &Part,
 ) -> BTreeMap<TopologyId, EdgeAdjacencyKind> {
-    let face_indices: HashMap<_, _> = brep.faces.iter().enumerate()
-        .map(|(index, face)| (face.id, index)).collect();
-    let edge_indices: HashMap<_, _> = brep.edges.iter().enumerate()
-        .map(|(index, edge)| (edge.id, index)).collect();
     let mut result = BTreeMap::new();
-    for incidence in brep.edge_incidence() {
-        if incidence.faces.len() != 2 {
-            continue;
-        }
-        let (Some(&a), Some(&b), Some(&source_edge_index)) = (
-            face_indices.get(&incidence.faces[0]),
-            face_indices.get(&incidence.faces[1]),
-            edge_indices.get(&incidence.edge),
-        ) else { continue };
+    for (&edge,incidence) in graph.edges() {
+        if incidence.topology!=EdgeTopology::Manifold {continue;}
+        let (Some(a),Some(b),Some(source_edge_index))=(
+            graph.face_index(incidence.faces[0]),graph.face_index(incidence.faces[1]),graph.edge_index(edge)
+        )else{continue;};
         // Part::arc is intentionally a face-pair aggregate: it returns Unknown
         // when the pair's shared edges disagree. For a genuinely per-edge result,
         // accept that aggregate only when this pair shares exactly this one edge.
@@ -479,7 +473,7 @@ fn classify_brep_adjacencies_from_part(
                 _ => EdgeAdjacencyKind::Unknown,
             }
         };
-        result.insert(incidence.edge, kind);
+        result.insert(edge, kind);
     }
     result
 }
@@ -490,18 +484,17 @@ pub fn apply_native_adjacencies(
     summary: &mut GeometryTopologySummary,
     edges: &BTreeMap<TopologyId, EdgeAdjacencyKind>,
 ) {
-    let mut pairs = BTreeMap::new();
-    for incidence in brep.edge_incidence() {
-        if incidence.faces.len() != 2 || incidence.faces[0] == incidence.faces[1] { continue; }
-        let a=incidence.faces[0]; let b=incidence.faces[1];
-        let kind=edges.get(&incidence.edge).copied().unwrap_or(EdgeAdjacencyKind::Unknown);
-        pairs.entry((a.min(b),a.max(b))).and_modify(|old| {
-            if *old != kind { *old=EdgeAdjacencyKind::Unknown; }
-        }).or_insert(kind);
-    }
+    if let Ok(graph)=BrepAag::index(brep){apply_aag_adjacencies(&graph,summary,edges);}
+}
+pub fn apply_aag_adjacencies(graph:&BrepAag,summary:&mut GeometryTopologySummary,edges:&BTreeMap<TopologyId,EdgeAdjacencyKind>){
+    let pairs=graph.pairs().values().map(|ids|{
+        let mut kinds=ids.iter().map(|id|edges.get(id).copied().unwrap_or(EdgeAdjacencyKind::Unknown));
+        let first=kinds.next().unwrap_or(EdgeAdjacencyKind::Unknown);
+        if kinds.all(|k|k==first){first}else{EdgeAdjacencyKind::Unknown}
+    });
     summary.convex_adjacencies=0; summary.concave_adjacencies=0;
     summary.smooth_adjacencies=0; summary.unknown_adjacencies=0;
-    for kind in pairs.values() {
+    for kind in pairs {
         match kind {
             EdgeAdjacencyKind::Convex => summary.convex_adjacencies+=1,
             EdgeAdjacencyKind::Concave => summary.concave_adjacencies+=1,
@@ -527,11 +520,16 @@ pub fn recognize_brep_with_adjacencies(
     unit_scale_to_mm: f64,
     native: Option<&BTreeMap<TopologyId, EdgeAdjacencyKind>>,
 ) -> Result<BRepRecognition, String> {
+    let graph=BrepAag::build(brep)?;
+    recognize_brep_with_aag(brep,&graph,unit_scale_to_mm,native)
+}
+pub fn recognize_brep_with_aag(brep:&BRepTopology,graph:&BrepAag,unit_scale_to_mm:f64,
+    native:Option<&BTreeMap<TopologyId,EdgeAdjacencyKind>>)->Result<BRepRecognition,String>{
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
         return Err("源长度单位未知或无效，拒绝按猜测单位执行 B-Rep 特征识别".into());
     }
-    let mut topology = summarize_raw_cad_ir_topology(brep);
-    if let Some(edges) = native { apply_native_adjacencies(brep, &mut topology, edges); }
+    let mut topology = summarize_aag_topology(brep,graph);
+    if let Some(edges) = native { apply_aag_adjacencies(graph,&mut topology,edges); }
     let built = match build_haecceity_part(brep, unit_scale_to_mm) {
         Ok(built) => built,
         Err(error) => {
@@ -552,11 +550,9 @@ pub fn recognize_brep_with_adjacencies(
     };
     let edge_adjacencies = match native {
         Some(edges) => edges.clone(),
-        None => classify_brep_adjacencies_from_part(brep, &built.part),
+        None => classify_brep_adjacencies_from_part(graph, &built.part),
     };
-    if native.is_none() && !built.part.solids.is_empty() {
-        summarize_adjacency(&built.part, &mut topology);
-    }
+    apply_aag_adjacencies(graph,&mut topology,&edge_adjacencies);
     if built.part.solids.is_empty() {
         let mut diagnostics = built.diagnostics;
         diagnostics.push("该 B-Rep 没有闭合实体，仅完成几何/拓扑分析；本阶段暂不对开放 Shell/Sheet Body 执行加工特征识别。".into());
@@ -572,7 +568,7 @@ pub fn recognize_brep_with_adjacencies(
             edge_adjacencies,
         });
     }
-    let mut result = recognize_part(&built.part, Some(brep), unit_scale_to_mm, built.diagnostics)?;
+    let mut result = recognize_part(&built.part, Some(brep), Some(graph), unit_scale_to_mm, built.diagnostics)?;
     result.topology = topology;
     result.edge_adjacencies = edge_adjacencies;
     Ok(result)
@@ -597,7 +593,7 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
             edge_adjacencies: BTreeMap::new(),
         });
     }
-    let mut result = recognize_part(&part, None, 1.0, Vec::new())?;
+    let mut result = recognize_part(&part, None, None, 1.0, Vec::new())?;
     result.topology = topology;
     Ok(result)
 }
@@ -605,6 +601,7 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
 fn recognize_part(
     part: &Part,
     source_brep: Option<&BRepTopology>,
+    source_graph: Option<&BrepAag>,
     unit_scale_to_mm: f64,
     mut diagnostics: Vec<String>,
 ) -> Result<BRepRecognition, String> {
@@ -845,7 +842,7 @@ fn recognize_part(
                 | "chamfers" | "oriented_chamfers" | "internal_bevels"
         );
         let boundary_chains = if is_transition {
-            source_brep.map(|brep| transition_boundary_chains(brep, &treatment_faces))
+            source_brep.zip(source_graph).map(|(brep,graph)| transition_boundary_chains_with_aag(brep,graph,&treatment_faces))
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -1102,21 +1099,23 @@ fn transition_boundary_chains(
     brep: &BRepTopology,
     treatment_faces: &BTreeSet<TopologyId>,
 ) -> Vec<TransitionBoundaryChain> {
-    if treatment_faces.is_empty() { return Vec::new(); }
-    let edge_by_id: HashMap<_, _> = brep.edges.iter().map(|edge| (edge.id, edge)).collect();
-    let use_counts = edge_use_counts_by_face(brep);
-    let mut edge_ends = BTreeMap::<TopologyId, (TopologyId, TopologyId)>::new();
-    for incidence in brep.edge_incidence() {
-        if incidence.faces.len() > 2 || incidence.faces.is_empty() { continue; }
+    let Ok(graph)=BrepAag::index(brep)else{return Vec::new();};
+    transition_boundary_chains_with_aag(brep,&graph,treatment_faces)
+}
+fn transition_boundary_chains_with_aag(brep:&BRepTopology,graph:&BrepAag,treatment_faces:&BTreeSet<TopologyId>)->Vec<TransitionBoundaryChain>{
+    if treatment_faces.is_empty(){return Vec::new();}
+    let mut edge_ends=BTreeMap::<TopologyId,(TopologyId,TopologyId)>::new();
+    for (&edge_id,incidence) in graph.edges(){
+        if !matches!(incidence.topology,EdgeTopology::Boundary|EdgeTopology::Manifold){continue;}
         let feature_faces = incidence.faces.iter()
             .filter(|face| treatment_faces.contains(face)).copied().collect::<Vec<_>>();
         if feature_faces.len() != 1 { continue; }
         let feature_face = feature_faces[0];
         // A repeated use on one face is normally a periodic seam, not a treatment boundary.
-        if use_counts.get(&(feature_face, incidence.edge)).copied().unwrap_or(1) > 1 {
+        if incidence.uses.get(&feature_face).copied().unwrap_or(1)>1 {
             continue;
         }
-        let Some(edge) = edge_by_id.get(&incidence.edge) else { continue };
+        let Some(edge)=graph.edge(brep,edge_id)else{continue;};
         let endpoints = match edge.vertices.as_slice() {
             [vertex] if edge.is_closed => (*vertex, *vertex),
             [a, b] if a != b => (*a, *b),
@@ -1125,7 +1124,7 @@ fn transition_boundary_chains(
             // closed boundary chain. Zero-vertex edges cannot be joined reliably.
             _ => continue,
         };
-        edge_ends.insert(incidence.edge, endpoints);
+        edge_ends.insert(edge_id,endpoints);
     }
     if edge_ends.is_empty() { return Vec::new(); }
 
@@ -1823,6 +1822,9 @@ pub fn build_overall_dimension_candidates(
 
 
 fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary {
+    BrepAag::index(brep).map(|graph|summarize_aag_topology(brep,&graph)).unwrap_or_default()
+}
+pub fn summarize_aag_topology(brep:&BRepTopology,graph:&BrepAag)->GeometryTopologySummary {
     let mut summary = GeometryTopologySummary {
         face_count: brep.faces.len(),
         edge_count: brep.edges.len(),
@@ -1841,51 +1843,17 @@ fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary
     for edge in &brep.edges {
         *summary.curve_counts.entry(curve_label(&edge.curve).into()).or_default() += 1;
     }
-    let mut adjacency = BTreeMap::<usize, BTreeSet<usize>>::new();
-    let face_indices: HashMap<_, _> = brep.faces.iter().enumerate()
-        .map(|(index, face)| (face.id, index)).collect();
-    let mut pairs = BTreeSet::new();
-    for incidence in brep.edge_incidence() {
-        let incident_faces = incidence.faces.iter().copied().collect::<BTreeSet<_>>();
-        match incident_faces.len() {
-            0 => summary.unreferenced_edges += 1,
-            1 => summary.boundary_edges += 1,
-            2 => {
-                let mut ids = incident_faces.into_iter();
-                if let (Some(id_a), Some(id_b)) = (ids.next(), ids.next()) {
-                    if let (Some(a), Some(b)) = (
-                        face_indices.get(&id_a).copied(),
-                        face_indices.get(&id_b).copied(),
-                    ) {
-                        let pair = (a.min(b), a.max(b));
-                        pairs.insert(pair);
-                        adjacency.entry(a).or_default().insert(b);
-                        adjacency.entry(b).or_default().insert(a);
-                    }
-                }
-            }
-            _ => summary.non_manifold_edges += 1,
+    for attr in graph.edges().values(){
+        match attr.topology{
+            EdgeTopology::Unreferenced=>summary.unreferenced_edges+=1,
+            EdgeTopology::Boundary=>summary.boundary_edges+=1,
+            EdgeTopology::NonManifold=>summary.non_manifold_edges+=1,
+            _=>{}
         }
     }
-    summary.adjacency_pairs = pairs.len();
-    summary.unknown_adjacencies = summary.adjacency_pairs;
-    let mut visited = vec![false; brep.faces.len()];
-    for start in 0..brep.faces.len() {
-        if visited[start] { continue; }
-        summary.connected_face_regions += 1;
-        let mut stack = vec![start];
-        visited[start] = true;
-        while let Some(face) = stack.pop() {
-            if let Some(neighbours) = adjacency.get(&face) {
-                for neighbour in neighbours {
-                    if *neighbour < visited.len() && !visited[*neighbour] {
-                        visited[*neighbour] = true;
-                        stack.push(*neighbour);
-                    }
-                }
-            }
-        }
-    }
+    summary.adjacency_pairs=graph.pairs().len();
+    summary.connected_face_regions=graph.components().values().copied().collect::<BTreeSet<_>>().len();
+    apply_aag_adjacencies(graph,&mut summary,graph.dihedrals());
     summary
 }
 
