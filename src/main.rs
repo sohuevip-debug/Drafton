@@ -2565,6 +2565,7 @@ impl MyCadApp {
 
     fn draw_feature_recognition_results(&mut self, ui: &mut egui::Ui) {
         let mut selected_result = None;
+        let mut selected_related_result = None;
         let mut selected_topology_feature = None;
         let mut clear_highlights = false;
         egui::CollapsingHeader::new("B-Rep 特征识别")
@@ -2720,6 +2721,41 @@ impl MyCadApp {
                                     if !face_refs.is_empty() {
                                         ui.label(egui::RichText::new(format!("定义面引用：{}", face_refs.join(", "))).small().weak());
                                     }
+                                    if !item.feature.defining_edges.is_empty() {
+                                        let refs = item.feature.defining_edges.iter().take(8)
+                                            .map(|edge| edge.0.to_string()).collect::<Vec<_>>();
+                                        ui.label(egui::RichText::new(format!("识别器定义边：{}", refs.join(", "))).small().weak());
+                                    }
+                                    if !item.feature.boundary_chains.is_empty() {
+                                        ui.label(egui::RichText::new(format!("过渡边界链：{} 条", item.feature.boundary_chains.len())).small().strong());
+                                        for (chain_index, chain) in item.feature.boundary_chains.iter().take(4).enumerate() {
+                                            ui.label(egui::RichText::new(format!(
+                                                "链 {}：{} 条 Edge · {} · {} · 未判定连接 {}",
+                                                chain_index + 1,
+                                                chain.edge_ids.len(),
+                                                if chain.closed { "闭合" } else { "开放/未闭合" },
+                                                chain.continuity.label(),
+                                                chain.unknown_junction_count,
+                                            )).small().weak());
+                                        }
+                                    }
+                                    for relation in &item.feature.relations {
+                                        ui.label(egui::RichText::new(format!(
+                                            "{}：{} 个关联特征；{}",
+                                            relation.kind.label(),
+                                            relation.related_feature_indices.len(),
+                                            relation.detail,
+                                        )).small().weak());
+                                        ui.horizontal_wrapped(|ui| {
+                                            for related_index in relation.related_feature_indices.iter().take(8) {
+                                                let Some(related) = self.feature_results.get(*related_index) else { continue };
+                                                let related_label = feature_recognition::family_label(&related.feature.family);
+                                                if ui.small_button(format!("定位 {}", related_label)).clicked() {
+                                                    selected_related_result = Some(*related_index);
+                                                }
+                                            }
+                                        });
+                                    }
                                     let summary = feature_parameter_summary(&item.feature.parameters);
                                     if !summary.is_empty() {
                                         ui.label(egui::RichText::new(summary).small().weak());
@@ -2755,6 +2791,9 @@ impl MyCadApp {
             self.clear_feature_highlights();
         }
         if let Some(index) = selected_result {
+            self.select_feature_result(index);
+        }
+        if let Some(index) = selected_related_result {
             self.select_feature_result(index);
         }
         if let Some((topology_index, feature_index)) = selected_topology_feature {
