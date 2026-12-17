@@ -383,7 +383,7 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 if !width.is_finite()||!t.is_finite()||width<=200.*t{continue;}
                 // A supported wall connection returns its longitudinal interval,
                 // source transition IDs and the sign of wall elevation.
-                let support=|wall:TopologyId,wall_x:f64|->Option<([f64;2],Vec<TopologyId>,f64)>{
+                let support=|wall:TopologyId,wall_x:f64|->Option<([f64;2],Vec<TopologyId>,f64,f64)>{
                     let mut ids=Vec::new();
                     let (p,q)=match fold.connection(floor,wall)?{
                         Connection::Real(edges)=>{
@@ -447,11 +447,13 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                     }
                     let sign=if lo>=-t&&hi>200.*t{1.}else if hi<=t&&lo< -200.*t{-1.}else{return None;};
                     if !ids.is_empty()&&q.iter().any(|(_,p)|dot(sub(*p,f.origin),f.normal)*sign<=t){return None;}
-                    Some((span,ids,sign))
+                    Some((span,ids,sign,fx))
                 };
-                let Some((sa,mut ta,za))=support(a,x0)else{continue;};
-                let Some((sc,tc,zc))=support(c,x1)else{continue;};
-                if za!=zc||!near(sa[0],sc[0],t)||!near(sa[1],sc[1],t)||ta.is_empty()&&tc.is_empty(){continue;}
+                let Some((sa,mut ta,za,fa))=support(a,x0)else{continue;};
+                let Some((sc,tc,zc,fc))=support(c,x1)else{continue;};
+                // The two floor contacts must preserve the ordering of the
+                // theoretical walls and leave a nondegenerate physical floor.
+                if (fa-fc)*(x0-x1)<=0.||(fa-fc).abs()<=200.*t||za!=zc||!near(sa[0],sc[0],t)||!near(sa[1],sc[1],t)||ta.is_empty()&&tc.is_empty(){continue;}
                 ta.extend(tc);ta.sort_unstable();ta.dedup();
                 let w=width*scale;let len=(sa[1]-sa[0])*scale;
                 if !w.is_finite()||!len.is_finite()||w<=0.||len<=0.{continue;}
@@ -737,6 +739,65 @@ mod tests{
         let mut skew=c;skew.2[0].1[1]=11.;
         assert!(join(&mut [a,skew]).is_none());
         assert!(join(&mut [a,a]).is_none());
+    }
+    #[test]
+    fn split_chamfers_on_both_walls_preserve_native_boundary_provenance(){
+        use std::sync::Arc;
+        use crate::topology::aag_fold::FoldedAag;
+        use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
+        use EdgeAdjacencyKind::{Concave,Convex,Smooth};
+        let mut b=Builder::new();
+        // Extruded notched cross section with both bottom chamfers split
+        // at y=4. The neighbouring floor and walls share the same vertices.
+        let section=[[-2,-2],[6,-2],[6,3],[4,3],[4,1],[3,0],[1,0],[0,1],[0,3],[-2,3]];
+        let point=|i:usize,y:i32|{let [x,z]=section[i];[x,y,z]};
+        for i in 0..section.len(){
+            let j=(i+1)%section.len();
+            let normal=unit([f64::from(section[j][1]-section[i][1]),0.,f64::from(section[i][0]-section[j][0])]).unwrap();
+            if i==4||i==6{
+                for (k,(lo,hi)) in [(0,4),(4,8)].into_iter().enumerate(){
+                    b.face(10+i as u64+10*k as u64,normal,&[vec![point(i,lo),point(j,lo),point(j,hi),point(i,hi)]]);
+                }
+            }else{
+                let mut ring=vec![point(i,0),point(j,0)];
+                if j==4||j==5||j==6||j==7{ring.push(point(j,4));}
+                ring.extend([point(j,8),point(i,8)]);
+                if i==4||i==5||i==6||i==7{ring.push(point(i,4));}
+                b.face(10+i as u64,normal,&[ring]);
+            }
+        }
+        for (id,y) in [(30,0),(31,8)]{
+            b.face(id,[0.,1.,0.],&[(0..section.len()).map(|i|point(i,y)).collect()]);
+        }
+        let b=b.finish();let mut g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let right=[14,24];let left=[16,26];
+        let labels=g.edges().iter().map(|(&id,e)|{
+            let fs:Vec<_>=e.faces.iter().map(|f|f.0).collect();
+            let is_pair=|a,b|fs.contains(&a)&&fs.contains(&b);
+            let kind=if is_pair(14,24)||is_pair(16,26){Smooth}
+                else if right.iter().any(|&i|is_pair(i,13)||is_pair(i,15))||
+                    left.iter().any(|&i|is_pair(i,17)||is_pair(i,15)){Concave}else{Convex};
+            (id,kind)
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let make=|kind,face,related:Vec<u64>|TopoGeomFeature{kind,entity_id:TopologyId(face),entity_kind:"Face",
+            related_entity_ids:related.into_iter().map(TopologyId).collect(),detail:String::new()};
+        let mut features=Vec::new();
+        for (members,wall) in [(right,13),(left,17)]{
+            for id in members{features.push(make(TopoGeomFeatureKind::ChamferTransitionFace,id,vec![15,wall]));}
+            features.push(make(TopoGeomFeatureKind::ContinuousChamferGroup,members[0],vec![members[1]]));
+        }
+        let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+        assert_eq!(fold.hidden().len(),4);
+        let result=folded_candidates(&b,&g,&fold,1.);
+        let hit=result.iter().find(|f|f.entity_id==TopologyId(15)).expect("missing split-chamfer floor candidate");
+        let expected:BTreeSet<_>=[13,17,14,24,16,26].into_iter().map(TopologyId).collect();
+        assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),expected);
+        let seam=g.shared_edges(TopologyId(14),TopologyId(24))[0];
+        let mut bad=labels;bad.insert(seam,Convex);g.set_dihedrals(&bad,DihedralSource::Occt);
+        let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
+        assert!(folded_candidates(&b,&g,&fold,1.).iter().all(|f|f.entity_id!=TopologyId(15)));
     }
     fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
     fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
