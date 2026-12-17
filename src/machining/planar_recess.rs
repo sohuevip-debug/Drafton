@@ -324,6 +324,99 @@ fn polygon_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<Suppo
     out
 }
 
+
+// The folded graph supplies adjacency only. Physical contact edges on both
+// hosts must still support the same straight longitudinal interval.
+pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,scale:f64)
+    ->Vec<crate::topology::topology_features::TopoGeomFeature>{
+    use crate::topology::aag_fold::{Connection,TransitionKind};
+    use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
+    use EdgeAdjacencyKind::Concave;
+    if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.{return Vec::new();}
+    // Bound pair enumeration. If incomplete, publish no partial inventory.
+    let mut work=0usize;let mut out=Vec::new();
+    for &floor in g.nodes().keys(){
+        let Some(f)=plane(g,floor)else{continue;};
+        if !fold.is_visible(floor)||!clean(g,floor,floor){continue;}
+        let walls:Vec<_>=fold.neighbours(floor,true).into_iter().filter(|&id|
+            clean(g,id,floor)&&plane(g,id).is_some_and(|p|dot(p.normal,f.normal).abs()<=1e-6)).collect();
+        for (i,&a) in walls.iter().enumerate(){
+            for &c in &walls[i+1..]{
+                if work>=500_000{return Vec::new();}work+=1;
+                let Some(pa)=plane(g,a)else{continue;};let Some(pc)=plane(g,c)else{continue;};
+                if !parallel(pa.normal,pc.normal){continue;}
+                let x=pa.normal;let Some(y)=unit(cross(f.normal,x))else{continue;};
+                let x0=dot(sub(pa.origin,f.origin),x);let x1=dot(sub(pc.origin,f.origin),x);
+                let width=(x1-x0).abs();
+                let t=4.*[floor,a,c].into_iter().map(|id|g.nodes()[&id].tolerance).fold(1e-8_f64,f64::max);
+                if !width.is_finite()||!t.is_finite()||width<=200.*t{continue;}
+                // A supported wall connection returns its longitudinal interval,
+                // source transition IDs and the sign of wall elevation.
+                let support=|wall:TopologyId,wall_x:f64|->Option<([f64;2],Vec<TopologyId>,f64)>{
+                    let mut ids=Vec::new();
+                    let (floor_edge,wall_edge)=match fold.connection(floor,wall)?{
+                        Connection::Real(edges)=>{
+                            if edges.len()!=1||neighbour(g,floor,edges[0],Concave)!=Some(wall){return None;}
+                            (edges[0],edges[0])
+                        }
+                        Connection::Inferred(bridges)=>{
+                            // Initially only one certified transition face with
+                            // one physical contact per host; no guessed merging.
+                            if bridges.len()!=1{return None;}
+                            let br=&bridges[0];
+                            if br.suppressed.len()!=1||br.host_contacts.len()!=2{return None;}
+                            if br.kind==TransitionKind::Chamfer&&br.host_contacts.iter().flat_map(|c|&c.edges)
+                                .any(|e|g.dihedrals().get(e)!=Some(&Concave)){return None;}
+                            let contact=|id|->Option<TopologyId>{
+                                let c=br.host_contacts.iter().find(|c|c.neighbor==id)?;
+                                if c.edges.len()!=1{return None;}Some(c.edges[0])
+                            };
+                            ids.extend(br.suppressed.iter().copied());
+                            (contact(floor)?,contact(wall)?)
+                        }
+                    };
+                    let p=edge_points(b,g,floor_edge,t)?;let q=edge_points(b,g,wall_edge,t)?;
+                    let mut span=p.map(|(_,p)|dot(sub(p,f.origin),y));span.sort_by(f64::total_cmp);
+                    let mut ws=q.map(|(_,p)|dot(sub(p,f.origin),y));ws.sort_by(f64::total_cmp);
+                    if span[1]-span[0]<=200.*t||!near(span[0],ws[0],t)||!near(span[1],ws[1],t){return None;}
+                    let fx=dot(sub(p[0].1,f.origin),x);
+                    if p.iter().any(|(_,p)|dot(sub(*p,f.origin),f.normal).abs()>t||
+                        !near(dot(sub(*p,f.origin),x),fx,t))||
+                        fx<x0.min(x1)-t||fx>x0.max(x1)+t||
+                        q.iter().any(|(_,p)|!near(dot(sub(*p,f.origin),x),wall_x,t)){return None;}
+                    if !ids.is_empty()&&(fx-wall_x).abs()<=t{return None;}
+                    // All physical wall vertices must lie to one side of the
+                    // supporting floor plane, not straddle it.
+                    let mut lo=0_f64;let mut hi=0_f64;
+                    for &edge in g.face_edges(wall){
+                        let e=g.edge(b,edge)?;
+                        for &id in &e.vertices{
+                            let p=g.vertex(b,id)?.point.0;
+                            let z=dot(sub(p,f.origin),f.normal);
+                            if !z.is_finite(){return None;}lo=lo.min(z);hi=hi.max(z);
+                        }
+                    }
+                    let sign=if lo>=-t&&hi>200.*t{1.}else if hi<=t&&lo< -200.*t{-1.}else{return None;};
+                    if !ids.is_empty()&&q.iter().any(|(_,p)|dot(sub(*p,f.origin),f.normal)*sign<=t){return None;}
+                    Some((span,ids,sign))
+                };
+                let Some((sa,mut ta,za))=support(a,x0)else{continue;};
+                let Some((sc,tc,zc))=support(c,x1)else{continue;};
+                if za!=zc||!near(sa[0],sc[0],t)||!near(sa[1],sc[1],t)||ta.is_empty()&&tc.is_empty(){continue;}
+                ta.extend(tc);ta.sort_unstable();ta.dedup();
+                let w=width*scale;let len=(sa[1]-sa[0])*scale;
+                if !w.is_finite()||!len.is_finite()||w<=0.||len<=0.{continue;}
+                let mut related=vec![a,c];related.extend(ta.iter().copied());
+                out.push(TopoGeomFeature{kind:TopoGeomFeatureKind::ParallelWallRecessCandidate,entity_id:floor,
+                    entity_kind:"Face",related_entity_ids:related,
+                    detail:format!("虚拟折叠 AAG 凹区边界候选：过渡面 {} 个；理论壁间距 {:.6} mm，实际接触公共直段 {:.6} mm；圆角凹凸、槽端、深度及入口未验证，不用于自动标注",ta.len(),w,len)});
+                if out.len()>20_000{return Vec::new();}
+            }
+        }
+    }
+    out
+}
+
 fn same(a:&Verified,b:&Verified)->bool{
     a.kind==b.kind&&a.floor==b.floor&&a.walls==b.walls&&a.hosts==b.hosts&&
         a.floor_rims==b.floor_rims&&a.top_rims==b.top_rims&&
