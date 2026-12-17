@@ -3036,6 +3036,37 @@ impl MyCadApp {
                                             .map(|edge| edge.0.to_string()).collect::<Vec<_>>();
                                         ui.label(egui::RichText::new(format!("识别器定义边：{}", refs.join(", "))).small().weak());
                                     }
+                                    ui.label(egui::RichText::new(format!(
+                                        "识别证据：Quiddity #{} · {}[{}] · 局部公差 {:.4} mm",
+                                        item.feature.evidence_index,
+                                        item.feature.family,
+                                        item.feature.family_record_index,
+                                        item.feature.geometry_tolerance_mm,
+                                    )).small().weak());
+                                    if !item.feature.host_faces.is_empty() {
+                                        let refs = item.feature.host_faces.iter().take(8)
+                                            .map(|face| face.0.to_string()).collect::<Vec<_>>();
+                                        ui.label(egui::RichText::new(format!(
+                                            "宿主/支撑面（上下文，不计入特征本体）：{}",
+                                            refs.join(", "),
+                                        )).small().weak());
+                                    }
+                                    if !item.feature.instance_face_groups.is_empty() {
+                                        ui.label(egui::RichText::new(format!(
+                                            "重复实例面组：{} 组",
+                                            item.feature.instance_face_groups.len(),
+                                        )).small().strong());
+                                        for (group_index, group) in item.feature.instance_face_groups.iter().take(6).enumerate() {
+                                            let refs = group.iter().take(6)
+                                                .map(|face| face.0.to_string()).collect::<Vec<_>>();
+                                            ui.label(egui::RichText::new(format!(
+                                                "实例 {}：{} Face · {}",
+                                                group_index + 1,
+                                                group.len(),
+                                                refs.join(", "),
+                                            )).small().weak());
+                                        }
+                                    }
                                     if !item.feature.boundary_chains.is_empty() {
                                         ui.label(egui::RichText::new(format!("过渡边界链：{} 条", item.feature.boundary_chains.len())).small().strong());
                                         for (chain_index, chain) in item.feature.boundary_chains.iter().take(4).enumerate() {
