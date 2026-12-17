@@ -374,6 +374,44 @@ fn host_accepts_trim(g:&BrepAag,host:TopologyId,e:TrimEdge)->bool{
     }
 }
 
+// Euler characteristic and a single outer cycle are insufficient for
+// a disk if an interior vertex has disconnected incident face fans.
+fn vertex_fan_valid(faces:&BTreeSet<TopologyId>,links:&[(TopologyId,TopologyId)],boundary_degree:usize)->bool{
+    if faces.is_empty()||!matches!(boundary_degree,0|2){return false;}
+    let mut graph:BTreeMap<_,Vec<_>>=faces.iter().map(|&id|(id,Vec::new())).collect();
+    for &(a,b) in links{
+        if a==b||!faces.contains(&a)||!faces.contains(&b){return false;}
+        graph.get_mut(&a).unwrap().push(b);graph.get_mut(&b).unwrap().push(a);
+    }
+    if faces.len()==1{return boundary_degree==2&&links.is_empty();}
+    if graph.values().any(|n|n.is_empty()||n.len()>2){return false;}
+    let tips=graph.values().filter(|n|n.len()==1).count();
+    if tips!=boundary_degree{return false;}
+    let mut seen=BTreeSet::new();let mut stack=vec![*faces.iter().next().unwrap()];
+    while let Some(id)=stack.pop(){if seen.insert(id){stack.extend(graph[&id].iter().copied());}}
+    seen==*faces
+}
+
+fn patch_vertex_fans(b:&BRepTopology,g:&BrepAag,members:&BTreeSet<TopologyId>,
+    edges:&BTreeSet<TopologyId>,boundary:&BTreeSet<TopologyId>)->bool{
+    let mut incident=BTreeMap::<TopologyId,BTreeSet<TopologyId>>::new();
+    let mut links=BTreeMap::<TopologyId,Vec<(TopologyId,TopologyId)>>::new();
+    let mut degree=BTreeMap::<TopologyId,usize>::new();
+    for &id in edges{
+        let Some(e)=g.edge(b,id)else{return false;};
+        let faces:Vec<_>=g.edge_faces(id).iter().copied().filter(|f|members.contains(f)).collect();
+        let is_boundary=boundary.contains(&id);
+        if faces.len()!=(if is_boundary{1}else{2}){return false;}
+        for &v in &e.vertices{
+            incident.entry(v).or_default().extend(faces.iter().copied());
+            if is_boundary{*degree.entry(v).or_default()+=1;}
+            else{links.entry(v).or_default().push((faces[0],faces[1]));}
+        }
+    }
+    incident.iter().all(|(v,faces)|vertex_fan_valid(faces,
+        links.get(v).map_or(&[][..],Vec::as_slice),degree.get(v).copied().unwrap_or(0)))
+}
+
 /// Report bounded three-host transition junctions without hiding any face.
 /// Native candidate labels are necessary but not sufficient: verify each
 /// source wire, ownership, internal seams, disk boundary and host chains.
@@ -480,6 +518,7 @@ pub fn junction_evidence(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature])
                 patch_edges!=boundary.union(&seams).copied().collect()||
                 vertices.len()+ids.len()!=patch_edges.len()+1||
                 !source_chain(b,g,&boundary,true)||
+                !patch_vertex_fans(b,g,&members,&patch_edges,&boundary)||
                 contacts.values().any(|edges|!source_chain(b,g,edges,false)){return None;}
             Some(JunctionEvidence{members:ids.clone(),corner_patches,hosts:hosts.into_iter().collect(),
                 host_contacts,internal_seams,boundary_edges:boundary.into_iter().collect()})
@@ -688,6 +727,16 @@ mod tests{
         let mut bad_g=BrepAag::index(&bad).unwrap();
         bad_g.set_dihedrals(&labels,DihedralSource::Occt);
         assert!(junction_evidence(&bad,&bad_g,&fs).is_empty());
+    }
+    #[test]
+    fn junction_vertex_fans_reject_pinched_and_branched_local_topology(){
+        let f: BTreeSet<_>=[1,2,3,4].into_iter().map(TopologyId).collect();
+        let e=|a,b|(TopologyId(a),TopologyId(b));
+        assert!(vertex_fan_valid(&f,&[e(1,2),e(2,3),e(3,4)],2));
+        assert!(vertex_fan_valid(&f,&[e(1,2),e(2,3),e(3,4),e(4,1)],0));
+        assert!(!vertex_fan_valid(&f,&[e(1,2),e(1,2),e(3,4),e(3,4)],0));
+        assert!(!vertex_fan_valid(&f,&[e(1,2),e(1,3),e(1,4)],2));
+        assert!(!vertex_fan_valid(&f,&[e(1,2),e(2,3),e(3,4)],0));
     }
     fn piece(id:u64)->TopoGeomFeature{
         TopoGeomFeature{kind:TopoGeomFeatureKind::FilletTransitionFace,entity_id:TopologyId(id),entity_kind:"Face",
