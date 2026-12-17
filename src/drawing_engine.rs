@@ -13,6 +13,7 @@ use cad_ir::topology::{BRepTopology, TopologyId};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DrawingLineClass {
     VisibleOutline,
+    VisibleSharp,
     VisibleSmooth,
     VisibleOther,
     Hidden,
@@ -121,8 +122,9 @@ impl DrawingSheet {
                 for curve in &view.curves {
                     if curve.points.len() < 2 { continue; }
                     let (stroke, dash, stroke_width) = match curve.line_class {
-                        DrawingLineClass::VisibleOutline => ("#111111", "", 0.28),
-                        DrawingLineClass::VisibleSmooth => ("#333333", "", 0.22),
+                        DrawingLineClass::VisibleOutline => ("#111111", "", 0.30),
+                        DrawingLineClass::VisibleSharp => ("#222222", "", 0.24),
+                        DrawingLineClass::VisibleSmooth => ("#444444", "", 0.20),
                         DrawingLineClass::VisibleOther => ("#222222", "", 0.18),
                         DrawingLineClass::Hidden => ("#777777", " stroke-dasharray=\"1.8 1.2\"", 0.18),
                     };
@@ -230,7 +232,7 @@ fn classify(curve: &BRepProjectedCurve) -> DrawingLineClass {
     match curve.class {
         crate::feature_recognition::ProjectionCurveClass::Smooth => DrawingLineClass::VisibleSmooth,
         crate::feature_recognition::ProjectionCurveClass::Outline => DrawingLineClass::VisibleOutline,
-        crate::feature_recognition::ProjectionCurveClass::Sharp => DrawingLineClass::VisibleOutline,
+        crate::feature_recognition::ProjectionCurveClass::Sharp => DrawingLineClass::VisibleSharp,
         crate::feature_recognition::ProjectionCurveClass::Other => DrawingLineClass::VisibleOther,
     }
 }
