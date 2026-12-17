@@ -68,12 +68,14 @@ impl FeatureCategory {
 
             "slots" | "oriented_slots" | "rectangular_blind_slots"
             | "round_bottom_blind_slots" | "semicircular_blind_slots"
-            | "channels" | "v_channels" | "rectangular_through_notches" => Self::Slots,
+            | "channels" | "v_channels" | "rectangular_through_notches"
+            | "through_notches" => Self::Slots,
 
             "pockets" | "prismatic_pockets" | "edge_open_circular_pockets"
             | "edge_open_prismatic_recesses" | "section_recesses"
             | "section_passages" | "passages" | "prismatic_through_cuts"
-            | "interior_voids" => Self::Pockets,
+            | "interior_voids" | "cylindrical_pockets" | "cylindrical_passages"
+            | "cylindrical_channels" | "cylindrical_seats" => Self::Pockets,
 
             "bosses" | "polygonal_bosses" | "polygonal_stock" | "pads"
             | "through_steps" | "local_steps" | "angled_steps" | "paired_ramp_steps"
@@ -99,6 +101,8 @@ pub fn family_label(family: &str) -> &str {
         "double_d_bores" => "双D孔",
         "circular_blind_steps" => "圆形盲台阶",
         "hole_patterns" => "孔阵列",
+        "circular_face_patterns" => "圆周面阵列",
+        "repeating_radial_profiles" | "gusset_rib_patterns" => "重复阵列",
         "modelled_threads" => "实体螺纹",
         "turned_bodies" => "回转体/轴",
         "turned_steps" => "阶梯轴段",
@@ -111,7 +115,11 @@ pub fn family_label(family: &str) -> &str {
         "round_bottom_blind_slots" => "圆底盲槽",
         "semicircular_blind_slots" => "半圆槽",
         "slot_patterns" => "槽阵列",
-        "pockets" | "prismatic_pockets" => "型腔",
+        "pockets" | "prismatic_pockets" | "section_recesses" => "型腔",
+        "section_passages" | "passages" | "cylindrical_passages" => "通道",
+        "cylindrical_pockets" | "cylindrical_seats" => "圆柱型腔",
+        "cylindrical_channels" | "channels" | "v_channels" => "槽道",
+        "through_notches" | "rectangular_through_notches" => "贯通缺口",
         "edge_open_circular_pockets" => "开放圆形型腔",
         "edge_open_prismatic_recesses" => "开放棱柱凹腔",
         "pocket_patterns" => "型腔阵列",
@@ -122,6 +130,29 @@ pub fn family_label(family: &str) -> &str {
         "internal_bevels" => "内倒角",
         "fillets" | "blends" | "fillet_chains" | "fillet_groups" => "圆角/过渡",
         "gusset_ribs" | "gusset_rib_patterns" => "筋板",
+        "thin_wall_bodies" => "薄壁体",
+        "sheet_metal_bodies" => "钣金体",
+        "freeform_surfaces" => "自由曲面",
+        "polygonal_stock" => "多边形毛坯",
+        "polygonal_oblique_through_steps" => "斜向多边形台阶",
+        "paired_ramp_steps" => "成对斜坡台阶",
+        "oblique_through_steps" => "斜向贯通台阶",
+        "local_steps" => "局部台阶",
+        "risers" => "立壁/台阶侧壁",
+        "step_levels" => "台阶层级",
+        "face_grooves" => "端面槽",
+        "annular_grooves" => "环形槽",
+        "round_grooves" => "圆底槽",
+        "flats" => "铣扁面",
+        "pads" => "凸垫",
+        "polygonal_bosses" => "多边形凸台",
+        "angled_steps" => "斜台阶",
+        "through_steps" => "贯通台阶",
+        "rectangular_blind_slots" => "矩形盲槽",
+        "round_bottom_blind_slots" => "圆底盲槽",
+        "semicircular_blind_slots" => "半圆盲槽",
+        "oriented_chamfers" => "定向倒角",
+        "fillet_chains" | "fillet_groups" => "圆角链/圆角组",
         "plates" => "板件",
         "thin_wall_bodies" => "薄壁体",
         "sheet_metal_bodies" => "钣金体",
@@ -189,16 +220,28 @@ pub struct FeatureRelation {
 
 #[derive(Clone, Debug)]
 pub struct RecognizedFeature {
+    /// Position in Quiddity's run-wide EvidenceDocument.features array.
+    pub evidence_index: usize,
+    /// Position within the published family array.
+    pub family_record_index: usize,
     pub family: String,
     pub category: FeatureCategory,
     pub parameters: Value,
     pub defining_face_indices: Vec<usize>,
     pub constituent_face_indices: Vec<usize>,
+    pub host_face_indices: Vec<usize>,
+    pub instance_face_group_indices: Vec<Vec<usize>>,
     pub defining_faces: Vec<TopologyId>,
     pub constituent_faces: Vec<TopologyId>,
+    /// Context faces on the outside support surface; not part of the feature's material claim.
+    pub host_faces: Vec<TopologyId>,
+    /// Each group is one repeated physical instance, preserving Quiddity's group boundaries.
+    pub instance_face_groups: Vec<Vec<TopologyId>>,
     /// Edge indices in the exact Haecceity/Quiddity edge order, when published by a record.
     pub defining_edge_indices: Vec<usize>,
     pub defining_edges: Vec<TopologyId>,
+    /// Local source tolerance used when comparing this feature's measured geometry.
+    pub geometry_tolerance_mm: f64,
     /// Edges separating the recognised treatment face set from its support geometry.
     pub boundary_edges: Vec<TopologyId>,
     pub boundary_chains: Vec<TransitionBoundaryChain>,
