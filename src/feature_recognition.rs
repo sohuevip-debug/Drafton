@@ -208,6 +208,7 @@ pub fn recognize_brep(
             });
         }
     };
+    topology.solid_count = built.part.solids.len();
     if !built.part.solids.is_empty() {
         classify_adjacencies(&built.part, &mut topology);
     }
