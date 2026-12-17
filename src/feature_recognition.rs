@@ -146,12 +146,12 @@ pub struct GeometryTopologySummary {
     pub face_count: usize,
     pub edge_count: usize,
     pub vertex_count: usize,
-    pub wire_count: usize,
+    pub wire_count: Option<usize>,
     pub loop_count: usize,
-    pub coedge_count: usize,
-    pub shell_count: usize,
+    pub coedge_count: Option<usize>,
+    pub shell_count: Option<usize>,
     pub solid_count: usize,
-    pub region_count: usize,
+    pub region_count: Option<usize>,
     pub surface_counts: BTreeMap<String, usize>,
     pub curve_counts: BTreeMap<String, usize>,
     pub adjacency_pairs: usize,
@@ -300,12 +300,12 @@ fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary
         face_count: brep.faces.len(),
         edge_count: brep.edges.len(),
         vertex_count: brep.vertices.len(),
-        wire_count: brep.wires.len(),
+        wire_count: Some(brep.wires.len()),
         loop_count: brep.loops.len(),
-        coedge_count: brep.coedges.len(),
-        shell_count: brep.shells.len(),
+        coedge_count: Some(brep.coedges.len()),
+        shell_count: Some(brep.shells.len()),
         solid_count: brep.solids.len(),
-        region_count: brep.regions.len(),
+        region_count: Some(brep.regions.len()),
         ..GeometryTopologySummary::default()
     };
     for face in &brep.faces {
@@ -337,6 +337,7 @@ fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary
         }
     }
     summary.adjacency_pairs = pairs.len();
+    summary.unknown_adjacencies = summary.adjacency_pairs;
     let mut visited = vec![false; brep.faces.len()];
     for start in 0..brep.faces.len() {
         if visited[start] { continue; }
@@ -440,6 +441,10 @@ fn summarize_part_adjacency(part: &Part, summary: &mut GeometryTopologySummary) 
 }
 
 fn summarize_adjacency(part: &Part, summary: &mut GeometryTopologySummary) {
+    summary.convex_adjacencies = 0;
+    summary.concave_adjacencies = 0;
+    summary.smooth_adjacencies = 0;
+    summary.unknown_adjacencies = 0;
     let edge_faces = part.edge_faces();
     let mut pairs = BTreeSet::new();
     for adjacent in edge_faces {
