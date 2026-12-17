@@ -211,10 +211,15 @@ pub fn build(g:&BrepAag,records:&[SupportingEvidenceRecord],recesses:&[RecessFlo
     for r in records{
         match from_record(g,r){Some(v)=>insert(&mut map,v,&mut out.duplicates),None=>out.rejected+=1}
     }
-    let refined:BTreeMap<_,_>=map.values().filter(|v|matches!(v.key.family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket)&&!v.inconsistent_duplicate)
-        .map(|v|(v.key.defining[0],v.key.constituent.clone())).collect();
+    // Preserve alternatives per floor, not just the last family in sort
+    // order. Only verified planar recess families suppress the seed; other
+    // families remain candidates and are related by explicit containment.
+    let mut refined=BTreeMap::<TopologyId,Vec<Vec<TopologyId>>>::new();
+    for v in map.values().filter(|v|matches!(v.key.family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::ConvexPolygonPocket)&&!v.inconsistent_duplicate){
+        refined.entry(v.key.defining[0]).or_default().push(v.key.constituent.clone());
+    }
     for r in recesses{
-        if refined.get(&r.floor).is_some_and(|walls|r.walls.iter().all(|id|walls.contains(id))){continue;}
+        if refined.get(&r.floor).is_some_and(|alternatives|alternatives.iter().any(|walls|r.walls.iter().all(|id|walls.contains(id)))){continue;}
         match from_recess(g,r,scale){Some(v)=>insert(&mut map,v,&mut out.duplicates),None=>out.rejected+=1}
     }
     out.instances=map.into_values().collect();
