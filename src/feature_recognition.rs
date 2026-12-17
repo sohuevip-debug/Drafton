@@ -844,6 +844,7 @@ pub enum DrawingAnnotationKind {
     ChamferCallout,
     StepDiameter,
     OverallDimension,
+    HolePatternCallout,
 }
 
 impl DrawingAnnotationKind {
@@ -855,6 +856,7 @@ impl DrawingAnnotationKind {
             Self::ChamferCallout => "倒角标注",
             Self::StepDiameter => "阶梯直径标注",
             Self::OverallDimension => "视图总体尺寸",
+            Self::HolePatternCallout => "孔阵列标注",
         }
     }
 }
@@ -906,7 +908,14 @@ pub fn build_drawing_annotation_candidates(
 ) -> Vec<DrawingAnnotationCandidate> {
     let mut candidates = Vec::new();
     for (feature_index, feature) in features.iter().enumerate() {
-        let Some(source) = annotation_source(feature) else { continue };
+        let source = annotation_source(feature).or_else(|| {
+            feature.relations.iter()
+                .find(|relation| relation.kind == FeatureRelationKind::PatternMember)
+                .and_then(|relation| relation.related_feature_indices.first())
+                .and_then(|index| features.get(*index))
+                .and_then(annotation_source)
+        });
+        let Some(source) = source else { continue };
         for view in views {
             let (toward, up) = view.camera();
             let Some(camera) = haecceity::hlr::View::new(toward, up) else { continue };
@@ -1022,6 +1031,47 @@ pub fn build_drawing_annotation_candidates(
                         feature_family: feature.family.clone(),
                         view: *view,
                         kind: DrawingAnnotationKind::ChamferCallout,
+                        text,
+                        anchor,
+                        geometry: vec![point, anchor],
+                        source,
+                    });
+                }
+                "hole_patterns" => {
+                    let Some(relation) = feature.relations.iter()
+                        .find(|relation| relation.kind == FeatureRelationKind::PatternMember)
+                    else { continue };
+                    let members = relation.related_feature_indices.iter()
+                        .filter_map(|index| features.get(*index))
+                        .filter(|member| member.family == "holes")
+                        .collect::<Vec<_>>();
+                    if members.len() < 2 { continue; }
+                    let locations = members.iter()
+                        .filter_map(|member| json_vec3(member.parameters.get("location")))
+                        .collect::<Vec<_>>();
+                    if locations.len() != members.len() { continue; }
+                    let center = [
+                        locations.iter().map(|point| point[0]).sum::<f64>() / locations.len() as f64,
+                        locations.iter().map(|point| point[1]).sum::<f64>() / locations.len() as f64,
+                        locations.iter().map(|point| point[2]).sum::<f64>() / locations.len() as f64,
+                    ];
+                    let diameter = members.first()
+                        .and_then(|member| member.parameters.get("diameter"))
+                        .and_then(Value::as_f64);
+                    let uniform_diameter = diameter.filter(|diameter| members.iter().all(|member| {
+                        member.parameters.get("diameter").and_then(Value::as_f64)
+                            .is_some_and(|other| (other - *diameter).abs() <= 1.0e-6)
+                    }));
+                    let text = uniform_diameter.map(|diameter| {
+                        format!("{}×⌀{}", members.len(), format_mm(diameter))
+                    }).unwrap_or_else(|| format!("{} 孔阵列", members.len()));
+                    let point = camera.map(center);
+                    let anchor = [point[0] + 5.0, point[1] + 5.0];
+                    candidates.push(DrawingAnnotationCandidate {
+                        feature_index: Some(feature_index),
+                        feature_family: feature.family.clone(),
+                        view: *view,
+                        kind: DrawingAnnotationKind::HolePatternCallout,
                         text,
                         anchor,
                         geometry: vec![point, anchor],
