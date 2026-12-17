@@ -2098,6 +2098,22 @@ mod tests {
     }
 
     #[test]
+    fn overall_dimensions_are_measured_in_orthographic_views_and_source_linked() {
+        let brep = square_projection_brep();
+        let views = vec![
+            (ProjectionView::Top, Vec::new()),
+            (ProjectionView::Isometric, Vec::new()),
+        ];
+        let dimensions = build_overall_dimension_candidates(&brep, 2.0, &views);
+        assert_eq!(dimensions.len(), 2);
+        assert!(dimensions.iter().all(|item| item.kind == DrawingAnnotationKind::OverallDimension));
+        assert!(dimensions.iter().all(|item| item.view == ProjectionView::Top));
+        assert!(dimensions.iter().all(|item| (item.text.parse::<f64>().unwrap() - 2.0).abs() < 1.0e-9));
+        assert!(dimensions.iter().all(|item| item.source == ProjectionSource::Face(TopologyId(401))));
+        assert!(dimensions.iter().all(|item| item.geometry.len() == 6));
+    }
+
+    #[test]
     fn hlr_projection_curves_keep_original_cad_ir_edge_ids() {
         let brep = square_projection_brep();
         let curves = project_brep_view_with_source(&brep, 1.0, ProjectionView::Top).unwrap();
