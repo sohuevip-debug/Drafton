@@ -1988,7 +1988,7 @@ mod tests {
             "axis": "z", "axis_origin": [0.0, 0.0, 0.0], "profile_id": "main"
         });
         let mut features = vec![
-            empty_recognized_feature("turned_steps", serde_json::json!({"profile": shared_profile})),
+            empty_recognized_feature("turned_steps", serde_json::json!({"profile": shared_profile.clone()})),
             empty_recognized_feature("turned_steps", serde_json::json!({"profile": shared_profile})),
             empty_recognized_feature("turned_steps", serde_json::json!({
                 "profile": {"axis": "z", "axis_origin": [1.0, 0.0, 0.0], "profile_id": "other"}
