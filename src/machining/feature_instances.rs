@@ -11,7 +11,7 @@ use crate::machining::recess_seed::RecessFloorCandidate;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub enum Family{
     BoreWall,ShaftWall,ConicalBlind,Countersink,CompoundBlind,Counterbore,SteppedBore,
-    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,AxialKeyseatCandidate,FoldedRectangularPocketCandidate,NonconvexPolygonPocket,PolygonBossCandidate,OpenStepCandidate,StraightRibCandidate,IslandPocketCandidate,MultilevelStepCandidate,
+    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,AxialKeyseatCandidate,FoldedRectangularPocketCandidate,NonconvexPolygonPocket,PolygonBossCandidate,OpenStepCandidate,StraightRibCandidate,IslandPocketCandidate,MultilevelStepCandidate,PartialBoreWallCandidate,
 }
 impl Family{
     fn parse(s:&str)->Option<Self>{
@@ -24,7 +24,7 @@ impl Family{
             "native_v_annular_recess"=>Self::VRecess,"native_round_annular_recess"=>Self::RoundRecess,
             "native_internal_round_recess"=>Self::InternalRoundRecess,
             "native_mixed_external_profile"=>Self::MixedExternalProfile,"native_mixed_internal_profile"=>Self::MixedInternalProfile,
-            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,"native_multilevel_step_candidate"=>Self::MultilevelStepCandidate,_=>return None
+            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,"native_axial_keyseat_candidate"=>Self::AxialKeyseatCandidate,"native_folded_rectangular_pocket_candidate"=>Self::FoldedRectangularPocketCandidate,"native_nonconvex_polygon_pocket"=>Self::NonconvexPolygonPocket,"native_polygon_boss_candidate"=>Self::PolygonBossCandidate,"native_open_step_candidate"=>Self::OpenStepCandidate,"native_straight_rib_candidate"=>Self::StraightRibCandidate,"native_island_pocket_candidate"=>Self::IslandPocketCandidate,"native_multilevel_step_candidate"=>Self::MultilevelStepCandidate,"native_partial_bore_wall_candidate"=>Self::PartialBoreWallCandidate,_=>return None
         })
     }
     pub fn label(self)->&'static str{
@@ -35,7 +35,7 @@ impl Family{
             Self::RectangularRing=>"矩形环槽",Self::VRecess=>"V 形环槽",Self::RoundRecess=>"外圆底环槽",
             Self::InternalRoundRecess=>"内圆底环槽",Self::ParallelWallRecess=>"平行双壁凹区候选",
             Self::MixedExternalProfile=>"混合外回转轮廓",Self::MixedInternalProfile=>"混合内回转轮廓",
-            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",Self::AxialKeyseatCandidate=>"轴向键槽几何候选",Self::FoldedRectangularPocketCandidate=>"折叠封闭矩形型腔候选",Self::NonconvexPolygonPocket=>"封闭非凸多边形型腔",Self::PolygonBossCandidate=>"多边形凸台候选",Self::OpenStepCandidate=>"开放式台阶候选",Self::StraightRibCandidate=>"直线筋板候选",Self::IslandPocketCandidate=>"带岛型腔候选",Self::MultilevelStepCandidate=>"多级台阶候选",
+            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",Self::AxialKeyseatCandidate=>"轴向键槽几何候选",Self::FoldedRectangularPocketCandidate=>"折叠封闭矩形型腔候选",Self::NonconvexPolygonPocket=>"封闭非凸多边形型腔",Self::PolygonBossCandidate=>"多边形凸台候选",Self::OpenStepCandidate=>"开放式台阶候选",Self::StraightRibCandidate=>"直线筋板候选",Self::IslandPocketCandidate=>"带岛型腔候选",Self::MultilevelStepCandidate=>"多级台阶候选",Self::PartialBoreWallCandidate=>"局部内圆柱壁候选",
         }
     }
 }
@@ -123,6 +123,14 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     let d=&r.defining_faces;let p=&r.constituent_faces;let h=&r.host_faces;
     let types=|ids:&[TopologyId],kind:SurfaceKind|ids.iter().all(|id|g.nodes().get(id).is_some_and(|n|n.surface==kind));
     let valid=match family{
+        Family::PartialBoreWallCandidate=>{
+            g.source()==DihedralSource::Occt&&d.len()==1&&p.is_empty()&&h.is_empty()&&types(d,SurfaceKind::Cylinder)&&
+                ["carrier_diameter_mm","axial_bounds_span_mm","tolerance_mm"].iter().all(|k|
+                    r.record.get(*k).and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.))&&
+                r.record.get("angular_bounds_span_rad").and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.&&x<=std::f64::consts::TAU+1e-6)&&
+                r.record.get("interior_trim_samples").and_then(|v|v.as_u64()).is_some_and(|n|(12..=81).contains(&n))&&
+                r.record.get("automation_eligible").and_then(|v|v.as_bool())==Some(false)
+        }
         Family::BoreWall|Family::ShaftWall=>d.len()==1&&p.is_empty()&&h.is_empty()&&types(d,SurfaceKind::Cylinder),
         Family::ConicalBlind|Family::Countersink|Family::CompoundBlind=>{
             let expected=if family==Family::CompoundBlind{3}else{2};

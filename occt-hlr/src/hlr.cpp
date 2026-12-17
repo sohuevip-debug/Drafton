@@ -578,6 +578,91 @@ rust::Vec<double> recognize_cylindrical_segments(rust::Slice<const uint8_t> payl
     }
 }
 
+// Partial wall evidence uses points strictly inside the actual UV trim.
+// It deliberately does not relax append_cylindrical_segment's rim tests.
+static bool append_partial_bore_wall(rust::Vec<double>& out,const TopoDS_Face& face,
+    size_t index,BRepClass3d_SolidClassifier& classifier) {
+    try {
+        BRepAdaptor_Surface surface(face);
+        if(surface.GetType()!=GeomAbs_Cylinder)return false;
+        const gp_Cylinder cyl=surface.Cylinder();
+        const gp_Vec axis(cyl.Axis().Direction());
+        const gp_Pnt origin=cyl.Location();
+        const double radius=cyl.Radius(),tau=2.0*std::acos(-1.0);
+        double u0,u1,v0,v1;
+        BRepTools::UVBounds(face,u0,u1,v0,v1);
+        double tol=std::max(BRep_Tool::Tolerance(face),Precision::Confusion());
+        if(!std::isfinite(radius)||!std::isfinite(u0)||!std::isfinite(u1)||
+            !std::isfinite(v0)||!std::isfinite(v1)||u1-u0<=1.0e-4||u1-u0>tau+1.0e-6||v1<=v0)return false;
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
+        TopExp::MapShapes(face,TopAbs_EDGE,edges);
+        for(int i=1;i<=edges.Extent();++i) {
+            const TopoDS_Edge e=TopoDS::Edge(edges(i));
+            if(BRep_Tool::Degenerated(e))return false;
+            tol=std::max(tol,BRep_Tool::Tolerance(e));
+        }
+        const double probe=std::max(tol*16.0,radius*1.0e-5);
+        if(!std::isfinite(probe)||probe>=0.02*std::min({radius,v1-v0,radius*(u1-u0)}))return false;
+        int accepted=0,rows=0,columns[9]={0};
+        for(int j=0;j<9;++j) {
+            int row=0;
+            const double v=v0+(v1-v0)*(j+0.5)/9.0;
+            const gp_Pnt center=origin.Translated(axis*v);
+            for(int i=0;i<9;++i) {
+                const double u=u0+(u1-u0)*(i+0.5)/9.0;
+                BRepClass_FaceClassifier trim(face,gp_Pnt2d(u,v),Precision::PConfusion());
+                if(trim.State()!=TopAbs_IN)continue;
+                const gp_Pnt p=surface.Value(u,v);
+                gp_Vec radial(center,p);
+                if(std::abs(radial.Magnitude()-radius)>4.0*tol)return false;
+                radial.Normalize();
+                classifier.Perform(p.Translated(radial*(-probe)),tol);
+                if(classifier.State()!=TopAbs_OUT)return false;
+                classifier.Perform(p.Translated(radial*probe),tol);
+                if(classifier.State()!=TopAbs_IN)return false;
+                ++accepted;++row;++columns[i];
+            }
+            if(row>=2)++rows;
+        }
+        int cols=0;for(int n:columns)if(n>=2)++cols;
+        if(accepted<12||rows<3||cols<3)return false;
+        const gp_Pnt center=origin.Translated(axis*((v0+v1)*0.5));
+        const double record[]={static_cast<double>(index),radius,v1-v0,u1-u0,
+            axis.X(),axis.Y(),axis.Z(),center.X(),center.Y(),center.Z(),tol,static_cast<double>(accepted)};
+        for(double value:record)if(!std::isfinite(value))return false;
+        for(double value:record)out.push_back(value);
+        return true;
+    } catch(const Standard_Failure&) {return false;}
+}
+
+rust::Vec<double> recognize_partial_bore_walls(rust::Slice<const uint8_t> payload) {
+    if(payload.size()==0)throw std::runtime_error("Empty partial bore payload");
+    try {
+        TopoDS_Shape root;
+        std::istringstream input{std::string(reinterpret_cast<const char*>(payload.data()),payload.size())};
+        BinTools::Read(root,input);
+        if(root.IsNull())throw std::runtime_error("Null partial bore payload");
+        rust::Vec<double> records;
+        size_t count=0,solids=0;
+        for(TopExp_Explorer sx(root,TopAbs_SOLID);sx.More();sx.Next()) {
+            ++solids;
+            const TopoDS_Solid solid=TopoDS::Solid(sx.Current());
+            const bool valid=BRepCheck_Analyzer(solid).IsValid();
+            BRepClass3d_SolidClassifier classifier(solid);
+            for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next()) {
+                if(valid)append_partial_bore_wall(records,TopoDS::Face(fx.Current()),count,classifier);
+                ++count;
+            }
+        }
+        if(solids==0)throw std::runtime_error("Partial bore evidence requires a solid");
+        rust::Vec<double> out;out.push_back(static_cast<double>(count));
+        for(double value:records)out.push_back(value);
+        return out;
+    } catch(const Standard_Failure& failure) {
+        throw std::runtime_error(std::string("OCCT partial bore evidence failed: ")+failure.GetMessageString());
+    }
+}
+
 // Exterior frusta are intentionally separate from bore-end cones. Require two
 // complete circular rims, full periodic coverage and material on the radial inside.
 static bool append_external_frustum(rust::Vec<double>& out,const TopoDS_Face& face,

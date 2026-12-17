@@ -184,6 +184,42 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
                 shafts.push(MappedBore { id,index,segment,tolerance });
             }
         }
+        // A second pass only when an unclassified cylindrical face remains.
+        // Complete bore/shaft evidence retains its existing stricter contract.
+        if graph.source()==crate::topology::brep_aag::DihedralSource::Occt&&
+            solid_faces.iter().any(|id|!seen.contains(id)&&graph.nodes().get(id).is_some_and(|n|
+                n.surface==crate::topology::brep_aag::SurfaceKind::Cylinder)){
+            let (count,partial)=occt_hlr::recognize_partial_bore_walls(&payload)?;
+            if count!=faces.len(){return Err("Partial bore Face traversal mismatch".into());}
+            for wall in partial{
+                let native=faces.get(wall.face_index).ok_or("Partial bore source out of range")?;
+                let id=*reverse.get(&native.id()).ok_or("Partial bore has no CAD-IR Face ID")?;
+                if seen.contains(&id)||graph.has_ambiguous_boundary(id){continue;}
+                let (index,source)=source_face(id).ok_or("Partial bore source missing")?;
+                let SurfaceGeometry::Cylinder{origin,axis,radius}=&source.surface else{return Err("Partial bore carrier type mismatch".into());};
+                let tol=source.tolerance.max(wall.tolerance).max(1e-7);
+                let axis_norm=norm(axis.0);
+                if !axis_norm.is_finite()||axis_norm<=1e-14||!tol.is_finite()||source.tolerance<0.||
+                    (*radius-wall.radius).abs()>4.*tol{continue;}
+                let axis=axis.0.map(|v|v/axis_norm);
+                let d=sub(wall.center,origin.0);
+                let off=sub(d,axis.map(|v|v*dot(d,axis)));
+                if !parallel(axis,wall.axis)||norm(off)>4.*tol{continue;}
+                let (diameter,span,tolerance)=(2.*wall.radius*scale,wall.axial_bounds_span*scale,tol*scale);
+                let center=wall.center.map(|v|v*scale);
+                if [diameter,span,tolerance].iter().any(|v|!v.is_finite()||*v<=0.)||
+                    center.iter().any(|v|!v.is_finite()){continue;}
+                records.push(SupportingEvidenceRecord{evidence_index:records.len(),family_record_index:records.len(),
+                    family:"native_partial_bore_wall_candidate".into(),record:serde_json::json!({
+                        "carrier_diameter_mm":diameter,"axial_bounds_span_mm":span,
+                        "angular_bounds_span_rad":wall.angular_bounds_span,"axis":wall.axis,"center_mm":center,
+                        "tolerance_mm":tolerance,"interior_trim_samples":wall.samples,"automation_eligible":false,
+                        "scope":"sampled inward cylindrical wall; bounds are not full coverage, bore depth or end evidence"}),
+                    defining_face_indices:vec![index],constituent_face_indices:Vec::new(),host_face_indices:Vec::new(),
+                    instance_face_group_indices:Vec::new(),defining_faces:vec![id],constituent_faces:Vec::new(),
+                    host_faces:Vec::new(),instance_face_groups:Vec::new()});
+            }
+        }
         // Never combine candidates from different OCCT solids or occurrences.
         for profile in assemble_profiles(&mapped,&annular_links(brep,graph,&mapped).into_iter()
             .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>()) {

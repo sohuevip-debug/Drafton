@@ -5,6 +5,7 @@ mod ffi {
         fn classify_solid_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn classify_shell_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn recognize_cylindrical_segments(payload: &[u8]) -> Result<Vec<f64>>;
+        fn recognize_partial_bore_walls(payload: &[u8]) -> Result<Vec<f64>>;
         fn recognize_external_frusta(payload: &[u8]) -> Result<Vec<f64>>;
         fn recognize_round_recesses(payload: &[u8]) -> Result<Vec<f64>>;
         fn project_brep(
@@ -78,6 +79,35 @@ impl CylindricalSegment {
             _ => BoreKind::Unresolved,
         }
     }
+}
+
+#[derive(Clone,Debug)]
+pub struct PartialBoreWall{
+    pub face_index:usize,pub radius:f64,pub axial_bounds_span:f64,pub angular_bounds_span:f64,
+    pub axis:[f64;3],pub center:[f64;3],pub tolerance:f64,pub samples:usize,
+}
+pub fn recognize_partial_bore_walls(payload:&[u8])->Result<(usize,Vec<PartialBoreWall>),String>{
+    let raw=ffi::recognize_partial_bore_walls(payload).map_err(|e|e.to_string())?;
+    parse_partial_bore_walls(&raw)
+}
+fn parse_partial_bore_walls(raw:&[f64])->Result<(usize,Vec<PartialBoreWall>),String>{
+    let Some((&count,body))=raw.split_first()else{return Err("Missing partial bore header".into());};
+    if !count.is_finite()||count<0.||count.fract()!=0.||count>=usize::MAX as f64||body.len()%12!=0{
+        return Err("Invalid partial bore header".into());
+    }
+    let mut seen=std::collections::BTreeSet::new();let mut out=Vec::new();
+    for v in body.chunks_exact(12){
+        if v.iter().any(|x|!x.is_finite())||v[0]<0.||v[0].fract()!=0.||v[0]>=count||
+            v[1]<=0.||v[2]<=0.||v[3]<=0.||v[3]>std::f64::consts::TAU+1e-6||
+            (v[4]*v[4]+v[5]*v[5]+v[6]*v[6]-1.).abs()>1e-6||v[10]<=0.||
+            v[11].fract()!=0.||!(12.0..=81.0).contains(&v[11])||!seen.insert(v[0] as usize){
+            return Err("Invalid partial bore evidence".into());
+        }
+        out.push(PartialBoreWall{face_index:v[0] as usize,radius:v[1],axial_bounds_span:v[2],
+            angular_bounds_span:v[3],axis:[v[4],v[5],v[6]],center:[v[7],v[8],v[9]],
+            tolerance:v[10],samples:v[11] as usize});
+    }
+    Ok((count as usize,out))
 }
 
 pub fn recognize_cylindrical_segments(payload: &[u8]) -> Result<(usize, Vec<CylindricalSegment>), String> {
