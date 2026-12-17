@@ -57,68 +57,111 @@ pub struct DrawingSheet {
 }
 
 impl DrawingSheet {
-    /// Export the four orthographic/isometric views as a standalone SVG sheet.
-    /// Coordinates are normalized per view; source B-Rep geometry is never altered.
+    /// Export a third-angle orthographic sheet with one shared drawing scale.
+    /// Front/Top share their X origin and scale; Front/Right share their Z
+    /// origin and scale. Isometric occupies the upper-right cell.
     pub fn to_svg(&self, width: u32, height: u32) -> Result<String, String> {
         if width < 400 || height < 300 {
             return Err("SVG 图纸尺寸至少为 400 × 300。".into());
         }
-        if self.views.is_empty() {
-            return Err("没有可导出的工程视图。".into());
-        }
-        let required_views = [
-            ProjectionView::Front,
-            ProjectionView::Top,
-            ProjectionView::Right,
-            ProjectionView::Isometric,
-        ];
-        if self.views.len() != required_views.len()
-            || required_views.iter().any(|required| {
-                self.views.iter().filter(|view| view.view == Some(*required)).count() != 1
-            })
-        {
+        if self.views.len() != 4 {
             return Err("工程图必须且只能包含主视、俯视、右视和等轴测四个视图。".into());
         }
-        let cell_w = width as f64 / 2.0;
-        let cell_h = height as f64 / 2.0;
-        let mut svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><rect width="100%" height="100%" fill="white"/>"#
-        );
-        for (view_index, view) in self.views.iter().enumerate() {
-            let col = view_index % 2;
-            let row = view_index / 2;
-            let ox = col as f64 * cell_w;
-            let oy = row as f64 * cell_h;
+
+        // A fixed layout prevents caller iteration order from changing the
+        // engineering projection arrangement: Top / Isometric above
+        // Front / Right (third-angle projection).
+        let layout = [
+            (ProjectionView::Top, 0usize, 0usize),
+            (ProjectionView::Isometric, 1, 0),
+            (ProjectionView::Front, 0, 1),
+            (ProjectionView::Right, 1, 1),
+        ];
+        let mut ordered = Vec::with_capacity(4);
+        for (kind, col, row) in layout {
+            let mut matches = self.views.iter().filter(|view| view.view == Some(kind));
+            let view = matches.next().ok_or_else(|| {
+                format!("工程图缺少 {}。", kind.label())
+            })?;
+            if matches.next().is_some() {
+                return Err(format!("工程图包含重复的 {}。", kind.label()));
+            }
+            ordered.push((kind, col, row, view));
+        }
+
+        // HLR's local frame has Front X pointing toward -world-X. Flip only
+        // that horizontal coordinate so Front and Top align on the same +X
+        // drafting axis. The other camera frames already use +Y/+Z.
+        let map_point = |kind: ProjectionView, point: [f64; 2]| -> [f64; 2] {
+            match kind {
+                ProjectionView::Front => [-point[0], point[1]],
+                ProjectionView::Top | ProjectionView::Right | ProjectionView::Isometric => point,
+            }
+        };
+
+        let mut bounds = Vec::with_capacity(4);
+        let mut max_span_x: f64 = 0.0;
+        let mut max_span_y: f64 = 0.0;
+        for (kind, _, _, view) in &ordered {
             let mut min = [f64::INFINITY; 2];
             let mut max = [f64::NEG_INFINITY; 2];
             for curve in &view.curves {
                 for point in &curve.points {
+                    if !point[0].is_finite() || !point[1].is_finite() {
+                        return Err(format!("{} 包含 NaN/Inf 投影坐标，拒绝导出。", kind.label()));
+                    }
+                    let point = map_point(*kind, *point);
                     min[0] = min[0].min(point[0]);
                     min[1] = min[1].min(point[1]);
                     max[0] = max[0].max(point[0]);
                     max[1] = max[1].max(point[1]);
                 }
             }
+            if min[0].is_finite() && min[1].is_finite() && max[0].is_finite() && max[1].is_finite() {
+                max_span_x = max_span_x.max((max[0] - min[0]).max(1.0e-9));
+                max_span_y = max_span_y.max((max[1] - min[1]).max(1.0e-9));
+                bounds.push(Some((min, max)));
+            } else {
+                bounds.push(None);
+            }
+        }
+        if bounds.iter().all(Option::is_none) {
+            return Err("四个工程视图均没有可导出的投影曲线。".into());
+        }
+
+        let cell_w = width as f64 / 2.0;
+        let cell_h = height as f64 / 2.0;
+        let margin = 28.0;
+        let scale = ((cell_w - margin * 2.0) / max_span_x)
+            .min((cell_h - margin * 2.0) / max_span_y);
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err("工程视图范围超出 SVG 图纸可用区域。".into());
+        }
+
+        let mut svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><rect width="100%" height="100%" fill="white"/>"#
+        );
+        for (index, (kind, col, row, view)) in ordered.iter().enumerate() {
+            let ox = *col as f64 * cell_w;
+            let oy = *row as f64 * cell_h;
             svg.push_str(&format!(
                 r##"<g transform="translate({ox:.3} {oy:.3})"><rect x="0.5" y="0.5" width="{:.3}" height="{:.3}" fill="none" stroke="#b8b8b8" stroke-width="0.7"/>"##,
                 cell_w - 1.0, cell_h - 1.0
             ));
             svg.push_str(&format!(
                 r##"<text x="12" y="20" font-family="sans-serif" font-size="12" fill="#333">{}</text>"##,
-                view.view.map(|v| v.label()).unwrap_or("工程视图")
+                kind.label()
             ));
-            if min[0].is_finite() && min[1].is_finite() && max[0].is_finite() && max[1].is_finite() {
-                let span_x = (max[0] - min[0]).max(1.0e-9);
-                let span_y = (max[1] - min[1]).max(1.0e-9);
-                let margin = 24.0;
-                let scale = ((cell_w - margin * 2.0) / span_x)
-                    .min((cell_h - margin * 2.0) / span_y);
-                let draw_w = span_x * scale;
-                let draw_h = span_y * scale;
+
+            if let Some((min, max)) = bounds[index] {
+                let draw_w = (max[0] - min[0]).max(1.0e-9) * scale;
+                let draw_h = (max[1] - min[1]).max(1.0e-9) * scale;
                 let tx = (cell_w - draw_w) * 0.5 - min[0] * scale;
                 let ty = (cell_h - draw_h) * 0.5 + max[1] * scale;
-                let inverse_scale = -scale;
-                svg.push_str(&format!(r#"<g transform="translate({tx:.6} {ty:.6}) scale({scale:.8} {inverse_scale:.8})">"#));
+                svg.push_str(&format!(
+                    r#"<g transform="translate({tx:.6} {ty:.6}) scale({scale:.8} {:.8})">"#,
+                    -scale
+                ));
                 for curve in &view.curves {
                     if curve.points.len() < 2 { continue; }
                     let (stroke, dash, stroke_width) = match curve.line_class {
@@ -130,6 +173,7 @@ impl DrawingSheet {
                     };
                     let mut path = String::new();
                     for (point_index, point) in curve.points.iter().enumerate() {
+                        let point = map_point(*kind, *point);
                         if point_index == 0 {
                             path.push_str(&format!("M {:.6} {:.6}", point[0], point[1]));
                         } else {
