@@ -569,10 +569,14 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
                 }
             }
             [] => {
+                if matches!(&source.curve, CurveGeometry::Circle { .. }) && !source.is_closed {
+                    return Err(format!("Edge {} 是非闭合圆弧但没有端点 Vertex，无法恢复圆弧相位。", source.id.0));
+                }
                 let first = synthetic_vertex;
                 synthetic_vertex += 1;
                 if source.is_closed {
-                    let point = curve.value(source.range.start);
+                    let parameter = if matches!(&source.curve, CurveGeometry::Circle { .. }) { 0.0 } else { source.range.start };
+                    let point = curve.value(parameter);
                     (first, first, point, point)
                 } else {
                     let second = synthetic_vertex;
