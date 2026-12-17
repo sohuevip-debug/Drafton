@@ -171,6 +171,78 @@ fn axis_offset(a: AxisLine, b: AxisLine) -> f64 {
     length(cross(sub(b.origin, a.origin), a.direction))
 }
 
+fn classify_face_relation(
+    id_a: TopologyId,
+    id_b: TopologyId,
+    a: &cad_ir::topology::BRepFace,
+    b: &cad_ir::topology::BRepFace,
+    global_relation_scan: bool,
+) -> Option<TopoGeomFeature> {
+    let linear_tol = a.tolerance.max(b.tolerance).max(1.0e-8);
+    let angular_tol = 1.0e-6;
+    let mut relation = None;
+    let mut detail = String::new();
+
+    if let (Some(axis_a), Some(axis_b)) = (surface_axis(&a.surface), surface_axis(&b.surface)) {
+        if parallel(axis_a.direction, axis_b.direction, angular_tol)
+            && axis_offset(axis_a, axis_b) <= linear_tol {
+            relation = Some(TopoGeomFeatureKind::CoaxialFaces);
+            detail = format!(
+                "Face {} 与 Face {} 的解析轴线重合；位置容差 {:.3e}",
+                id_a.0, id_b.0, linear_tol,
+            );
+        }
+    }
+    if relation.is_none() {
+        if let (Some(plane_a), Some(plane_b)) = (surface_plane(&a.surface), surface_plane(&b.surface)) {
+            if parallel(plane_a.normal, plane_b.normal, angular_tol) {
+                let distance = dot(sub(plane_b.origin, plane_a.origin), plane_a.normal).abs();
+                if distance <= linear_tol {
+                    relation = Some(TopoGeomFeatureKind::CoplanarFaces);
+                    detail = format!("两平面法向平行且间距 {:.3e} ≤ {:.3e}", distance, linear_tol);
+                } else {
+                    relation = Some(TopoGeomFeatureKind::ParallelFaces);
+                    detail = format!("两平面法向平行；间距 {:.6}", distance);
+                }
+            } else if dot(plane_a.normal, plane_b.normal).abs() <= angular_tol {
+                relation = Some(TopoGeomFeatureKind::PerpendicularFaces);
+                detail = "两平面法向近似正交".into();
+            }
+        } else if let (Some(plane), Some(axis)) = (
+            surface_plane(&a.surface).or_else(|| surface_plane(&b.surface)),
+            surface_axis(&a.surface).or_else(|| surface_axis(&b.surface)),
+        ) {
+            let alignment = dot(plane.normal, axis.direction).abs();
+            if alignment <= angular_tol {
+                relation = Some(TopoGeomFeatureKind::ParallelFaces);
+                detail = "平面与解析曲面轴线平行".into();
+            } else if (alignment - 1.0).abs() <= angular_tol {
+                relation = Some(TopoGeomFeatureKind::PerpendicularFaces);
+                detail = "平面法向与解析曲面轴线平行".into();
+            }
+        } else if let (Some(axis_a), Some(axis_b)) = (surface_axis(&a.surface), surface_axis(&b.surface)) {
+            if parallel(axis_a.direction, axis_b.direction, angular_tol) {
+                relation = Some(TopoGeomFeatureKind::ParallelFaces);
+                detail = "两解析曲面的轴线平行".into();
+            }
+        }
+    }
+
+    let kind = relation?;
+    let scope = if global_relation_scan {
+        "全局解析曲面关系"
+    } else {
+        "大模型性能保护：仅检查共享边邻接面"
+    };
+    Some(TopoGeomFeature {
+        kind,
+        entity_id: id_a,
+        entity_kind: "Face",
+        related_entity_ids: vec![id_b],
+        detail: format!("{}；{}", scope, detail),
+    })
+}
+
 fn face_surface_kind(surface: &SurfaceGeometry) -> TopoGeomFeatureKind {
     match surface {
         SurfaceGeometry::Plane { .. } => TopoGeomFeatureKind::PlaneFace,
@@ -403,83 +475,35 @@ fn recognize_topology_features_unchecked(
     // For very large models, keep the background pass bounded and use the
     // adjacency graph as the candidate set rather than an unbounded O(F^2) scan.
     let global_relation_scan = brep.faces.len() <= 2048;
-    let relation_pairs: Vec<(TopologyId, TopologyId)> = if global_relation_scan {
-        let mut pairs = Vec::new();
+    if global_relation_scan {
+        // Stream the modest-model pair scan. Do not materialise O(F²) pairs in memory.
         for i in 0..brep.faces.len() {
             for j in (i + 1)..brep.faces.len() {
-                let a = brep.faces[i].id;
-                let b = brep.faces[j].id;
-                if face_components.get(&a) != face_components.get(&b) { continue; }
-                pairs.push(if a < b { (a, b) } else { (b, a) });
+                let first_id = brep.faces[i].id;
+                let second_id = brep.faces[j].id;
+                if face_components.get(&first_id) != face_components.get(&second_id) { continue; }
+                let (id_a, id_b) = if first_id <= second_id {
+                    (first_id, second_id)
+                } else {
+                    (second_id, first_id)
+                };
+                let (Some(a), Some(b)) = (faces.get(&id_a), faces.get(&id_b)) else { continue };
+                if let Some(feature) = classify_face_relation(id_a, id_b, a, b, true) {
+                    features.push(feature);
+                }
             }
         }
-        pairs
     } else {
-        face_neighbours.iter().flat_map(|(face_a, neighbours)| {
-            neighbours.iter().filter_map(move |face_b| {
-                (face_a < face_b).then_some((*face_a, *face_b))
-            })
-        }).collect()
-    };
-    for pair in relation_pairs {
-            let (Some(a), Some(b)) = (faces.get(&pair.0), faces.get(&pair.1)) else { continue };
-            let linear_tol = a.tolerance.max(b.tolerance).max(1.0e-8);
-            let angular_tol = 1.0e-6;
-            let mut relation = None;
-            let mut detail = String::new();
-
-            if let (Some(axis_a), Some(axis_b)) = (surface_axis(&a.surface), surface_axis(&b.surface)) {
-                if parallel(axis_a.direction, axis_b.direction, angular_tol)
-                    && axis_offset(axis_a, axis_b) <= linear_tol {
-                    relation = Some(TopoGeomFeatureKind::CoaxialFaces);
-                    detail = format!("Face {} 与 Face {} 的解析轴线重合；位置容差 {:.3e}", pair.0.0, pair.1.0, linear_tol);
+        // For very large B-reps, keep the scan bounded to the adjacency graph.
+        for (face_a, neighbours) in &face_neighbours {
+            for face_b in neighbours {
+                if face_a >= face_b { continue; }
+                let (Some(a), Some(b)) = (faces.get(face_a), faces.get(face_b)) else { continue };
+                if let Some(feature) = classify_face_relation(*face_a, *face_b, a, b, false) {
+                    features.push(feature);
                 }
             }
-            if relation.is_none() {
-                if let (Some(plane_a), Some(plane_b)) = (surface_plane(&a.surface), surface_plane(&b.surface)) {
-                    if parallel(plane_a.normal, plane_b.normal, angular_tol) {
-                        let distance = dot(sub(plane_b.origin, plane_a.origin), plane_a.normal).abs();
-                        if distance <= linear_tol {
-                            relation = Some(TopoGeomFeatureKind::CoplanarFaces);
-                            detail = format!("两平面法向平行且间距 {:.3e} ≤ {:.3e}", distance, linear_tol);
-                        } else {
-                            relation = Some(TopoGeomFeatureKind::ParallelFaces);
-                            detail = format!("两平面法向平行；间距 {:.6}", distance);
-                        }
-                    } else if dot(plane_a.normal, plane_b.normal).abs() <= angular_tol {
-                        relation = Some(TopoGeomFeatureKind::PerpendicularFaces);
-                        detail = "两平面法向近似正交".into();
-                    }
-                } else if let (Some(plane), Some(axis)) = (
-                    surface_plane(&a.surface).or_else(|| surface_plane(&b.surface)),
-                    surface_axis(&a.surface).or_else(|| surface_axis(&b.surface)),
-                ) {
-                    let alignment = dot(plane.normal, axis.direction).abs();
-                    if alignment <= angular_tol {
-                        relation = Some(TopoGeomFeatureKind::ParallelFaces);
-                        detail = "平面与解析曲面轴线平行".into();
-                    } else if (alignment - 1.0).abs() <= angular_tol {
-                        relation = Some(TopoGeomFeatureKind::PerpendicularFaces);
-                        detail = "平面法向与解析曲面轴线平行".into();
-                    }
-                } else if let (Some(axis_a), Some(axis_b)) = (surface_axis(&a.surface), surface_axis(&b.surface)) {
-                    if parallel(axis_a.direction, axis_b.direction, angular_tol) {
-                        relation = Some(TopoGeomFeatureKind::ParallelFaces);
-                        detail = "两解析曲面的轴线平行".into();
-                    }
-                }
-            }
-            if let Some(kind) = relation {
-                let scope = if global_relation_scan {
-                    "全局解析曲面关系"
-                } else {
-                    "大模型性能保护：仅检查共享边邻接面"
-                };
-                features.push(TopoGeomFeature {
-                    kind, entity_id: pair.0, entity_kind: "Face",
-                    related_entity_ids: vec![pair.1], detail: format!("{}；{}", scope, detail),
-                });
-            }
+        }
     }
 
     // Transition-face candidates are evidence-based, not asserted manufacturing
