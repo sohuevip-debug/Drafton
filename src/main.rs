@@ -5453,12 +5453,12 @@ impl eframe::App for MyCadApp {
                                         let items = families.iter().map(|family| {
                                             let count = self.feature_results.iter()
                                                 .filter(|item| item.feature.family == *family).count();
-                                            (format!("{} ({})", feature_recognition::family_label(family), count),
-                                             format!("{}：{} 项加工特征；点击高亮该类型的全部识别结果。", feature_recognition::family_label(family), count))
+                                            (format!("{} ({})", feature_recognition::family_label(*family), count),
+                                             format!("{}：{} 项加工特征；点击高亮该类型的全部识别结果。", feature_recognition::family_label(*family), count))
                                         }).collect::<Vec<_>>();
                                         ribbon_compact_group(ui, title, &items, |index| {
                                             if let Some(family) = families.get(index) {
-                                                self.set_feature_family_highlight(family);
+                                                self.set_feature_family_highlight(*family);
                                             }
                                         });
                                         ui.separator();
