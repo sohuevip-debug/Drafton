@@ -3246,6 +3246,9 @@ impl MyCadApp {
                                 }
                             });
                     }
+                    if let Some(message) = drawing_export_message {
+                        ui.label(egui::RichText::new(message).small().strong());
+                    }
                     if selected_model.is_some() && !self.feature_results.iter()
                         .any(|item| Some(item.model_index) == selected_model)
                     {
