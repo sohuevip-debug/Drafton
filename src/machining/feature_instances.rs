@@ -10,7 +10,7 @@ use crate::machining::recess_seed::RecessFloorCandidate;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub enum Family{
     BoreWall,ShaftWall,ConicalBlind,Countersink,CompoundBlind,Counterbore,SteppedBore,
-    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,
+    ExternalTaper,SteppedShaft,RectangularRing,VRecess,RoundRecess,InternalRoundRecess,ParallelWallRecess,MixedExternalProfile,MixedInternalProfile,OpenStraightSlot,BlindEndSlot,RectangularPocket,RoundedPocketCandidate,RoundedBlindEndSlotCandidate,ConvexPolygonPocket,RoundedThroughSlotCandidate,
 }
 impl Family{
     fn parse(s:&str)->Option<Self>{
@@ -23,7 +23,7 @@ impl Family{
             "native_v_annular_recess"=>Self::VRecess,"native_round_annular_recess"=>Self::RoundRecess,
             "native_internal_round_recess"=>Self::InternalRoundRecess,
             "native_mixed_external_profile"=>Self::MixedExternalProfile,"native_mixed_internal_profile"=>Self::MixedInternalProfile,
-            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,_=>return None
+            "native_open_straight_slot"=>Self::OpenStraightSlot,"native_blind_end_slot"=>Self::BlindEndSlot,"native_rectangular_pocket"=>Self::RectangularPocket,"native_rounded_pocket_candidate"=>Self::RoundedPocketCandidate,"native_rounded_blind_end_slot_candidate"=>Self::RoundedBlindEndSlotCandidate,"native_convex_polygon_pocket"=>Self::ConvexPolygonPocket,"native_rounded_through_slot_candidate"=>Self::RoundedThroughSlotCandidate,_=>return None
         })
     }
     pub fn label(self)->&'static str{
@@ -34,7 +34,7 @@ impl Family{
             Self::RectangularRing=>"矩形环槽",Self::VRecess=>"V 形环槽",Self::RoundRecess=>"外圆底环槽",
             Self::InternalRoundRecess=>"内圆底环槽",Self::ParallelWallRecess=>"平行双壁凹区候选",
             Self::MixedExternalProfile=>"混合外回转轮廓",Self::MixedInternalProfile=>"混合内回转轮廓",
-            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",
+            Self::OpenStraightSlot=>"两端开放直槽",Self::BlindEndSlot=>"单端开放直槽",Self::RectangularPocket=>"封闭矩形型腔",Self::RoundedPocketCandidate=>"双圆端型腔候选",Self::RoundedBlindEndSlotCandidate=>"单圆端开放槽候选",Self::ConvexPolygonPocket=>"封闭凸多边形型腔",Self::RoundedThroughSlotCandidate=>"圆端无底贯通槽候选",
         }
     }
 }
@@ -138,6 +138,10 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
             p.iter().filter(|id|g.nodes().get(id).is_some_and(|n|n.surface==SurfaceKind::Plane)).count()==2&&
             p.iter().filter(|id|g.nodes().get(id).is_some_and(|n|n.surface==SurfaceKind::Cylinder)).count()==(if family==Family::RoundedPocketCandidate{2}else{1})&&
             ["width_mm","straight_length_mm","depth_mm","end_radius_mm"].iter().all(|k|r.record.get(*k).and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.0)),
+        Family::RoundedThroughSlotCandidate=>d.len()==2&&p.len()==2&&h.len()==2&&types(d,SurfaceKind::Plane)&&types(p,SurfaceKind::Cylinder)&&types(h,SurfaceKind::Plane)&&
+            r.record.get("mouth_count").and_then(|v|v.as_u64())==Some(2)&&
+            r.record.get("has_floor").and_then(|v|v.as_bool())==Some(false)&&
+            ["width_mm","straight_length_mm","thickness_mm","end_radius_mm"].iter().all(|k|r.record.get(*k).and_then(|v|v.as_f64()).is_some_and(|x|x.is_finite()&&x>0.)),
         Family::ConvexPolygonPocket=>d.len()==1&&(3..=64).contains(&p.len())&&h.len()==1&&types(d,SurfaceKind::Plane)&&types(p,SurfaceKind::Plane)&&types(h,SurfaceKind::Plane)&&
             r.record.get("side_count").and_then(|v|v.as_u64())==Some(p.len() as u64)&&
             r.record.get("open_end_count").and_then(|v|v.as_u64())==Some(0)&&
