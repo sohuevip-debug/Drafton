@@ -843,6 +843,7 @@ pub enum DrawingAnnotationKind {
     FilletRadius,
     ChamferCallout,
     StepDiameter,
+    OverallDimension,
 }
 
 impl DrawingAnnotationKind {
@@ -853,13 +854,14 @@ impl DrawingAnnotationKind {
             Self::FilletRadius => "圆角半径标注",
             Self::ChamferCallout => "倒角标注",
             Self::StepDiameter => "阶梯直径标注",
+            Self::OverallDimension => "视图总体尺寸",
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct DrawingAnnotationCandidate {
-    pub feature_index: usize,
+    pub feature_index: Option<usize>,
     pub feature_family: String,
     pub view: ProjectionView,
     pub kind: DrawingAnnotationKind,
@@ -941,7 +943,7 @@ pub fn build_drawing_annotation_candidates(
                         ]
                     };
                     candidates.push(DrawingAnnotationCandidate {
-                        feature_index,
+                        feature_index: Some(feature_index),
                         feature_family: feature.family.clone(),
                         view: *view,
                         kind: DrawingAnnotationKind::HoleCenterline,
@@ -1063,6 +1065,74 @@ pub fn build_drawing_annotation_candidates(
                 _ => {}
             }
         }
+    }
+    candidates
+}
+
+/// Overall projected width/height dimensions for orthographic views, measured from
+/// the exact B-rep vertex envelope in millimetres and linked to a source Face.
+pub fn build_overall_dimension_candidates(
+    brep: &BRepTopology,
+    unit_scale_to_mm: f64,
+    views: &[(ProjectionView, Vec<BRepProjectedCurve>)],
+) -> Vec<DrawingAnnotationCandidate> {
+    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 || brep.vertices.len() < 2 {
+        return Vec::new();
+    }
+    let Some(source) = brep.faces.first().map(|face| ProjectionSource::Face(face.id))
+        .or_else(|| brep.edges.first().map(|edge| ProjectionSource::Edge(edge.id)))
+    else { return Vec::new() };
+    let points = brep.vertices.iter().map(|vertex| [
+        vertex.point.0[0] * unit_scale_to_mm,
+        vertex.point.0[1] * unit_scale_to_mm,
+        vertex.point.0[2] * unit_scale_to_mm,
+    ]).collect::<Vec<_>>();
+    let mut candidates = Vec::new();
+    for (view, _) in views {
+        if *view == ProjectionView::Isometric { continue; }
+        let (toward, up) = view.camera();
+        let Some(camera) = haecceity::hlr::View::new(toward, up) else { continue };
+        let projected = points.iter().map(|point| camera.map(*point)).collect::<Vec<_>>();
+        let min_x = projected.iter().map(|point| point[0]).fold(f64::INFINITY, f64::min);
+        let max_x = projected.iter().map(|point| point[0]).fold(f64::NEG_INFINITY, f64::max);
+        let min_y = projected.iter().map(|point| point[1]).fold(f64::INFINITY, f64::min);
+        let max_y = projected.iter().map(|point| point[1]).fold(f64::NEG_INFINITY, f64::max);
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        if !width.is_finite() || !height.is_finite() || width <= 1.0e-6 || height <= 1.0e-6 {
+            continue;
+        }
+        let offset = (width.max(height) * 0.08).max(3.0);
+        let horizontal_y = min_y - offset;
+        let vertical_x = max_x + offset;
+        candidates.push(DrawingAnnotationCandidate {
+            feature_index: None,
+            feature_family: "overall_dimensions".into(),
+            view: *view,
+            kind: DrawingAnnotationKind::OverallDimension,
+            text: format_mm(width),
+            anchor: [(min_x + max_x) * 0.5, horizontal_y],
+            geometry: vec![
+                [min_x, horizontal_y], [max_x, horizontal_y],
+                [min_x, min_y], [min_x, horizontal_y],
+                [max_x, min_y], [max_x, horizontal_y],
+            ],
+            source,
+        });
+        candidates.push(DrawingAnnotationCandidate {
+            feature_index: None,
+            feature_family: "overall_dimensions".into(),
+            view: *view,
+            kind: DrawingAnnotationKind::OverallDimension,
+            text: format_mm(height),
+            anchor: [vertical_x, (min_y + max_y) * 0.5],
+            geometry: vec![
+                [vertical_x, min_y], [vertical_x, max_y],
+                [max_x, min_y], [vertical_x, min_y],
+                [max_x, max_y], [vertical_x, max_y],
+            ],
+            source,
+        });
     }
     candidates
 }
