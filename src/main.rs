@@ -3300,6 +3300,54 @@ impl MyCadApp {
         rgb.map(|channel| channel + v - c)
     }
 
+    fn append_feature_edge_highlights(
+        &self,
+        model_index: usize,
+        lines: &mut Vec<GpuVertex>,
+        original_bounds: Option<(DVec3, DVec3)>,
+    ) {
+        for ((highlight_model, geometry_id), edge_ids) in &self.feature_highlight_edge_ids {
+            if *highlight_model != model_index || edge_ids.is_empty() {
+                continue;
+            }
+            let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
+                exact.geometry_id == *geometry_id
+                    && exact.viewport_model_index == Some(model_index)
+            }) else { continue };
+            let Some(solids) = self.ir_solids_by_geometry.get(geometry_id) else { continue };
+            let unit_scale = exact.unit_scale_to_mm
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .unwrap_or(1.0);
+            let transform = cadrum::DMat4::from_scale(DVec3::splat(unit_scale))
+                * cadrum::DMat4::from_cols_array(&exact.world_transform.matrix);
+            if !transform.is_finite() {
+                continue;
+            }
+            let explosion = self.explosion_offset(model_index, original_bounds);
+            let tessellation = cadrum::Tessellation::default();
+            for solid in solids {
+                for edge in solid.iter_edge() {
+                    if !edge_ids.contains(&edge.id()) {
+                        continue;
+                    }
+                    let points = edge.approximation_segments(tessellation);
+                    for pair in points.windows(2) {
+                        let a = transform.transform_point3(pair[0]) + explosion;
+                        let b = transform.transform_point3(pair[1]) + explosion;
+                        if !a.is_finite() || !b.is_finite() || a.distance_squared(b) <= 1.0e-24 {
+                            continue;
+                        }
+                        let color = [1.0, 0.12, 0.92, 1.0];
+                        lines.extend_from_slice(&[
+                            Self::make_vertex(a, color),
+                            Self::make_vertex(b, color),
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+
     fn rebuild_gpu_scene(&mut self, rect: Rect) {
         if (self.last_viewport_mode == DisplayMode::FreeShaded) != (self.display_mode == DisplayMode::FreeShaded) {
             self.mark_all_models_dirty();
@@ -3349,7 +3397,8 @@ impl MyCadApp {
                 break;
             }
             let mesh = &self.meshes[model_index];
-            self.model_vertex_cache[model_index] = if self.models.get(model_index).is_some_and(|model| model.visible) {
+            let visible = self.models.get(model_index).is_some_and(|model| model.visible);
+            let (triangles, mut lines) = if visible {
                 Self::build_model_vertices(
                     mesh,
                     model_index,
@@ -3370,6 +3419,10 @@ impl MyCadApp {
             } else {
                 (Vec::new(), Vec::new())
             };
+            if visible && self.feature_highlight_edge_ids.keys().any(|(index, _)| *index == model_index) {
+                self.append_feature_edge_highlights(model_index, &mut lines, original_bounds);
+            }
+            self.model_vertex_cache[model_index] = (triangles, lines);
             let offset = self.explosion_offset(model_index, original_bounds);
             let (triangles, lines) = &mut self.model_vertex_cache[model_index];
             for vertex in triangles.iter_mut().chain(lines.iter_mut()) {
