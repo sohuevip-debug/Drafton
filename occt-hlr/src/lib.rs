@@ -97,7 +97,7 @@ pub fn project(
             0 => CurveClass::VisibleSharp,
             1 => CurveClass::HiddenSharp,
             2 => CurveClass::VisibleSmooth,
-            3 => CurveClass::VisibleOutline,
+            3 => CurveClass::HiddenSmooth,
             4 => CurveClass::VisibleOutline,
             5 => CurveClass::HiddenOutline,
             6 => CurveClass::VisibleSewn,
