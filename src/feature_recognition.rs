@@ -592,11 +592,8 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
             _ => return Err(format!("Edge {} 拥有超过两个端点，无法无损映射。", source.id.0)),
         };
 
-        let same_sense = match source.orientation {
-            Orientation::Forward => true,
-            Orientation::Reversed => false,
-            _ => return Err(format!("Edge {} 的方向不是 Forward/Reversed。", source.id.0)),
-        };
+        let same_sense = edge_same_sense(source.orientation, &curve, start, end)
+            .map_err(|error| format!("Edge {}：{error}", source.id.0))?;
         let samples = sample_edge(&curve, start, end, same_sense, source.is_closed);
         if samples.iter().any(|point| point.iter().any(|value| !value.is_finite())) {
             return Err(format!("Edge {} 的曲线采样产生非有限坐标。", source.id.0));
@@ -767,6 +764,29 @@ fn convert_face_loops(
         return Err(format!("Face {} 没有可供识别的闭合边界环。", face.id.0));
     }
     Ok(result)
+}
+
+fn edge_same_sense(
+    orientation: Orientation,
+    curve: &Curve,
+    start: [f64; 3],
+    end: [f64; 3],
+) -> Result<bool, String> {
+    let fallback = match orientation {
+        Orientation::Forward => true,
+        Orientation::Reversed => false,
+        _ => return Err("边方向不是 Forward/Reversed。".into()),
+    };
+    // For non-periodic curves, derive traversal sense from the actual endpoint
+    // parameters. Periodic circles need the source orientation to disambiguate
+    // which of the two possible arcs is intended.
+    if matches!(curve, Curve::Circle { .. }) {
+        return Ok(fallback);
+    }
+    match (curve.parameter(start), curve.parameter(end)) {
+        (Some(a), Some(b)) if (a - b).abs() > 1.0e-10 => Ok(b > a),
+        _ => Ok(fallback),
+    }
 }
 
 fn orientation_forward(orientation: Orientation) -> Result<bool, String> {
