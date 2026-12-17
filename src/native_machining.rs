@@ -1065,6 +1065,22 @@ mod tests {
         shafts[1].segment.kind=CylindricalKind::BoreWall;
         assert!(verify(&brep,&shafts,&all).is_none(),"inward material wall");
         shafts[1].segment.kind=CylindricalKind::ShaftWall;
+        let mut inner=groove.clone();
+        inner.side=occt_hlr::RoundRecessSide::Internal;
+        inner.root_radius=6.0;
+        assert!(verify_round_recess(&brep,TopologyId(3),2,1.0e-7,&inner,&shafts,&all).is_none(),
+            "outer walls cannot host an inner groove");
+        for s in &mut shafts {
+            s.segment.kind=CylindricalKind::BoreWall;
+            s.segment.interior_clear=true;
+        }
+        assert_eq!(verify_round_recess(&brep,TopologyId(3),2,1.0e-7,&inner,&shafts,&all),Some([0,1]));
+        shafts[1].segment.interior_clear=false;
+        assert!(verify_round_recess(&brep,TopologyId(3),2,1.0e-7,&inner,&shafts,&all).is_none(),"unverified bore clearance");
+        for s in &mut shafts {
+            s.segment.kind=CylindricalKind::ShaftWall;
+            s.segment.interior_clear=false;
+        }
         assert!(verify(&brep,&shafts,&HashSet::from([TopologyId(1),TopologyId(3)])).is_none(),"different solid");
         brep.faces[2].wires.pop();
         assert!(verify(&brep,&shafts,&all).is_none(),"missing shared rim");

@@ -777,7 +777,7 @@ static bool append_round_recess(rust::Vec<double>& out,const TopoDS_Face& face,
             (external&&flank>major+tol*4.0)||(internal&&flank<major-tol*4.0))return false;
         const double probe=std::max(tol*16.0,minor*1.0e-5);
         if(probe>=std::min({root,flank,half,depth})*0.02)return false;
-        // Verify trimmed points and material on both radial sides at 40 sites.
+        // Verify trimmed points and material on both meridian-normal sides at 40 sites.
         for(double vf:{0.1,0.25,0.5,0.75,0.9}){
             const double v=v0+(v1-v0)*vf;
             for(int j=0;j<8;++j){
