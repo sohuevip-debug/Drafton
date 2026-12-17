@@ -34,6 +34,11 @@ fn main() {
         bridge.flag("/utf-8").flag("/O2").flag("/DNDEBUG").flag("/Zc:inline")
             .define("_USE_STD_VECTOR_ALGORITHMS", "0");
     }
+    // Match Cadrum's OCCT source/wrapper flags so both C++ archives use the
+    // same WebAssembly exception encoding.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        bridge.flag("-mllvm").flag("-wasm-use-legacy-eh=true");
+    }
     bridge.compile("drafton_occt_hlr");
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=src/hlr.cpp");
