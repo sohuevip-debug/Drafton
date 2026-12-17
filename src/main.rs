@@ -5621,7 +5621,7 @@ impl eframe::App for MyCadApp {
                                 4 => {
                                     ribbon_group(ui, "工程视图", |ui| {
                                         ui.horizontal(|ui| {
-                                            if ribbon_button(ui, "📐\\n导出四视图", "将当前选中 B-Rep 几何导出为统一比例、正投影对齐的 SVG 工程图") {
+                                            if ribbon_button(ui, "📐\n导出四视图", "将当前选中 B-Rep 几何导出为统一比例、正投影对齐的 SVG 工程图") {
                                                 self.export_selected_drawing();
                                             }
                                             let available = self.can_export_selected_drawing();
