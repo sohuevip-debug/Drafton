@@ -5024,7 +5024,7 @@ impl eframe::App for MyCadApp {
                 .inner_margin(egui::Margin { left: 10, right: 10, top: 3, bottom: 0 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (index, label) in ["文件", "视图", "特征识别", "帮助"].iter().enumerate() {
+                        for (index, label) in ["文件", "视图", "拓扑识别", "加工识别", "帮助"].iter().enumerate() {
                             let selected = self.ribbon_tab == index;
                             let color = if selected { Color32::from_rgb(112, 177, 235) } else { ui.visuals().text_color() };
                             if ui.add_sized([104.0, 29.0],
@@ -5158,49 +5158,137 @@ impl eframe::App for MyCadApp {
                                     ui.separator();
                                 }
                                 2 => {
-                                    // Two independent user-facing domains: exact topology/geometry
-                                    // and semantic machining features. No per-feature icon grid is
-                                    // placed here; detailed entities remain in the properties tree.
-                                    ribbon_group(ui, "拓扑几何", |ui| {
-                                        ui.horizontal(|ui| {
-                                            let label = if self.feature_running { "识别中…" } else { "识别 B-rep" };
-                                            if ribbon_button(ui, label, "扫描精确 B-rep 的曲面、曲线、边界环及拓扑连接；Mesh-only 几何跳过") {
-                                                self.start_feature_recognition();
-                                            }
-                                            if ribbon_button(ui, "清除高亮", "清除特征识别产生的构件高亮") {
-                                                self.clear_feature_highlights();
-                                            }
-                                        });
+                                    // 拓扑识别：按拓扑结构、曲面、曲线、边界、邻接、
+                                    // 几何关系和过渡面分组。每组固定最多三行。
+                                    let control_items = vec![
+                                        (if self.feature_running { "识别中…".to_string() } else { "识别 B-Rep".to_string() },
+                                         "执行精确 B-Rep 拓扑与加工特征联合分析；Mesh-only / Faceted-only 几何跳过。".to_string()),
+                                        ("清除高亮".to_string(), "清除识别产生的全部模型、Face 和 Edge 高亮。".to_string()),
+                                    ];
+                                    ribbon_compact_group(ui, "识别控制", &control_items, |index| {
+                                        match index {
+                                            0 => self.start_feature_recognition(),
+                                            _ => self.clear_feature_highlights(),
+                                        }
                                     });
                                     ui.separator();
-                                    ribbon_group(ui, "加工特征", |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            for category in [
-                                                FeatureCategory::Holes,
-                                                FeatureCategory::Shafts,
-                                                FeatureCategory::Slots,
-                                                FeatureCategory::Pockets,
-                                                FeatureCategory::Bosses,
-                                                FeatureCategory::EdgeTreatments,
-                                                FeatureCategory::Patterns,
-                                                FeatureCategory::Other,
-                                            ] {
-                                                let matching: Vec<_> = self.feature_results.iter()
-                                                    .filter(|item| item.feature.category == category).collect();
-                                                let components = matching.iter().map(|item| item.model_index)
-                                                    .collect::<std::collections::HashSet<_>>().len();
-                                                let label = format!("{} ({})", category.label(), matching.len());
-                                                if ribbon_button(ui, &label, &format!(
-                                                    "{}：{} 个构件，{} 项识别结果；点击高亮",
-                                                    category.label(), components, matching.len()
-                                                )) {
-                                                    self.set_feature_category_highlight(category);
-                                                }
+
+                                    let topology_groups: &[(&str, &[topology_features::TopoGeomFeatureKind])] = &[
+                                        ("实体与结构", &[
+                                            topology_features::TopoGeomFeatureKind::Vertex,
+                                            topology_features::TopoGeomFeatureKind::Shell,
+                                            topology_features::TopoGeomFeatureKind::Solid,
+                                            topology_features::TopoGeomFeatureKind::Region,
+                                            topology_features::TopoGeomFeatureKind::Body,
+                                            topology_features::TopoGeomFeatureKind::Compound,
+                                        ]),
+                                        ("曲面类型", &[
+                                            topology_features::TopoGeomFeatureKind::PlaneFace,
+                                            topology_features::TopoGeomFeatureKind::CylinderFace,
+                                            topology_features::TopoGeomFeatureKind::ConeFace,
+                                            topology_features::TopoGeomFeatureKind::SphereFace,
+                                            topology_features::TopoGeomFeatureKind::TorusFace,
+                                            topology_features::TopoGeomFeatureKind::BSplineFace,
+                                            topology_features::TopoGeomFeatureKind::OtherSurfaceFace,
+                                        ]),
+                                        ("曲线类型", &[
+                                            topology_features::TopoGeomFeatureKind::LineEdge,
+                                            topology_features::TopoGeomFeatureKind::CircleEdge,
+                                            topology_features::TopoGeomFeatureKind::EllipseEdge,
+                                            topology_features::TopoGeomFeatureKind::BSplineEdge,
+                                            topology_features::TopoGeomFeatureKind::OtherCurveEdge,
+                                        ]),
+                                        ("边界与轮廓", &[
+                                            topology_features::TopoGeomFeatureKind::OuterLoop,
+                                            topology_features::TopoGeomFeatureKind::InnerLoop,
+                                            topology_features::TopoGeomFeatureKind::OpenLoop,
+                                            topology_features::TopoGeomFeatureKind::ClosedWire,
+                                            topology_features::TopoGeomFeatureKind::OpenWire,
+                                        ]),
+                                        ("面邻接与二面角", &[
+                                            topology_features::TopoGeomFeatureKind::BoundaryEdge,
+                                            topology_features::TopoGeomFeatureKind::ManifoldEdge,
+                                            topology_features::TopoGeomFeatureKind::NonManifoldEdge,
+                                            topology_features::TopoGeomFeatureKind::ConvexEdge,
+                                            topology_features::TopoGeomFeatureKind::ConcaveEdge,
+                                            topology_features::TopoGeomFeatureKind::SmoothEdge,
+                                            topology_features::TopoGeomFeatureKind::UnknownDihedralEdge,
+                                        ]),
+                                        ("几何关系", &[
+                                            topology_features::TopoGeomFeatureKind::CoaxialFaces,
+                                            topology_features::TopoGeomFeatureKind::CoplanarFaces,
+                                            topology_features::TopoGeomFeatureKind::ParallelFaces,
+                                            topology_features::TopoGeomFeatureKind::PerpendicularFaces,
+                                            topology_features::TopoGeomFeatureKind::ParallelAxes,
+                                            topology_features::TopoGeomFeatureKind::PerpendicularAxes,
+                                            topology_features::TopoGeomFeatureKind::AxisParallelToPlane,
+                                            topology_features::TopoGeomFeatureKind::AxisNormalToPlane,
+                                        ]),
+                                        ("过渡特征", &[
+                                            topology_features::TopoGeomFeatureKind::FilletTransitionFace,
+                                            topology_features::TopoGeomFeatureKind::ChamferTransitionFace,
+                                            topology_features::TopoGeomFeatureKind::VerifiedFilletFace,
+                                            topology_features::TopoGeomFeatureKind::VerifiedChamferFace,
+                                        ]),
+                                    ];
+                                    for (title, kinds) in topology_groups {
+                                        let items = kinds.iter().map(|kind| {
+                                            let count = self.geometry_topology_results.iter()
+                                                .flat_map(|result| result.topo_features.iter())
+                                                .filter(|feature| feature.kind == *kind).count();
+                                            (format!("{} ({})", kind.label(), count),
+                                             format!("{}：{} 项 B-Rep 拓扑识别结果；点击定位并高亮。", kind.label(), count))
+                                        }).collect::<Vec<_>>();
+                                        ribbon_compact_group(ui, title, &items, |index| {
+                                            if let Some(kind) = kinds.get(index) {
+                                                self.set_topology_kind_highlight(*kind);
                                             }
                                         });
-                                    });
+                                        ui.separator();
+                                    }
                                 }
                                 3 => {
+                                    // 加工识别：每一种零件/加工特征类别独立成组；
+                                    // 组内按按钮数量自动排成最多三行，不再纵向堆叠。
+                                    let control_items = vec![
+                                        (if self.feature_running { "识别中…".to_string() } else { "识别加工特征".to_string() },
+                                         "运行精确 B-Rep 加工特征识别；同时生成拓扑识别结果。".to_string()),
+                                        ("清除高亮".to_string(), "清除识别产生的全部模型、Face 和 Edge 高亮。".to_string()),
+                                    ];
+                                    ribbon_compact_group(ui, "识别控制", &control_items, |index| {
+                                        match index {
+                                            0 => self.start_feature_recognition(),
+                                            _ => self.clear_feature_highlights(),
+                                        }
+                                    });
+                                    ui.separator();
+
+                                    let machining_groups: &[(&str, &[&str])] = &[
+                                        ("孔类", &["holes", "countersinks", "double_d_bores", "circular_blind_steps", "modelled_threads"]),
+                                        ("轴类", &["turned_bodies", "turned_steps", "cylindrical_profiles", "flats", "grooves", "annular_grooves", "face_grooves", "round_grooves", "tapers", "v_grooves", "helical_springs"]),
+                                        ("槽类", &["slots", "oriented_slots", "rectangular_blind_slots", "round_bottom_blind_slots", "semicircular_blind_slots", "channels", "v_channels", "through_notches", "rectangular_through_notches"]),
+                                        ("型腔类", &["pockets", "prismatic_pockets", "edge_open_circular_pockets", "edge_open_prismatic_recesses", "section_recesses", "section_passages", "passages", "prismatic_through_cuts", "interior_voids", "cylindrical_pockets", "cylindrical_passages", "cylindrical_channels", "cylindrical_seats"]),
+                                        ("凸台/台阶", &["bosses", "polygonal_bosses", "polygonal_stock", "pads", "through_steps", "local_steps", "angled_steps", "paired_ramp_steps", "oblique_through_steps", "polygonal_oblique_through_steps", "step_levels", "risers", "gusset_ribs", "plates"]),
+                                        ("倒角/圆角", &["chamfers", "oriented_chamfers", "internal_bevels", "fillets", "blends", "fillet_chains", "fillet_groups"]),
+                                        ("阵列/重复", &["hole_patterns", "slot_patterns", "pocket_patterns", "circular_face_patterns", "oriented_slot_patterns", "section_recess_patterns", "repeating_radial_profiles", "gusset_rib_patterns"]),
+                                        ("薄壁/其他", &["thin_wall_bodies", "sheet_metal_bodies", "freeform_surfaces", "interior_voids"]),
+                                    ];
+                                    for (title, families) in machining_groups {
+                                        let items = families.iter().map(|family| {
+                                            let count = self.feature_results.iter()
+                                                .filter(|item| item.feature.family == **family).count();
+                                            (format!("{} ({})", feature_recognition::family_label(family), count),
+                                             format!("{}：{} 项加工特征；点击高亮该类型的全部识别结果。", feature_recognition::family_label(family), count))
+                                        }).collect::<Vec<_>>();
+                                        ribbon_compact_group(ui, title, &items, |index| {
+                                            if let Some(family) = families.get(index) {
+                                                self.set_feature_family_highlight(family);
+                                            }
+                                        });
+                                        ui.separator();
+                                    }
+                                }
+                                4 => {
                                     ribbon_group(ui, "关于", |ui| {
                                         ui.horizontal(|ui| {
                                             if ribbon_button(ui, "❓\n帮助", "帮助文档") {
