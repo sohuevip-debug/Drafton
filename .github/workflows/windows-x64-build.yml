@@ -54,7 +54,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $revision = "0f71651bc7e2ad255b8d29a044f8c368f76f8f56"
+          $revision = "bece4a83bc59bb6b73779e3afaba5cbc51c658e5"
           $sibling = Join-Path (Split-Path -Parent $env:GITHUB_WORKSPACE) "cad-IR"
           if (Test-Path $sibling) { throw "Expected a clean cad-IR sibling directory: $sibling" }
           git init $sibling
