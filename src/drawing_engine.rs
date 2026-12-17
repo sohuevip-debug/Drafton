@@ -116,7 +116,8 @@ impl DrawingSheet {
                 let draw_h = span_y * scale;
                 let tx = (cell_w - draw_w) * 0.5 - min[0] * scale;
                 let ty = (cell_h - draw_h) * 0.5 + max[1] * scale;
-                let inverse_scale = -scale;\n                svg.push_str(&format!(r#"<g transform="translate({tx:.6} {ty:.6}) scale({scale:.8} {inverse_scale:.8})">"#));
+                let inverse_scale = -scale;
+                svg.push_str(&format!(r#"<g transform="translate({tx:.6} {ty:.6}) scale({scale:.8} {inverse_scale:.8})">"#));
                 for curve in &view.curves {
                     if curve.points.len() < 2 { continue; }
                     let (stroke, dash, stroke_width) = match curve.line_class {
