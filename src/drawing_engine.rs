@@ -243,10 +243,11 @@ fn source_ids(source: ProjectionSource) -> Vec<TopologyId> {
     }
 }
 
-/// Run the native OCCT HLR algorithm on the exact OCCT solids retained by the
-/// CAD-IR consumer. The source-index order is checked against the consumer's
-/// unambiguous CAD-IR TopologyId -> OCCT TShape identity maps before any curve
-/// is accepted; missing/ambiguous identities fail closed instead of guessing.
+/// Run native OCCT HLR on the exact solids retained by the CAD-IR consumer.
+/// Cadrum and this adapter deliberately reproduce the same per-solid
+/// TopExp::MapShapes / TopExp_Explorer traversal after B-Rep serialization.
+/// Counts are checked before positional source-index resolution; missing or
+/// ambiguous CAD-IR -> OCCT TShape mappings fail closed rather than guessing.
 pub fn project_occt_views_with_source(
     solids: &[cadrum::Solid],
     occt_edge_ids: &HashMap<TopologyId, u64>,
