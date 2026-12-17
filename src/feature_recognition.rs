@@ -1309,8 +1309,11 @@ pub fn build_drawing_annotation_candidates(
                         });
                     }
                     let mut text = format!("⌀{}", format_mm(diameter));
-                    if depth > 0.0 {
-                        text.push_str(&format!(" 深{}", format_mm(depth)));
+                    match feature.parameters.get("bottom").and_then(Value::as_str) {
+                        Some("through") => text.push_str(" 通"),
+                        Some("flat") => text.push_str(&format!(" 盲孔深{}", format_mm(depth))),
+                        Some("drill_point") => text.push_str(&format!(" 钻尖底深{}", format_mm(depth))),
+                        _ => text.push_str(&format!(" 深{}", format_mm(depth))),
                     }
                     if let Some(cbore) = feature.parameters.get("cbore") {
                         if let (Some(d), Some(h)) = (
@@ -1334,16 +1337,41 @@ pub fn build_drawing_annotation_candidates(
                             json_f64(csink.get("included_angle")),
                         ) {
                             text.push_str(&format!("；锥沉孔 ⌀{}×{}°", format_mm(d), format_mm(angle)));
+                            if let Some(csink_depth) = json_f64(csink.get("depth")) {
+                                text.push_str(&format!(" 深{}", format_mm(csink_depth)));
+                            }
                         }
                     }
-                    for step_key in ["outer_steps", "far_steps"] {
+                    for (step_key, label) in [
+                        ("outer_steps", "外侧阶梯孔"),
+                        ("far_steps", "远端阶梯孔"),
+                    ] {
                         if let Some(steps) = feature.parameters.get(step_key).and_then(Value::as_array) {
                             for step in steps {
                                 if let (Some(d), Some(h)) = (
                                     json_f64(step.get("diameter")),
                                     json_f64(step.get("depth")),
                                 ) {
-                                    text.push_str(&format!("；{} ⌀{} 深{}", step_key, format_mm(d), format_mm(h)));
+                                    text.push_str(&format!("；{} ⌀{} 深{}", label, format_mm(d), format_mm(h)));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(chamfers) = feature.parameters.get("mouth_chamfers").and_then(Value::as_array) {
+                        for chamfer in chamfers {
+                            if let (Some(d), Some(angle)) = (
+                                json_f64(chamfer.get("diameter")),
+                                json_f64(chamfer.get("angle")),
+                            ) {
+                                text.push_str(&format!("；孔口倒角 ⌀{}×{}°", format_mm(d), format_mm(angle)));
+                            }
+                        }
+                    }
+                    if let Some(obstructions) = feature.parameters.get("exit_obstructions").and_then(Value::as_array) {
+                        for obstruction in obstructions {
+                            if let Some(fraction) = json_f64(obstruction.get("covered_fraction")) {
+                                if fraction.is_finite() && fraction > 0.0 {
+                                    text.push_str(&format!("；出口遮挡 {:.0}%", fraction.clamp(0.0, 1.0) * 100.0));
                                 }
                             }
                         }
