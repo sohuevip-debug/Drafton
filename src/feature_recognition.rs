@@ -628,6 +628,19 @@ fn recognize_part(
                 let constituent_face_indices = record.constituent_faces.clone();
                 let host_face_indices = record.host_faces.clone();
                 let instance_face_group_indices = record.instance_faces.clone();
+                if let Err(error) = validate_feature_face_indices(
+                    &defining_face_indices,
+                    &constituent_face_indices,
+                    &host_face_indices,
+                    &instance_face_group_indices,
+                    evidence.face_count,
+                ) {
+                    result.diagnostics.push(format!(
+                        "拒绝保留辅助证据 {}[{}]：{error}",
+                        record.family, record.index,
+                    ));
+                    continue;
+                }
                 let (defining_faces, constituent_faces, host_faces, instance_face_groups) =
                     if let Some(ids) = face_ids.as_deref() {
                         let mapped = (
@@ -690,6 +703,19 @@ fn recognize_part(
         let constituent_face_indices = record.constituent_faces.clone();
         let host_face_indices = record.host_faces.clone();
         let instance_face_group_indices = record.instance_faces.clone();
+        if let Err(error) = validate_feature_face_indices(
+            &defining_face_indices,
+            &constituent_face_indices,
+            &host_face_indices,
+            &instance_face_group_indices,
+            evidence.face_count,
+        ) {
+            result.diagnostics.push(format!(
+                "跳过 Quiddity {}[{}]：{error}",
+                record.family, record.index,
+            ));
+            continue;
+        }
         let (defining_faces, constituent_faces, host_faces, instance_face_groups) =
             if let Some(ids) = face_ids.as_deref() {
                 let mapped = (
@@ -716,7 +742,16 @@ fn recognize_part(
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new())
             };
         let defining_edge_indices = match parse_edge_indices(&record.record) {
-            Ok(indices) => indices,
+            Ok(indices) => match validate_topology_indices(&indices, part.edges.len(), "Edge") {
+                Ok(()) => indices,
+                Err(error) => {
+                    result.diagnostics.push(format!(
+                        "Quiddity {}[{}] 的 Edge 来源无效：{error}；为避免错误高亮，本特征不关联任何 Edge。",
+                        record.family, record.index,
+                    ));
+                    Vec::new()
+                }
+            },
             Err(error) => {
                 result.diagnostics.push(format!(
                     "Quiddity {}[{}] 的 Edge 来源字段无效：{error}；为避免部分错误高亮，本特征不关联任何 Edge。",
@@ -908,6 +943,7 @@ fn parse_edge_indices(record: &Value) -> Result<Vec<usize>, String> {
 }
 
 fn map_edge_indices(indices: &[usize], edge_ids: &[TopologyId]) -> Result<Vec<TopologyId>, String> {
+    validate_topology_indices(indices, edge_ids.len(), "Edge")?;
     let mut ids = Vec::with_capacity(indices.len());
     for index in indices {
         let id = edge_ids.get(*index)
@@ -915,7 +951,6 @@ fn map_edge_indices(indices: &[usize], edge_ids: &[TopologyId]) -> Result<Vec<To
         ids.push(*id);
     }
     ids.sort_unstable();
-    ids.dedup();
     Ok(ids)
 }
 
@@ -2042,7 +2077,44 @@ struct BuiltPart {
     diagnostics: Vec<String>,
 }
 
+fn validate_topology_indices(
+    indices: &[usize],
+    entity_count: usize,
+    entity_kind: &str,
+) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for index in indices {
+        if *index >= entity_count {
+            return Err(format!(
+                "Quiddity {entity_kind} 索引 {index} 超出实体数量 {entity_count}。"
+            ));
+        }
+        if !seen.insert(*index) {
+            return Err(format!("Quiddity {entity_kind} 索引 {index} 重复出现。"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_feature_face_indices(
+    defining: &[usize],
+    constituent: &[usize],
+    hosts: &[usize],
+    instance_groups: &[Vec<usize>],
+    face_count: usize,
+) -> Result<(), String> {
+    validate_topology_indices(defining, face_count, "Face")?;
+    validate_topology_indices(constituent, face_count, "Face")?;
+    validate_topology_indices(hosts, face_count, "Face")?;
+    for (group_index, group) in instance_groups.iter().enumerate() {
+        validate_topology_indices(group, face_count, "Face")?
+            .map_err(|error| format!("instance_faces[{group_index}]：{error}"))?;
+    }
+    Ok(())
+}
+
 fn map_face_indices(indices: &[usize], face_ids: &[TopologyId]) -> Result<Vec<TopologyId>, String> {
+    validate_topology_indices(indices, face_ids.len(), "Face")?;
     let mut ids = Vec::with_capacity(indices.len());
     for index in indices {
         let id = face_ids.get(*index)
@@ -2050,7 +2122,6 @@ fn map_face_indices(indices: &[usize], face_ids: &[TopologyId]) -> Result<Vec<To
         ids.push(*id);
     }
     ids.sort_unstable();
-    ids.dedup();
     Ok(ids)
 }
 
@@ -2923,6 +2994,19 @@ mod tests {
             quiddity_record_role("future_unknown_family", &serde_json::json!({})),
             QuiddityRecordRole::Unknown,
         );
+    }
+
+    #[test]
+    fn quiddity_topology_index_mapping_rejects_duplicates_and_out_of_range_indices() {
+        assert!(validate_topology_indices(&[0, 1], 2, "Face").is_ok());
+        assert!(validate_topology_indices(&[1, 1], 2, "Face").is_err());
+        assert!(validate_topology_indices(&[2], 2, "Edge").is_err());
+        assert_eq!(
+            map_face_indices(&[0, 1], &[TopologyId(20), TopologyId(10)]).unwrap(),
+            vec![TopologyId(10), TopologyId(20)],
+        );
+        assert!(map_face_indices(&[0, 0], &[TopologyId(20)]).is_err());
+        assert!(map_edge_indices(&[1], &[TopologyId(30)]).is_err());
     }
 
     #[test]
