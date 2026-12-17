@@ -1787,6 +1787,34 @@ mod tests {
     }
 
     #[test]
+    fn hole_annotations_generate_view_aware_center_marks_and_callout() {
+        let mut hole = empty_recognized_feature("holes", serde_json::json!({
+            "axis": [0.0, 0.0, 1.0],
+            "location": [10.0, 20.0, 30.0],
+            "diameter": 8.0,
+            "depth": 20.0
+        }));
+        hole.defining_faces.push(TopologyId(501));
+        let views = vec![
+            (ProjectionView::Front, Vec::new()),
+            (ProjectionView::Top, Vec::new()),
+        ];
+        let annotations = build_drawing_annotation_candidates(&[hole], &views);
+        let front_centerline = annotations.iter().find(|item| {
+            item.view == ProjectionView::Front && item.kind == DrawingAnnotationKind::HoleCenterline
+        }).unwrap();
+        let top_centerline = annotations.iter().find(|item| {
+            item.view == ProjectionView::Top && item.kind == DrawingAnnotationKind::HoleCenterline
+        }).unwrap();
+        let callout = annotations.iter().find(|item| item.kind == DrawingAnnotationKind::HoleCallout).unwrap();
+        assert_eq!(front_centerline.geometry.len(), 2);
+        assert_eq!(top_centerline.geometry.len(), 4);
+        assert!(callout.text.contains("⌀8"));
+        assert!(callout.text.contains("深20"));
+        assert_eq!(callout.source, ProjectionSource::Face(TopologyId(501)));
+    }
+
+    #[test]
     fn coaxial_holes_group_by_axis_line_not_parallel_direction() {
         let mut features = vec![
             empty_recognized_feature("holes", serde_json::json!({
