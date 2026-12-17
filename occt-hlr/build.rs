@@ -1,4 +1,4 @@
-use std::{env, path::{Path, PathBuf}};
+use std::{env, path::PathBuf};
 
 fn main() {
     let target = env::var("TARGET").expect("TARGET");
@@ -23,7 +23,7 @@ fn main() {
         root.join("include/opencascade"), root.join("inc"), root.join("include")
     ].into_iter().find(|p| p.is_dir())
         .unwrap_or_else(|| panic!("OCCT include directory not found under {}; cadrum must build OCCT first", root.display()));
-    let lib = [
+    let _lib = [
         root.join("lib"), root.join("win64/gcc/lib"), root.join("win64/clang/lib"), root.join("win64/vc14/lib")
     ].into_iter().find(|p| p.is_dir())
         .unwrap_or_else(|| panic!("OCCT library directory not found under {}", root.display()));
@@ -39,8 +39,6 @@ fn main() {
     println!("cargo:rerun-if-changed=src/hlr.cpp");
     println!("cargo:rerun-if-changed=include/hlr.h");
     println!("cargo:rerun-if-env-changed=OCCT_ROOT");
-    println!("cargo:rustc-link-search=native={}", lib.display());
-    // Cadrum links the complete OCCT toolkit set, including TKHLR. Keep an
-    // explicit TKHLR directive for this crate's direct HLR references.
-    println!("cargo:rustc-link-lib=static=TKHLR");
+    // The cadrum dependency owns the OCCT native link directives and already
+    // links TKHLR in its toolkit list. Reuse that single ordered link set.
 }
