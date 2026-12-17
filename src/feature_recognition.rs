@@ -1473,6 +1473,114 @@ mod tests {
         assert!(expand_knots(&[0.0, 1.0], &[2, 0]).is_err());
     }
 
+    fn empty_recognized_feature(family: &str, parameters: Value) -> RecognizedFeature {
+        RecognizedFeature {
+            family: family.into(),
+            category: FeatureCategory::from_family(family),
+            parameters,
+            defining_face_indices: Vec::new(),
+            constituent_face_indices: Vec::new(),
+            defining_faces: Vec::new(),
+            constituent_faces: Vec::new(),
+            defining_edge_indices: Vec::new(),
+            defining_edges: Vec::new(),
+            boundary_edges: Vec::new(),
+            boundary_chains: Vec::new(),
+            relations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn coaxial_holes_group_by_axis_line_not_parallel_direction() {
+        let mut features = vec![
+            empty_recognized_feature("holes", serde_json::json!({
+                "axis": [0.0, 0.0, 1.0], "location": [10.0, 20.0, 0.0]
+            })),
+            empty_recognized_feature("holes", serde_json::json!({
+                "axis": [0.0, 0.0, -1.0], "location": [10.0, 20.0, 40.0]
+            })),
+            empty_recognized_feature("holes", serde_json::json!({
+                "axis": [0.0, 0.0, 1.0], "location": [10.01, 20.0, 0.0]
+            })),
+        ];
+        derive_cross_face_relations(&mut features);
+        assert!(features[0].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
+        assert!(features[1].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
+        assert!(!features[2].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
+    }
+
+    fn two_edge_transition_brep(second_direction: [f64; 3]) -> BRepTopology {
+        use cad_ir::topology::{
+            BRepEdge, BRepFace, BRepVertex, Direction3, ParameterRange, WireRole,
+        };
+        let face_id = TopologyId(10);
+        let wire_id = TopologyId(20);
+        let v1 = TopologyId(1);
+        let v2 = TopologyId(2);
+        let v3 = TopologyId(3);
+        let e1 = TopologyId(4);
+        let e2 = TopologyId(5);
+        BRepTopology {
+            vertices: vec![
+                BRepVertex { id: v1, point: Point3([0.0, 0.0, 0.0]), tolerance: 1.0e-7 },
+                BRepVertex { id: v2, point: Point3([1.0, 0.0, 0.0]), tolerance: 1.0e-7 },
+                BRepVertex { id: v3, point: Point3([2.0, 0.0, 0.0]), tolerance: 1.0e-7 },
+            ],
+            edges: vec![
+                BRepEdge {
+                    id: e1, vertices: vec![v1, v2],
+                    curve: CurveGeometry::Line {
+                        origin: Point3([0.0, 0.0, 0.0]), direction: Direction3([1.0, 0.0, 0.0]),
+                    },
+                    range: ParameterRange { start: 0.0, end: 1.0 },
+                    orientation: Orientation::Forward, tolerance: 1.0e-7, is_closed: false,
+                },
+                BRepEdge {
+                    id: e2, vertices: vec![v2, v3],
+                    curve: CurveGeometry::Line {
+                        origin: Point3([1.0, 0.0, 0.0]), direction: Direction3(second_direction),
+                    },
+                    range: ParameterRange { start: 0.0, end: 1.0 },
+                    orientation: Orientation::Forward, tolerance: 1.0e-7, is_closed: false,
+                },
+            ],
+            wires: vec![cad_ir::topology::BRepWire {
+                id: wire_id, edges: vec![e1, e2], edge_uses: Vec::new(), is_closed: false,
+            }],
+            loops: Vec::new(),
+            coedges: Vec::new(),
+            faces: vec![BRepFace {
+                id: face_id, wires: vec![wire_id], wire_roles: vec![WireRole::Outer],
+                edge_curves: Vec::new(), uv_bounds: None, u_periodic: false, v_periodic: false,
+                surface: SurfaceGeometry::Plane {
+                    origin: Point3([0.0, 0.0, 0.0]), normal: Direction3([0.0, 0.0, 1.0]),
+                },
+                orientation: Orientation::Forward, tolerance: 1.0e-7, material_index: None,
+            }],
+            shells: Vec::new(), solids: Vec::new(), regions: Vec::new(),
+            bodies: Vec::new(), compounds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn transition_boundary_chain_tracks_open_tangent_edges() {
+        let brep = two_edge_transition_brep([1.0, 0.0, 0.0]);
+        let chains = transition_boundary_chains(&brep, &BTreeSet::from([TopologyId(10)]));
+        assert_eq!(chains.len(), 1);
+        assert_eq!(chains[0].edge_ids, vec![TopologyId(4), TopologyId(5)]);
+        assert!(!chains[0].closed);
+        assert_eq!(chains[0].continuity, BoundaryContinuity::Tangent);
+    }
+
+    #[test]
+    fn transition_boundary_chain_reports_corner_without_calling_it_smooth() {
+        let mut brep = two_edge_transition_brep([0.0, 1.0, 0.0]);
+        brep.vertices[2].point = Point3([1.0, 1.0, 0.0]);
+        let chains = transition_boundary_chains(&brep, &BTreeSet::from([TopologyId(10)]));
+        assert_eq!(chains.len(), 1);
+        assert_eq!(chains[0].continuity, BoundaryContinuity::Corner);
+    }
+
     #[test]
     fn raw_topology_report_survives_unconvertible_brep() {
         let empty = BRepTopology {
