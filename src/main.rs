@@ -73,9 +73,12 @@ fn draw_projection_preview(ui: &mut egui::Ui, projection: &ModelProjectionView) 
             DrawingLineClass::VisibleSharp => Color32::from_gray(55),
             DrawingLineClass::VisibleSmooth => Color32::from_gray(95),
             DrawingLineClass::VisibleOther => Color32::from_gray(65),
-            DrawingLineClass::Hidden => Color32::from_gray(175),
+            DrawingLineClass::HiddenOutline
+            | DrawingLineClass::HiddenSharp
+            | DrawingLineClass::HiddenSmooth
+            | DrawingLineClass::HiddenOther => Color32::from_gray(175),
         };
-        let dash = curve.line_class == DrawingLineClass::Hidden;
+        let dash = curve.line_class.is_hidden();
         for (segment_index, pair) in curve.points.windows(2).enumerate() {
             if dash && segment_index % 2 == 1 { continue; }
             painter.line_segment([map(pair[0]), map(pair[1])], egui::Stroke::new(1.0, color));
@@ -3293,7 +3296,7 @@ impl MyCadApp {
                                             let smooth_count = projection.drawing.curves.iter()
                                                 .filter(|curve| curve.line_class == DrawingLineClass::VisibleSmooth).count();
                                             let hidden_count = projection.drawing.curves.iter()
-                                                .filter(|curve| curve.line_class == DrawingLineClass::Hidden).count();
+                                                .filter(|curve| curve.line_class.is_hidden()).count();
                                             ui.collapsing(format!(
                                                 "{}：{} 条原始曲线 / {} 条出图曲线（{} Edge / {} Face，{} 可见 / {} 隐藏）",
                                                 projection.view.label(),
