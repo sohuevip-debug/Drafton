@@ -2637,6 +2637,87 @@ mod tests{
         }
     }
     #[test]
+    fn island_pocket_owns_every_inner_loop_and_contains_its_bosses(){
+        use crate::machining::feature_instances::{build,Family,RelationKind};
+        use EdgeAdjacencyKind::{Concave,Convex};
+        // Two separated islands of unequal height on the same pocket floor.
+        let mut builder=Builder::new();
+        builder.face(1,[0.,0.,1.],&[xy(0,12,0,10,0),xy(2,4,2,5,0),xy(7,10,4,7,0)]);
+        builder.face(2,[1.,0.,0.],&[yz(0,0,10,0,5)]);
+        builder.face(3,[1.,0.,0.],&[yz(12,0,10,0,5)]);
+        builder.face(4,[0.,1.,0.],&[xz(0,0,12,0,5)]);
+        builder.face(5,[0.,1.,0.],&[xz(10,0,12,0,5)]);
+        builder.face(6,[0.,0.,1.],&[xy(-2,14,-2,12,5),xy(0,12,0,10,5)]);
+        for (id,x0,x1,y0,y1,z) in [(20,2,4,2,5,2),(30,7,10,4,7,3)]{
+            builder.face(id,[0.,0.,1.],&[xy(x0,x1,y0,y1,z)]);
+            builder.face(id+1,[1.,0.,0.],&[yz(x0,y0,y1,0,z)]);
+            builder.face(id+2,[1.,0.,0.],&[yz(x1,y0,y1,0,z)]);
+            builder.face(id+3,[0.,1.,0.],&[xz(y0,x0,x1,0,z)]);
+            builder.face(id+4,[0.,1.,0.],&[xz(y1,x0,x1,0,z)]);
+        }
+        builder.face(10,[1.,0.,0.],&[yz(-2,-2,12,-2,5)]);
+        builder.face(11,[1.,0.,0.],&[yz(14,-2,12,-2,5)]);
+        builder.face(12,[0.,1.,0.],&[xz(-2,-2,14,-2,5)]);
+        builder.face(13,[0.,1.,0.],&[xz(12,-2,14,-2,5)]);
+        builder.face(14,[0.,0.,1.],&[xy(-2,14,-2,12,-2)]);
+        let b=builder.finish();let mut g=BrepAag::index(&b).unwrap();
+        assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+        let labels:BTreeMap<_,_>=g.edges().iter().map(|(&id,e)|{
+            let kind=if e.faces.contains(&TopologyId(1))||e.faces.iter().all(|f|(2..=5).contains(&f.0)){
+                Concave
+            }else{Convex};
+            (id,kind)
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let rr=records(&b,&g,&[],2.,11);
+        let parents:Vec<_>=rr.iter().filter(|r|r.family=="native_island_pocket_candidate").collect();
+        assert_eq!(parents.len(),1);
+        let parent=parents[0];
+        assert_eq!(parent.defining_faces,vec![TopologyId(1)]);
+        assert_eq!(parent.host_faces,vec![TopologyId(6)]);
+        assert_eq!(parent.constituent_faces.len(),14);
+        assert_eq!(parent.record["island_count"].as_u64(),Some(2));
+        assert_eq!(parent.record["floor_area_mm2"].as_f64(),Some(420.));
+        assert_eq!(parent.record["depth_mm"].as_f64(),Some(10.));
+        let heights:Vec<_>=parent.record["islands"].as_array().unwrap().iter()
+            .map(|v|v["height_mm"].as_f64().unwrap()).collect();
+        assert_eq!(heights,vec![4.,6.]);
+        let inventory=build(&g,&rr,&[],2.,1000);
+        let idx=inventory.instances.iter().position(|v|v.key.family==Family::IslandPocketCandidate).unwrap();
+        assert_eq!(inventory.instances[idx].key.bottom,vec![TopologyId(1)]);
+        assert_eq!(inventory.relations.iter().filter(|r|r.a==idx&&r.kind==RelationKind::Contains&&
+            inventory.instances[r.b].key.family==Family::PolygonBossCandidate).count(),2);
+        let mut forged=parent.clone();forged.record["islands"][0]["base_rim_ids"]=serde_json::json!([1,2,3,4]);
+        assert!(build(&g,&[forged],&[],2.,100).instances.is_empty());
+        let mut forged=parent.clone();forged.record["islands"][0]["height_mm"]=serde_json::json!(10.);
+        assert!(build(&g,&[forged],&[],2.,100).instances.is_empty());
+        // Lost cap polarity leaves the other island intact, but the
+        // parent must not claim a complete multiply trimmed floor.
+        let mut wrong=labels.clone();
+        wrong.insert(g.shared_edges(TopologyId(20),TopologyId(21))[0],Concave);
+        g.set_dihedrals(&wrong,DihedralSource::Occt);
+        assert!(records(&b,&g,&[],1.,0).iter().all(|r|r.family!="native_island_pocket_candidate"));
+        assert!(build(&g,&[parent.clone()],&[],2.,100).instances.is_empty());
+        let mut wrong=b.clone();
+        wrong.faces.iter_mut().find(|f|f.id==TopologyId(1)).unwrap().wire_roles[2]=WireRole::Outer;
+        if let Ok(mut bad_g)=BrepAag::index(&wrong){
+            bad_g.set_dihedrals(&labels,DihedralSource::Occt);
+            assert!(records(&wrong,&bad_g,&[],1.,0).iter().all(|r|r.family!="native_island_pocket_candidate"));
+        }
+    }
+    #[test]
+    fn island_charts_reject_touch_overlap_and_nested_loops(){
+        let outer=[[0.,0.],[10.,0.],[10.,10.],[0.,10.]];
+        let a=[[2.,2.],[4.,2.],[4.,4.],[2.,4.]];
+        let b=[[4.,2.],[6.,2.],[6.,4.],[4.,4.]];
+        let c=[[3.,3.],[5.,3.],[5.,5.],[3.,5.]];
+        let d=[[2.5,2.5],[3.5,2.5],[3.5,3.5],[2.5,3.5]];
+        assert!(a.iter().all(|&p|inside_chart(p,&outer))&&charts_disjoint(&a,&outer,1e-7));
+        assert!(!charts_disjoint(&a,&b,1e-7));
+        assert!(!charts_disjoint(&a,&c,1e-7));
+        assert!(charts_disjoint(&a,&d,1e-7)&&inside_chart(d[0],&a));
+    }
+    #[test]
     fn straight_rib_is_not_a_through_slot_and_keeps_native_caps(){
         use crate::machining::feature_instances::{build,Family};
         use EdgeAdjacencyKind::{Concave,Convex,Unknown};
