@@ -2030,7 +2030,10 @@ impl MyCadApp {
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
+        self.selected_feature_result = None;
+        self.selected_topology_entity = None;
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
@@ -2103,11 +2106,18 @@ impl MyCadApp {
                                     rejected_candidate_count: recognition.rejected_candidate_count,
                                     recognizer_failure_count: recognition.recognizer_failure_count,
                                 });
+                                let feature_base = results.len();
                                 for feature in &recognition.features {
+                                    let mut feature = feature.clone();
+                                    for relation in &mut feature.relations {
+                                        for related in &mut relation.related_feature_indices {
+                                            *related += feature_base;
+                                        }
+                                    }
                                     results.push(ModelRecognizedFeature {
                                         model_index,
                                         geometry_id: Some(geometry_id),
-                                        feature: feature.clone(),
+                                        feature,
                                     });
                                 }
                             }
@@ -2219,7 +2229,13 @@ impl MyCadApp {
                             rejected_candidate_count: recognition.rejected_candidate_count,
                             recognizer_failure_count: recognition.recognizer_failure_count,
                         });
-                        for feature in recognition.features {
+                        let feature_base = results.len();
+                        for mut feature in recognition.features {
+                            for relation in &mut feature.relations {
+                                for related in &mut relation.related_feature_indices {
+                                    *related += feature_base;
+                                }
+                            }
                             results.push(ModelRecognizedFeature {
                                 model_index: 0,
                                 geometry_id: None,
@@ -2535,7 +2551,7 @@ impl MyCadApp {
                 model_name,
                 feature.kind.label(),
                 feature.entity_id.0,
-                usize::from(linked_feature.is_some()),
+                if linked_feature.is_some() { 1 } else { 0 },
                 face_ids.len(),
                 edge_ids.len(),
             )
