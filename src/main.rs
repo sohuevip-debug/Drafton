@@ -2167,7 +2167,18 @@ impl MyCadApp {
                     };
                     let Some(unit_scale) = unit_scale else {
                         let summary = feature_recognition::analyze_topology_only(brep);
-                        let topo_features = topology_features::recognize_topology_features(brep, &std::collections::BTreeMap::new());
+                        let topo_features = match topology_features::recognize_topology_features_checked(
+                            brep, &std::collections::BTreeMap::new(),
+                        ) {
+                            Ok(features) => features,
+                            Err(error) => {
+                                diagnostics.push(format!(
+                                    "Geometry {}：拓扑几何识别拒绝无效 B-Rep：{error}",
+                                    geometry_id.0,
+                                ));
+                                Vec::new()
+                            }
+                        };
                         for model_index in model_indices {
                             topology_results.push(ModelGeometryTopology {
                                 model_index,
@@ -2207,9 +2218,18 @@ impl MyCadApp {
                                     .cloned().collect();
                             }
                             let projection_views = Arc::new(projection_views);
-                            let mut topo_features = topology_features::recognize_topology_features(
+                            let mut topo_features = match topology_features::recognize_topology_features_checked(
                                 brep, &recognition.edge_adjacencies,
-                            );
+                            ) {
+                                Ok(features) => features,
+                                Err(error) => {
+                                    diagnostics.push(format!(
+                                        "Geometry {}：拓扑几何识别拒绝无效 B-Rep：{error}",
+                                        geometry_id.0,
+                                    ));
+                                    Vec::new()
+                                }
+                            };
                             topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
@@ -2251,7 +2271,16 @@ impl MyCadApp {
                                     std::collections::BTreeMap::new()
                                 }
                             };
-                            let topo_features = topology_features::recognize_topology_features(brep, &adjacency);
+                            let topo_features = match topology_features::recognize_topology_features_checked(brep, &adjacency) {
+                                Ok(features) => features,
+                                Err(topology_error) => {
+                                    diagnostics.push(format!(
+                                        "Geometry {}：拓扑几何识别拒绝无效 B-Rep：{topology_error}",
+                                        geometry_id.0,
+                                    ));
+                                    Vec::new()
+                                }
+                            };
                             let summary = feature_recognition::analyze_topology_only(brep);
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
