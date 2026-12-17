@@ -279,6 +279,9 @@ pub fn find_closed_loops(
     let mut adjacency = HashMap::<PointKey, Vec<usize>>::new();
     let mut endpoints = vec![None; curves.len()];
     for (index, curve) in curves.iter().enumerate() {
+        if curve.line_class == DrawingLineClass::Hidden {
+            continue;
+        }
         let (Some(first), Some(last)) = (curve.points.first(), curve.points.last()) else {
             continue;
         };
@@ -390,6 +393,19 @@ mod tests {
         let (loops, _open, branches) = find_closed_loops(&curves, 1.0e-6).unwrap();
         assert!(loops.is_empty());
         assert_eq!(branches, 1);
+    }
+
+    #[test]
+    fn hidden_edges_do_not_create_visible_boundary_loops() {
+        let mut curves = vec![
+            curve(&[[0.0, 0.0], [1.0, 0.0]]),
+            curve(&[[1.0, 0.0], [1.0, 1.0]]),
+            curve(&[[1.0, 1.0], [0.0, 1.0]]),
+            curve(&[[0.0, 1.0], [0.0, 0.0]]),
+        ];
+        for item in &mut curves { item.line_class = DrawingLineClass::Hidden; }
+        let (loops, _open, _branches) = find_closed_loops(&curves, 1.0e-6).unwrap();
+        assert!(loops.is_empty());
     }
 
     #[test]
