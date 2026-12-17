@@ -155,6 +155,30 @@ mod tests {
     }
 
     #[test]
+    fn native_dihedral_box_edges_are_convex() {
+        let solid = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0));
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&solid], &mut payload).unwrap();
+        let kinds = classify_solid_edges(&payload).unwrap();
+        assert_eq!(kinds.len(), 12);
+        assert!(kinds.iter().all(|&kind| kind == 1), "box edge classifications: {kinds:?}");
+    }
+
+    #[test]
+    fn native_dihedral_blind_pocket_has_concave_edges() {
+        let block = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(20.0));
+        // A rectangular blind pocket has concave wall/floor edges.
+        let cutter = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(8.0))
+            .translate(cadrum::DVec3::new(6.0, 6.0, 15.0));
+        let pocket = (&block - &cutter).build().expect("blind pocket fixture");
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&pocket], &mut payload).unwrap();
+        let kinds = classify_solid_edges(&payload).unwrap();
+        assert!(kinds.contains(&1), "outer convex edges: {kinds:?}");
+        assert!(kinds.contains(&2), "inner concave edges: {kinds:?}");
+    }
+
+    #[test]
     fn runs_exact_occt_hlr_on_a_native_box_brep() {
         let solid = cadrum::Solid::cube(
             cadrum::DVec3::ZERO,
