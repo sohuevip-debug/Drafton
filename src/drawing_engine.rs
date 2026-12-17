@@ -323,32 +323,64 @@ pub fn clean_curves(
         });
     }
 
-    // Align endpoints only. Interior samples and exact source geometry are never
-    // modified. Each quantised cluster is averaged, then accepted only if every
-    // member is within the declared tolerance of that common point.
-    let mut endpoint_clusters = BTreeMap::<PointKey, Vec<(usize, bool, [f64; 2])>>::new();
+    // Cluster endpoints in a spatial hash. Neighbour-cell probing is essential:
+    // two points within tolerance can lie on opposite sides of a quantisation cell.
+    // A cluster is accepted only while every member remains within tolerance of
+    // its current centroid, preventing transitive chaining from closing gaps.
+    let mut endpoint_clusters = Vec::<([f64; 2], Vec<(usize, bool, [f64; 2])>)>::new();
+    let mut endpoint_grid = HashMap::<PointKey, Vec<usize>>::new();
     for (index, curve) in output.iter().enumerate() {
-        if let (Some(first), Some(last)) = (curve.points.first(), curve.points.last()) {
-            endpoint_clusters.entry(point_key(*first, tolerance.endpoint_mm)?)
-                .or_default().push((index, true, *first));
-            endpoint_clusters.entry(point_key(*last, tolerance.endpoint_mm)?)
-                .or_default().push((index, false, *last));
+        for (is_start, point) in [
+            (true, curve.points.first().copied()),
+            (false, curve.points.last().copied()),
+        ] {
+            let Some(point) = point else { continue };
+            let key = point_key(point, tolerance.endpoint_mm)?;
+            let mut candidates = BTreeSet::new();
+            for dx in -1i64..=1 {
+                for dy in -1i64..=1 {
+                    let neighbour = PointKey(key.0.saturating_add(dx), key.1.saturating_add(dy));
+                    if let Some(indices) = endpoint_grid.get(&neighbour) {
+                        candidates.extend(indices.iter().copied());
+                    }
+                }
+            }
+            let mut best: Option<(usize, f64, [f64; 2])> = None;
+            for cluster_index in candidates {
+                let (center, members) = &endpoint_clusters[cluster_index];
+                let count = (members.len() + 1) as f64;
+                let target = [
+                    (members.iter().map(|(_, _, p)| p[0]).sum::<f64>() + point[0]) / count,
+                    (members.iter().map(|(_, _, p)| p[1]).sum::<f64>() + point[1]) / count,
+                ];
+                let within_tolerance = members.iter()
+                    .all(|(_, _, member)| distance(*member, target) <= tolerance.endpoint_mm)
+                    && distance(point, target) <= tolerance.endpoint_mm;
+                if !within_tolerance { continue; }
+                let score = distance(*center, point);
+                if best.as_ref().is_none_or(|(_, best_score, _)| score < *best_score) {
+                    best = Some((cluster_index, score, target));
+                }
+            }
+            let cluster_index = if let Some((cluster_index, _, target)) = best {
+                let cluster = &mut endpoint_clusters[cluster_index];
+                cluster.0 = target;
+                cluster.1.push((index, is_start, point));
+                cluster_index
+            } else {
+                let cluster_index = endpoint_clusters.len();
+                endpoint_clusters.push((point, vec![(index, is_start, point)]));
+                cluster_index
+            };
+            endpoint_grid.entry(key).or_default().push(cluster_index);
         }
     }
-    for members in endpoint_clusters.values() {
+    for (target, members) in endpoint_clusters {
         if members.len() < 2 { continue; }
-        let count = members.len() as f64;
-        let target = [
-            members.iter().map(|(_, _, p)| p[0]).sum::<f64>() / count,
-            members.iter().map(|(_, _, p)| p[1]).sum::<f64>() / count,
-        ];
-        if members.iter().any(|(_, _, p)| distance(*p, target) > tolerance.endpoint_mm) {
-            continue;
-        }
         for (index, is_start, old) in members {
-            if distance(*old, target) <= f64::EPSILON { continue; }
-            let points = &mut output[*index].points;
-            if *is_start { points[0] = target; } else {
+            if distance(old, target) <= f64::EPSILON { continue; }
+            let points = &mut output[index].points;
+            if is_start { points[0] = target; } else {
                 let last = points.len() - 1;
                 points[last] = target;
             }
