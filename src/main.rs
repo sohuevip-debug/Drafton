@@ -2208,7 +2208,7 @@ impl MyCadApp {
     }
 
     fn set_feature_category_highlight(&mut self, category: FeatureCategory) {
-        if self.feature_results.is_empty() {
+        if self.feature_results.is_empty() && self.geometry_topology_results.is_empty() {
             self.feature_status = "请先执行“识别 B-Rep”。".into();
             self.status = self.feature_status.clone();
             return;
@@ -2219,9 +2219,13 @@ impl MyCadApp {
                 .map(|item| item.model_index).collect();
         } else {
             self.active_feature_category = Some(category);
-            self.feature_highlight_models = self.feature_results.iter()
-                .filter(|item| item.feature.category == category)
-                .map(|item| item.model_index).collect();
+            self.feature_highlight_models = if category == FeatureCategory::GeometryTopology {
+                self.geometry_topology_results.iter().map(|item| item.model_index).collect()
+            } else {
+                self.feature_results.iter()
+                    .filter(|item| item.feature.category == category)
+                    .map(|item| item.model_index).collect()
+            };
         }
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
@@ -2282,16 +2286,31 @@ impl MyCadApp {
                     let global_count = self.feature_results.len();
                     let global_models = self.feature_results.iter()
                         .map(|item| item.model_index).collect::<std::collections::HashSet<_>>().len();
-                    ui.label(format!("总计：{global_count} 项特征 / {global_models} 个构件"));
+                    ui.label(format!("加工特征：{global_count} 项 / {global_models} 个构件；几何拓扑分析：{} 个 B-Rep 构件", self.geometry_topology_results.len()));
                     ui.horizontal_wrapped(|ui| {
                         for category in FeatureCategory::ALL {
-                            let count = self.feature_results.iter()
-                                .filter(|item| item.feature.category == category).count();
+                            let count = if category == FeatureCategory::GeometryTopology {
+                                self.geometry_topology_results.len()
+                            } else {
+                                self.feature_results.iter()
+                                    .filter(|item| item.feature.category == category).count()
+                            };
                             if count > 0 {
                                 ui.label(egui::RichText::new(format!("{} {count}", category.label())).small());
                             }
                         }
                     });
+                    if let Some(selected_model) = self.selected_model {
+                        if let Some(topology) = self.geometry_topology_results.iter()
+                            .find(|item| item.model_index == selected_model)
+                        {
+                            egui::CollapsingHeader::new("几何与拓扑特征").default_open(true).show(ui, |ui| {
+                                draw_geometry_topology_summary(ui, &topology.summary);
+                            });
+                        } else {
+                            ui.label(egui::RichText::new("当前构件没有可用的精确 B-Rep 拓扑；Mesh-only 几何已跳过。").weak());
+                        }
+                    }
                     ui.separator();
 
                     let selected_model = self.selected_model;
@@ -2313,7 +2332,9 @@ impl MyCadApp {
                                     let item = &self.feature_results[index];
                                     let model_name = self.models.get(item.model_index)
                                         .map(|model| model.name.as_str()).unwrap_or("未知构件");
-                                    let face_count = item.feature.defining_faces.len()
+                                    let face_count = item.feature.defining_face_indices.len()
+                                        .max(item.feature.constituent_face_indices.len())
+                                        .max(item.feature.defining_faces.len())
                                         .max(item.feature.constituent_faces.len());
                                     let label = format!(
                                         "{} · {} · {} 面",
@@ -2339,8 +2360,10 @@ impl MyCadApp {
                     {
                         ui.label(egui::RichText::new("当前构件没有识别到已验证的加工特征。").weak());
                     }
-                } else if !self.feature_running {
+                } else if !self.feature_running && self.geometry_topology_results.is_empty() {
                     ui.label(egui::RichText::new("尚无识别结果。请在“特征识别”工具栏中启动识别。").weak());
+                } else if self.feature_results.is_empty() && !self.feature_running {
+                    ui.label(egui::RichText::new("几何/拓扑分析已完成，但没有发现通过证据验证的加工特征。").weak());
                 }
 
                 if !self.feature_diagnostics.is_empty() {
@@ -4135,8 +4158,12 @@ impl eframe::App for MyCadApp {
                                     });
                                     ui.separator();
                                     for category in FeatureCategory::ALL {
-                                        let count = self.feature_results.iter()
-                                            .filter(|item| item.feature.category == category).count();
+                                        let count = if category == FeatureCategory::GeometryTopology {
+                                            self.geometry_topology_results.len()
+                                        } else {
+                                            self.feature_results.iter()
+                                                .filter(|item| item.feature.category == category).count()
+                                        };
                                         let active = self.active_feature_category == Some(category);
                                         ribbon_group(ui, category.label(), |ui| {
                                             let marker = if active { "✓" } else { "◉" };
@@ -4610,6 +4637,56 @@ impl eframe::App for MyCadApp {
     }
 }
 
+
+
+fn draw_geometry_topology_summary(ui: &mut egui::Ui, summary: &feature_recognition::GeometryTopologySummary) {
+    egui::Grid::new("feature_geometry_topology_summary")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label("面 / 边 / 顶点");
+            ui.label(format!("{} / {} / {}", summary.face_count, summary.edge_count, summary.vertex_count));
+            ui.end_row();
+            ui.label("Wire / Loop / Coedge");
+            ui.label(format!("{} / {} / {}", summary.wire_count, summary.loop_count, summary.coedge_count));
+            ui.end_row();
+            ui.label("Shell / Solid / Region");
+            ui.label(format!("{} / {} / {}", summary.shell_count, summary.solid_count, summary.region_count));
+            ui.end_row();
+            ui.label("邻接面组 / 连通面区");
+            ui.label(format!("{} / {}", summary.adjacency_pairs, summary.connected_face_regions));
+            ui.end_row();
+            ui.label("凸 / 凹 / 光滑 / 未定");
+            ui.label(format!(
+                "{} / {} / {} / {}",
+                summary.convex_adjacencies,
+                summary.concave_adjacencies,
+                summary.smooth_adjacencies,
+                summary.unknown_adjacencies,
+            ));
+            ui.end_row();
+            ui.label("边界 / 非流形 / 未引用边");
+            ui.label(format!(
+                "{} / {} / {}",
+                summary.boundary_edges,
+                summary.non_manifold_edges,
+                summary.unreferenced_edges,
+            ));
+            ui.end_row();
+        });
+    ui.label(egui::RichText::new("曲面类型").strong().small());
+    ui.horizontal_wrapped(|ui| {
+        for (label, count) in &summary.surface_counts {
+            ui.label(format!("{label}: {count}"));
+        }
+    });
+    ui.label(egui::RichText::new("边曲线类型").strong().small());
+    ui.horizontal_wrapped(|ui| {
+        for (label, count) in &summary.curve_counts {
+            ui.label(format!("{label}: {count}"));
+        }
+    });
+}
 
 fn feature_parameter_summary(value: &serde_json::Value) -> String {
     let mut summary = if let Some(object) = value.as_object() {
