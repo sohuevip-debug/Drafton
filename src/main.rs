@@ -2579,7 +2579,9 @@ impl MyCadApp {
             .map(|model| model.name.clone())
             .unwrap_or_else(|| format!("构件 {}", model_index + 1));
         let source_faces = item.feature.defining_faces.iter()
-            .chain(item.feature.constituent_faces.iter()).copied();
+            .chain(item.feature.constituent_faces.iter())
+            .chain(item.feature.instance_face_groups.iter().flatten())
+            .copied();
         let face_ids = self.resolve_highlight_face_ids(model_index, item.geometry_id, source_faces);
         let source_edges = item.feature.defining_edges.iter()
             .chain(item.feature.boundary_edges.iter()).copied();
@@ -2592,6 +2594,7 @@ impl MyCadApp {
         self.selected_feature_result = Some(index);
         let source_entity = item.feature.defining_faces.first().copied()
             .or_else(|| item.feature.constituent_faces.first().copied())
+            .or_else(|| item.feature.instance_face_groups.iter().find_map(|group| group.first().copied()))
             .or_else(|| item.feature.boundary_edges.first().copied());
         self.selected_topology_entity = source_entity.and_then(|entity_id| {
             self.geometry_topology_results.iter().position(|topology| {
@@ -2666,6 +2669,8 @@ impl MyCadApp {
                 && (
                     item.feature.defining_faces.contains(&feature.entity_id)
                     || item.feature.constituent_faces.contains(&feature.entity_id)
+                    || item.feature.host_faces.contains(&feature.entity_id)
+                    || item.feature.instance_face_groups.iter().any(|group| group.contains(&feature.entity_id))
                     || item.feature.defining_edges.contains(&feature.entity_id)
                     || item.feature.boundary_edges.contains(&feature.entity_id)
                     || feature.related_entity_ids.iter().any(|related| {
@@ -2755,6 +2760,8 @@ impl MyCadApp {
                 && (
                     item.feature.defining_faces.contains(&source_id)
                     || item.feature.constituent_faces.contains(&source_id)
+                    || item.feature.host_faces.contains(&source_id)
+                    || item.feature.instance_face_groups.iter().any(|group| group.contains(&source_id))
                     || item.feature.defining_edges.contains(&source_id)
                     || item.feature.boundary_edges.contains(&source_id)
                 )
