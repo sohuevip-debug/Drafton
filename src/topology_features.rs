@@ -377,7 +377,6 @@ pub fn recognize_topology_features(
                     related_entity_ids: vec![pair.1], detail,
                 });
             }
-        }
     }
 
     // Transition-face candidates are evidence-based, not asserted manufacturing
