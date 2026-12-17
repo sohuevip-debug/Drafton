@@ -146,6 +146,25 @@ mod tests {
             curve.class,
             CurveClass::VisibleSharp | CurveClass::VisibleOutline
         )));
+        assert!(curves.curves.iter().any(|curve| curve.class == CurveClass::HiddenSharp),
+            "HCompound extraction should retain hidden sharp edges");
+    }
+
+    #[test]
+    fn extracts_exact_visible_outline_from_spherical_face() {
+        let sphere = cadrum::Solid::sphere(10.0);
+        let mut payload = Vec::new();
+        cadrum::Solid::write_brep([&sphere], &mut payload).unwrap();
+        let projection = project(
+            &payload,
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            0.01,
+            0.05,
+        ).unwrap();
+        assert!(projection.curves.iter().any(|curve| curve.class == CurveClass::VisibleOutline),
+            "OutLineVCompound must expose the exact spherical silhouette");
+        assert!(projection.curves.iter().all(|curve| curve.source_kind == SourceKind::Face));
     }
 
     #[test]
