@@ -1070,19 +1070,15 @@ pub struct BRepProjectedCurve {
 
 /// Draftwright's HLR kernel projection with the source edge/face identity preserved.
 /// Part-local HLR indices are mapped back through the exact CAD-IR traversal order.
-pub fn project_brep_view_with_source(
+fn project_part_view_with_source(
+    part: &Part,
     brep: &BRepTopology,
-    unit_scale_to_mm: f64,
     view: ProjectionView,
 ) -> Result<Vec<BRepProjectedCurve>, String> {
-    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
-        return Err("投影要求已确认的源长度单位，拒绝猜测比例。".into());
-    }
-    let built = build_haecceity_part(brep, unit_scale_to_mm)?;
     let (toward, up) = view.camera();
     let camera = haecceity::hlr::View::new(toward, up)
         .ok_or_else(|| format!("{} 相机方向无效。", view.label()))?;
-    let projected = haecceity::hlr::project_with_origin(&built.part, &camera)
+    let projected = haecceity::hlr::project_with_origin(part, &camera)
         .map_err(|error| format!("{} HLR 投影失败：{error}", view.label()))?;
     let mut segment_counts = BTreeMap::<ProjectionSource, usize>::new();
     let mut curves = Vec::with_capacity(projected.len());
@@ -1112,6 +1108,29 @@ pub fn project_brep_view_with_source(
         *segment_index += 1;
     }
     Ok(curves)
+}
+
+pub fn project_brep_views_with_source(
+    brep: &BRepTopology,
+    unit_scale_to_mm: f64,
+    views: &[ProjectionView],
+) -> Result<Vec<(ProjectionView, Vec<BRepProjectedCurve>)>, String> {
+    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
+        return Err("投影要求已确认的源长度单位，拒绝猜测比例。".into());
+    }
+    let built = build_haecceity_part(brep, unit_scale_to_mm)?;
+    views.iter().copied().map(|view| {
+        project_part_view_with_source(&built.part, brep, view).map(|curves| (view, curves))
+    }).collect()
+}
+
+pub fn project_brep_view_with_source(
+    brep: &BRepTopology,
+    unit_scale_to_mm: f64,
+    view: ProjectionView,
+) -> Result<Vec<BRepProjectedCurve>, String> {
+    project_brep_views_with_source(brep, unit_scale_to_mm, &[view])
+        .map(|mut views| views.pop().map(|(_, curves)| curves).unwrap_or_default())
 }
 
 struct BuiltPart {
