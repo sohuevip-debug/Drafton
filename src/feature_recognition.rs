@@ -826,6 +826,7 @@ pub enum DrawingAnnotationKind {
     HoleCallout,
     FilletRadius,
     ChamferCallout,
+    StepDiameter,
 }
 
 impl DrawingAnnotationKind {
@@ -835,6 +836,7 @@ impl DrawingAnnotationKind {
             Self::HoleCallout => "孔尺寸引出",
             Self::FilletRadius => "圆角半径标注",
             Self::ChamferCallout => "倒角标注",
+            Self::StepDiameter => "阶梯直径标注",
         }
     }
 }
@@ -857,6 +859,18 @@ fn annotation_source(feature: &RecognizedFeature) -> Option<ProjectionSource> {
         .or_else(|| feature.constituent_faces.first().copied())
         .map(ProjectionSource::Face)
         .or_else(|| feature.boundary_edges.first().copied().map(ProjectionSource::Edge))
+}
+
+fn json_axis_vector(value: Option<&Value>) -> Option<[f64; 3]> {
+    if let Some(vector) = json_vec3(value) {
+        return vector_unit(vector);
+    }
+    match value?.as_str()? {
+        "x" => Some([1.0, 0.0, 0.0]),
+        "y" => Some([0.0, 1.0, 0.0]),
+        "z" => Some([0.0, 0.0, 1.0]),
+        _ => None,
+    }
 }
 
 fn format_mm(value: f64) -> String {
@@ -965,23 +979,65 @@ pub fn build_drawing_annotation_candidates(
                     });
                 }
                 "chamfers" | "oriented_chamfers" | "internal_bevels" => {
-                    let (Some(at), Some(leg1), Some(leg2), Some(angle)) = (
-                        json_vec3(feature.parameters.get("at")),
+                    let Some(at) = json_vec3(feature.parameters.get("at")) else { continue };
+                    let point = camera.map(at);
+                    let (text, offset) = match (
                         feature.parameters.get("leg1").and_then(Value::as_f64),
                         feature.parameters.get("leg2").and_then(Value::as_f64),
                         feature.parameters.get("angle").and_then(Value::as_f64),
-                    ) else { continue };
-                    if !leg1.is_finite() || !leg2.is_finite() || !angle.is_finite()
-                        || leg1 <= 0.0 || leg2 <= 0.0 { continue; }
-                    let point = camera.map(at);
-                    let offset = leg1.max(leg2).max(2.0);
+                    ) {
+                        (Some(leg1), Some(leg2), Some(angle))
+                            if leg1.is_finite() && leg2.is_finite() && angle.is_finite()
+                                && leg1 > 0.0 && leg2 > 0.0 =>
+                            (format!("{}×{} / {}°", format_mm(leg1), format_mm(leg2), format_mm(angle)), leg1.max(leg2)),
+                        _ => match feature.parameters.get("length").and_then(Value::as_f64) {
+                            Some(length) if length.is_finite() && length > 0.0 =>
+                                (format!("倒角长度 {}", format_mm(length)), length),
+                            _ => continue,
+                        },
+                    };
+                    let offset = offset.max(2.0);
                     let anchor = [point[0] + offset, point[1] + offset];
                     candidates.push(DrawingAnnotationCandidate {
                         feature_index,
                         feature_family: feature.family.clone(),
                         view: *view,
                         kind: DrawingAnnotationKind::ChamferCallout,
-                        text: format!("{}×{} / {}°", format_mm(leg1), format_mm(leg2), format_mm(angle)),
+                        text,
+                        anchor,
+                        geometry: vec![point, anchor],
+                        source,
+                    });
+                }
+                "turned_steps" => {
+                    let (Some(profile), Some(diameter), Some(lo), Some(hi)) = (
+                        feature.parameters.get("profile").filter(|value| !value.is_null()),
+                        feature.parameters.get("diameter").and_then(Value::as_f64),
+                        feature.parameters.get("lo").and_then(Value::as_f64),
+                        feature.parameters.get("hi").and_then(Value::as_f64),
+                    ) else { continue };
+                    let (Some(origin), Some(axis)) = (
+                        json_vec3(profile.get("axis_origin")),
+                        json_axis_vector(profile.get("axis")),
+                    ) else { continue };
+                    if !diameter.is_finite() || diameter <= 0.0 || !lo.is_finite() || !hi.is_finite() {
+                        continue;
+                    }
+                    let station = (lo + hi) * 0.5;
+                    let point3 = [
+                        origin[0] + axis[0] * station,
+                        origin[1] + axis[1] * station,
+                        origin[2] + axis[2] * station,
+                    ];
+                    let point = camera.map(point3);
+                    let offset = diameter.max(2.0);
+                    let anchor = [point[0] + offset, point[1] + offset];
+                    candidates.push(DrawingAnnotationCandidate {
+                        feature_index,
+                        feature_family: feature.family.clone(),
+                        view: *view,
+                        kind: DrawingAnnotationKind::StepDiameter,
+                        text: format!("⌀{}", format_mm(diameter)),
                         anchor,
                         geometry: vec![point, anchor],
                         source,
