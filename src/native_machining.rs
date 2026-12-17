@@ -23,6 +23,8 @@ pub fn cylindrical_evidence(
     let mut family_counts = [0usize;2];
     let mut profile_counts=[0usize;2];
     let mut cone_counts=[0usize;3];
+    let mut shaft_count=0usize;
+    let mut groove_count=0usize;
     for solid in solids {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
@@ -31,6 +33,8 @@ pub fn cylindrical_evidence(
         let faces: Vec<_> = solid.iter_face().collect();
         if count != faces.len() { return Err("Native machining Face traversal mismatch".into()); }
         let mut mapped=Vec::new();
+        let mut shafts=Vec::new();
+        let solid_faces:HashSet<_>=faces.iter().filter_map(|f|reverse.get(&f.id()).copied()).collect();
         for segment in segments {
             let native_face = faces.get(segment.face_index).ok_or("Native cylinder source out of range")?;
             let id = *reverse.get(&native_face.id()).ok_or("Native cylinder has no CAD-IR Face ID")?;
@@ -165,6 +169,8 @@ pub fn cylindrical_evidence(
             }
             if segment.kind==CylindricalKind::BoreWall && segment.interior_clear {
                 mapped.push(MappedBore { id, index, segment, tolerance });
+            } else if segment.kind==CylindricalKind::ShaftWall {
+                shafts.push(MappedBore { id,index,segment,tolerance });
             }
         }
         // Never combine candidates from different OCCT solids or occurrences.
@@ -198,6 +204,65 @@ pub fn cylindrical_evidence(
                 defining_faces:ids, constituent_faces:profile.shoulders, host_faces:Vec::new(), instance_face_groups:Vec::new(),
             });
             profile_counts[slot]+=1;
+        }
+        // External profiles are deliberately separate from inward bore chains.
+        // A capped stepped exterior is a geometric description, not proof that
+        // the complete solid was produced by turning.
+        let links=annular_links(brep,&shafts).into_iter()
+            .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>();
+        let caps=shaft_caps(brep,&shafts,&solid_faces);
+        for profile in assemble_shafts(&shafts,&links,&caps) {
+            let (i,entry)=profile.order[0];
+            let axis=shafts[i].segment.axis.map(|v|if entry==0 {v}else{-v});
+            let span=profile.order.iter().map(|&(i,_)|shafts[i].segment.length*scale).sum::<f64>();
+            if !span.is_finite() || span<=0.0 ||
+                profile.order.iter().any(|&(i,e)|endpoint(&shafts[i].segment,e).iter().any(|v|!(v*scale).is_finite())) {continue;}
+            let stages:Vec<_>=profile.order.iter().map(|&(i,e)|{
+                let s=&shafts[i];
+                serde_json::json!({"diameter_mm":2.0*s.segment.radius*scale,
+                    "length_mm":s.segment.length*scale,"entry_mm":endpoint(&s.segment,e).map(|v|v*scale),"face_id":s.id.0})
+            }).collect();
+            let ids:Vec<_>=profile.order.iter().map(|&(i,_)|shafts[i].id).collect();
+            let indices:Vec<_>=profile.order.iter().map(|&(i,_)|shafts[i].index).collect();
+            let mut support=profile.shoulders.clone();
+            support.extend(profile.caps);
+            let support_indices=support.iter().filter_map(|id|source_faces.get(id).map(|&(i,_)|i)).collect();
+            records.push(SupportingEvidenceRecord{
+                evidence_index:records.len(),family_record_index:shaft_count,family:"native_stepped_shaft".into(),
+                record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"stepped_shaft",
+                    "diameter_mm":profile.order.iter().map(|&(i,_)|2.0*shafts[i].segment.radius*scale).fold(0.0_f64,f64::max),
+                    "axial_span_mm":span,"axis":axis,"stages":stages,
+                    "shoulder_face_ids":profile.shoulders.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "cap_face_ids":profile.caps.map(|id|id.0),
+                    "scope":"capped external cylindrical profile; manufacturing intent and internal solidity not inferred"}),
+                defining_face_indices:indices,constituent_face_indices:support_indices,
+                host_face_indices:Vec::new(),instance_face_group_indices:Vec::new(),
+                defining_faces:ids,constituent_faces:support,host_faces:Vec::new(),instance_face_groups:Vec::new(),
+            });
+            shaft_count+=1;
+            // A local reduced-diameter ring with matching flanks is a groove-like
+            // geometric recess, not a proof of retaining-ring or tool intent.
+            for j in groove_positions(&shafts,&profile) {
+                let a=&shafts[profile.order[j-1].0];
+                let g=&shafts[profile.order[j].0];
+                let b=&shafts[profile.order[j+1].0];
+                let shoulder_ids=vec![profile.shoulders[j-1],profile.shoulders[j]];
+                let shoulder_indices=shoulder_ids.iter().filter_map(|id|source_faces.get(id).map(|&(i,_)|i)).collect();
+                let radial_depth=((a.segment.radius+b.segment.radius)*0.5-g.segment.radius)*scale;
+                if !radial_depth.is_finite()||radial_depth<=0.0 {continue;}
+                records.push(SupportingEvidenceRecord{
+                    evidence_index:records.len(),family_record_index:groove_count,family:"native_annular_recess".into(),
+                    record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"annular_recess",
+                        "diameter_mm":2.0*g.segment.radius*scale,"axial_span_mm":g.segment.length*scale,
+                        "flank_diameter_mm":(a.segment.radius+b.segment.radius)*scale,
+                        "radial_depth_mm":radial_depth,"axis":axis,
+                        "scope":"rectangular annular recess geometry; function not inferred"}),
+                    defining_face_indices:vec![g.index],constituent_face_indices:shoulder_indices,
+                    host_face_indices:vec![a.index,b.index],instance_face_group_indices:Vec::new(),
+                    defining_faces:vec![g.id],constituent_faces:shoulder_ids,host_faces:vec![a.id,b.id],instance_face_groups:Vec::new(),
+                });
+                groove_count+=1;
+            }
         }
     }
     Ok(records)
@@ -283,6 +348,13 @@ fn parallel(a:[f64;3],b:[f64;3])->bool {
 // One link must be supported by a real planar annulus, with two full circular
 // rims shared by the two distinct bore walls. Spatial proximity is insufficient.
 fn stepped_profiles(brep:&BRepTopology,bores:&[MappedBore])->Vec<BoreProfile> {
+    assemble_profiles(bores,&annular_links(brep,bores))
+}
+
+type ProfileEnd=(usize,usize);
+type ProfileLink=(ProfileEnd,ProfileEnd,TopologyId);
+
+fn annular_links(brep:&BRepTopology,bores:&[MappedBore])->Vec<ProfileLink> {
     let by_id:HashMap<_,_>=bores.iter().enumerate().map(|(i,b)|(b.id,i)).collect();
     let edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
     let wires:HashMap<_,_>=brep.wires.iter().map(|w|(w.id,w)).collect();
@@ -329,6 +401,7 @@ fn stepped_profiles(brep:&BRepTopology,bores:&[MappedBore])->Vec<BoreProfile> {
         let (Some(a),Some(b))=(rim(face.wires[0]),rim(face.wires[1])) else {continue;};
         if a.0==b.0 {continue;}
         let x=&bores[a.0]; let y=&bores[b.0];
+        if x.segment.kind!=y.segment.kind {continue;}
         let tol=x.tolerance.max(y.tolerance).max(face.tolerance)*4.0;
         let ax=x.segment.axis.map(|v|if a.1==0 {-v}else{v});
         let ay=y.segment.axis.map(|v|if b.1==0 {-v}else{v});
@@ -338,7 +411,118 @@ fn stepped_profiles(brep:&BRepTopology,bores:&[MappedBore])->Vec<BoreProfile> {
             r_outer-r_inner<=tol {continue;}
         links.push((a,b,face.id));
     }
-    assemble_profiles(bores,&links)
+    links
+}
+
+// A terminal disk must be an actual one-rim planar face, not a shoulder,
+// annular tube end, partial face, or coincident but disconnected plane.
+fn shaft_caps(brep:&BRepTopology, shafts:&[MappedBore], solid_faces:&HashSet<TopologyId>)
+    ->HashMap<ProfileEnd,Vec<TopologyId>> {
+    let by_id:HashMap<_,_>=shafts.iter().enumerate().map(|(i,s)|(s.id,i)).collect();
+    let edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
+    let wires:HashMap<_,_>=brep.wires.iter().map(|w|(w.id,w)).collect();
+    let incidence:HashMap<_,_>=brep.edge_incidence().into_iter().map(|e|(e.edge,e.faces)).collect();
+    let mut caps:HashMap<ProfileEnd,Vec<TopologyId>>=HashMap::new();
+    for face in &brep.faces {
+        if !solid_faces.contains(&face.id)||face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]||
+            !face.tolerance.is_finite()||face.tolerance<0.0 {continue;}
+        let SurfaceGeometry::Plane{origin,normal}=&face.surface else{continue;};
+        if origin.0.iter().chain(normal.0.iter()).any(|v|!v.is_finite()){continue;}
+        let Some(wire)=wires.get(&face.wires[0]) else{continue;};
+        if !wire.is_closed||wire.edges.len()!=1 {continue;}
+        let Some(edge)=edges.get(&wire.edges[0]) else{continue;};
+        let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{continue;};
+        if !edge.is_closed||!edge.tolerance.is_finite()||edge.tolerance<0.0||
+            !edge.range.start.is_finite()||!edge.range.end.is_finite()||
+            ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()>1.0e-6||
+            !radius.is_finite()||*radius<=0.0||center.0.iter().any(|v|!v.is_finite()) {continue;}
+        let Some(adj)=incidence.get(&edge.id) else{continue;};
+        if adj.len()!=2||!adj.contains(&face.id){continue;}
+        let Some(other)=adj.iter().find(|&&id|id!=face.id) else{continue;};
+        let Some(&i)=by_id.get(other) else{continue;};
+        let s=&shafts[i];
+        let tol=s.tolerance.max(edge.tolerance).max(face.tolerance)*4.0;
+        if s.segment.kind!=CylindricalKind::ShaftWall || !tol.is_finite()||
+            tol>=s.segment.radius.min(s.segment.length)*0.02||
+            (*radius-s.segment.radius).abs()>tol||!parallel(axis.0,normal.0)||!parallel(axis.0,s.segment.axis)||
+            dot(sub(center.0,origin.0),normal.0).abs()/norm(normal.0)>tol {continue;}
+        let ends:Vec<_>=(0..2).filter(|&e|norm(sub(center.0,endpoint(&s.segment,e)))<=tol).collect();
+        if ends.len()==1 {caps.entry((i,ends[0])).or_default().push(face.id);}
+    }
+    caps
+}
+
+#[derive(Debug)]
+struct ShaftProfile {
+    order:Vec<ProfileEnd>,
+    shoulders:Vec<TopologyId>,
+    caps:[TopologyId;2],
+}
+
+fn assemble_shafts(shafts:&[MappedBore],links:&[ProfileLink],caps:&HashMap<ProfileEnd,Vec<TopologyId>>)->Vec<ShaftProfile> {
+    let mut graph:HashMap<ProfileEnd,Vec<(ProfileEnd,TopologyId)>>=HashMap::new();
+    for &(a,b,face) in links {
+        if a.0>=shafts.len()||b.0>=shafts.len()||a.1>1||b.1>1||a.0==b.0 {continue;}
+        graph.entry(a).or_default().push((b,face));
+        graph.entry(b).or_default().push((a,face));
+    }
+    let single_cap=|end:&ProfileEnd|caps.get(end).filter(|v|v.len()==1).map(|v|v[0]);
+    let mut used=HashSet::new();
+    let mut result=Vec::new();
+    for i in 0..shafts.len() {
+        for entry in 0..2 {
+            if used.contains(&i)||graph.contains_key(&(i,entry)) {continue;}
+            let Some(first_cap)=single_cap(&(i,entry)) else{continue;};
+            let mut order=Vec::new();
+            let mut shoulders=Vec::new();
+            let mut visited=HashSet::new();
+            let mut current=(i,entry);
+            let terminal=loop {
+                if shafts[current.0].segment.kind!=CylindricalKind::ShaftWall||
+                    used.contains(&current.0)||!visited.insert(current.0) {break None;}
+                order.push(current);
+                let exit=(current.0,1-current.1);
+                match graph.get(&exit) {
+                    None=>break single_cap(&exit),
+                    Some(next) if next.len()==1&&!caps.contains_key(&exit)=>{
+                        let (target,face)=next[0];
+                        if graph.get(&target).map_or(0,Vec::len)!=1||caps.contains_key(&target)||
+                            shoulders.contains(&face) {break None;}
+                        shoulders.push(face);current=target;
+                    }
+                    _=>break None,
+                }
+            };
+            let Some(last_cap)=terminal else{continue;};
+            if order.len()<2||first_cap==last_cap||shoulders.len()+1!=order.len()||
+                shoulders.contains(&first_cap)||shoulders.contains(&last_cap){continue;}
+            let mut end_caps=[first_cap,last_cap];
+            // Canonical direction by endpoint coordinates, independent of input traversal order.
+            let first=endpoint(&shafts[order[0].0].segment,order[0].1);
+            let &(last,e)=order.last().unwrap();
+            let last=endpoint(&shafts[last].segment,1-e);
+            let reverse=first.iter().zip(last.iter()).find_map(|(a,b)|{
+                let cmp=a.total_cmp(b);
+                (cmp!=std::cmp::Ordering::Equal).then_some(cmp==std::cmp::Ordering::Greater)
+            }).unwrap_or(false);
+            if reverse {order.reverse();for item in &mut order {item.1=1-item.1;}shoulders.reverse();end_caps.reverse();}
+            used.extend(order.iter().map(|&(i,_)|i));
+            result.push(ShaftProfile{order,shoulders,caps:end_caps});
+        }
+    }
+    result
+}
+
+fn groove_positions(shafts:&[MappedBore],profile:&ShaftProfile)->Vec<usize> {
+    (1..profile.order.len().saturating_sub(1)).filter(|&j|{
+        let a=&shafts[profile.order[j-1].0];
+        let g=&shafts[profile.order[j].0];
+        let b=&shafts[profile.order[j+1].0];
+        let tol=a.tolerance.max(g.tolerance).max(b.tolerance)*4.0;
+        let r=g.segment.radius;
+        tol.is_finite()&&tol<r*0.02&&(a.segment.radius-b.segment.radius).abs()<=tol&&
+            a.segment.radius-r>tol&&b.segment.radius-r>tol&&g.segment.length>tol*2.0
+    }).collect()
 }
 
 fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),TopologyId)])->Vec<BoreProfile> {

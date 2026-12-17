@@ -104,6 +104,8 @@ pub fn family_label(family: &str) -> &str {
         "native_countersink" => "OCCT 锥形扩口组合证据",
         "native_countersunk_drill_blind" => "OCCT 扩口锥底盲孔组合证据",
         "native_shaft_wall" => "OCCT 圆柱轴壁证据",
+        "native_stepped_shaft" => "OCCT 阶梯轴外轮廓证据",
+        "native_annular_recess" => "OCCT 矩形环槽几何证据",
         "holes" => "孔",
         "countersinks" => "沉头/锥孔",
         "double_d_bores" => "双D孔",
