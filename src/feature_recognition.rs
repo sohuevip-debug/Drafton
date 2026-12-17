@@ -760,7 +760,11 @@ fn transition_boundary_chains(
 }
 
 fn json_vec3(value: Option<&Value>) -> Option<[f64; 3]> {
-    let values = value?.as_array()?;
+    let value = value?;
+    // Quiddity publishes Placed<V3> as { value: [x,y,z], frame: ... };
+    // older/plain records may still provide the vector directly.
+    let values = value.as_array()
+        .or_else(|| value.get("value").and_then(Value::as_array))?;
     let point = [
         values.first()?.as_f64()?,
         values.get(1)?.as_f64()?,
@@ -882,6 +886,11 @@ fn annotation_source(feature: &RecognizedFeature) -> Option<ProjectionSource> {
         .or_else(|| feature.boundary_edges.first().copied().map(ProjectionSource::Edge))
 }
 
+fn json_f64(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    value.as_f64().or_else(|| value.get("value").and_then(Value::as_f64))
+}
+
 fn json_axis_vector(value: Option<&Value>) -> Option<[f64; 3]> {
     if let Some(vector) = json_vec3(value) {
         return vector_unit(vector);
@@ -924,8 +933,8 @@ pub fn build_drawing_annotation_candidates(
                     let (Some(location), Some(axis), Some(diameter), Some(depth)) = (
                         json_vec3(feature.parameters.get("location")),
                         json_vec3(feature.parameters.get("axis")).and_then(vector_unit),
-                        feature.parameters.get("diameter").and_then(Value::as_f64),
-                        feature.parameters.get("depth").and_then(Value::as_f64),
+                        json_f64(feature.parameters.get("diameter")),
+                        json_f64(feature.parameters.get("depth")),
                     ) else { continue };
                     if !diameter.is_finite() || diameter <= 0.0 || !depth.is_finite() || depth <= 0.0 {
                         continue;
@@ -967,8 +976,8 @@ pub fn build_drawing_annotation_candidates(
                     }
                     if let Some(cbore) = feature.parameters.get("cbore") {
                         if let (Some(d), Some(h)) = (
-                            cbore.get("diameter").and_then(Value::as_f64),
-                            cbore.get("depth").and_then(Value::as_f64),
+                            json_f64(cbore.get("diameter")),
+                            json_f64(cbore.get("depth")),
                         ) {
                             text.push_str(&format!("；沉孔 ⌀{} 深{}", format_mm(d), format_mm(h)));
                         }
@@ -989,7 +998,7 @@ pub fn build_drawing_annotation_candidates(
                 "fillets" | "blends" | "fillet_chains" => {
                     let (Some(at), Some(radius)) = (
                         json_vec3(feature.parameters.get("at")),
-                        feature.parameters.get("radius").and_then(Value::as_f64),
+                        json_f64(feature.parameters.get("radius")),
                     ) else { continue };
                     if !radius.is_finite() || radius <= 0.0 { continue; }
                     let point = camera.map(at);
@@ -1010,15 +1019,15 @@ pub fn build_drawing_annotation_candidates(
                     let Some(at) = json_vec3(feature.parameters.get("at")) else { continue };
                     let point = camera.map(at);
                     let (text, offset) = match (
-                        feature.parameters.get("leg1").and_then(Value::as_f64),
-                        feature.parameters.get("leg2").and_then(Value::as_f64),
-                        feature.parameters.get("angle").and_then(Value::as_f64),
+                        json_f64(feature.parameters.get("leg1")),
+                        json_f64(feature.parameters.get("leg2")),
+                        json_f64(feature.parameters.get("angle")),
                     ) {
                         (Some(leg1), Some(leg2), Some(angle))
                             if leg1.is_finite() && leg2.is_finite() && angle.is_finite()
                                 && leg1 > 0.0 && leg2 > 0.0 =>
                             (format!("{}×{} / {}°", format_mm(leg1), format_mm(leg2), format_mm(angle)), leg1.max(leg2)),
-                        _ => match feature.parameters.get("length").and_then(Value::as_f64) {
+                        _ => match json_f64(feature.parameters.get("length")) {
                             Some(length) if length.is_finite() && length > 0.0 =>
                                 (format!("倒角长度 {}", format_mm(length)), length),
                             _ => continue,
@@ -1059,7 +1068,7 @@ pub fn build_drawing_annotation_candidates(
                         .and_then(|member| member.parameters.get("diameter"))
                         .and_then(Value::as_f64);
                     let uniform_diameter = diameter.filter(|diameter| members.iter().all(|member| {
-                        member.parameters.get("diameter").and_then(Value::as_f64)
+                        json_f64(member.parameters.get("diameter"))
                             .is_some_and(|other| (other - *diameter).abs() <= 1.0e-6)
                     }));
                     let text = uniform_diameter.map(|diameter| {
@@ -1082,8 +1091,8 @@ pub fn build_drawing_annotation_candidates(
                     let (Some(profile), Some(diameter), Some(lo), Some(hi)) = (
                         feature.parameters.get("profile").filter(|value| !value.is_null()),
                         feature.parameters.get("diameter").and_then(Value::as_f64),
-                        feature.parameters.get("lo").and_then(Value::as_f64),
-                        feature.parameters.get("hi").and_then(Value::as_f64),
+                        json_f64(feature.parameters.get("lo")),
+                        json_f64(feature.parameters.get("hi")),
                     ) else { continue };
                     let (Some(origin), Some(axis)) = (
                         json_vec3(profile.get("axis_origin")),
