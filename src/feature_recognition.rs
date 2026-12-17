@@ -594,6 +594,9 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
 
         let same_sense = edge_same_sense(source.orientation, &curve, start, end)
             .map_err(|error| format!("Edge {}：{error}", source.id.0))?;
+        if source.is_closed && matches!(&source.curve, CurveGeometry::BSpline(_)) {
+            return Err(format!("Edge {} 是闭合 NURBS 边；当前 Haecceity 适配尚不能无损恢复其周期区间。", source.id.0));
+        }
         let samples = sample_edge(&curve, start, end, same_sense, source.is_closed);
         if samples.iter().any(|point| point.iter().any(|value| !value.is_finite())) {
             return Err(format!("Edge {} 的曲线采样产生非有限坐标。", source.id.0));
