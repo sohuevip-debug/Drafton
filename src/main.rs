@@ -2834,7 +2834,6 @@ impl MyCadApp {
                                     ui.separator();
                                     ui.collapsing(format!("Draftwright HLR 投影溯源（{} 个视图）", topology.projection_views.len()), |ui| {
                                         for projection in topology.projection_views.iter() {
-                                            draw_projection_preview(ui, projection);
                                             let edge_count = projection.curves.iter()
                                                 .filter(|curve| matches!(curve.source, ProjectionSource::Edge(_))).count();
                                             let face_count = projection.curves.len() - edge_count;
@@ -2848,6 +2847,7 @@ impl MyCadApp {
                                                 visible_count,
                                                 projection.curves.len() - visible_count,
                                             ), |ui| {
+                                                draw_projection_preview(ui, projection);
                                                 ui.label(egui::RichText::new("曲线保留 HLR 原始来源 TopologyId；点击来源可反向定位 3D 实体。").small().weak());
                                                 for curve in projection.curves.iter().take(12) {
                                                     let (kind, id) = match curve.source {
