@@ -98,7 +98,7 @@ pub fn project(
             source_index, class, points,
         });
     }
-    Ok(curves)
+    Ok(Projection { source_edge_count, source_face_count, curves })
 }
 
 #[cfg(test)]
