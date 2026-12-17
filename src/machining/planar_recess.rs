@@ -1329,6 +1329,109 @@ fn same(a:&Verified,b:&Verified)->bool{
         a.floor_rims==b.floor_rims&&a.top_rims==b.top_rims&&
         [a.width,a.length,a.depth].iter().zip([b.width,b.length,b.depth]).all(|(&x,y)|(x-y).abs()<=x.abs().max(y.abs())*1e-8)
 }
+// Full-width open step: one rectangular riser, one concave and one
+// convex terrace contact, and two real common exterior end caps.
+fn open_step_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
+    use EdgeAdjacencyKind::{Concave,Convex};
+    let mut out=Vec::new();
+    for &riser in g.nodes().keys(){
+        let inspect=||->Option<SupportingEvidenceRecord>{
+            let p=plane(g,riser)?;
+            if !clean(g,riser,riser)||g.face_edges(riser).len()!=4{return None;}
+            let t=4.*g.nodes()[&riser].tolerance.max(1e-8);
+            let mut low=None;
+            for &e in g.face_edges(riser){
+                if let Some(f)=neighbour(g,riser,e,Concave){
+                    if low.replace((e,f)).is_some(){return None;}
+                }
+            }
+            let (edge,lower)=low?;
+            let f=plane(g,lower)?;
+            if !clean(g,lower,riser)||dot(p.normal,f.normal).abs()>1e-6{return None;}
+            let [(_,a),(_,c)]=edge_points(b,g,edge,t)?;
+            let x=unit(sub(c,a))?;
+            if dot(x,f.normal).abs()>1e-6{return None;}
+            let r=rectangle(b,g,riser,a,[x,f.normal],t)?;
+            let slot=if r.edges[2]==edge{0}else if r.edges[3]==edge{1}else{return None;};
+            let z=if slot==0{f.normal}else{f.normal.map(|v|-v)};
+            let r=rectangle(b,g,riser,a,[x,z],t)?;
+            let height=r.bounds[1][1]-r.bounds[1][0];
+            let span=norm(sub(c,a));
+            if !near(r.bounds[1][0],0.,t)||r.edges[2]!=edge{return None;}
+            let upper=neighbour(g,riser,r.edges[3],Convex)?;
+            let u=plane(g,upper)?;
+            if !clean(g,upper,riser)||!parallel(u.normal,z)||!near(dot(sub(u.origin,a),z),height,t){return None;}
+            let ends=[neighbour(g,riser,r.edges[0],Convex)?,neighbour(g,riser,r.edges[1],Convex)?];
+            if BTreeSet::from([riser,lower,upper,ends[0],ends[1]]).len()!=5{return None;}
+            let mut terraces=Vec::new();let mut sides=Vec::new();
+            for (face,join) in [(lower,edge),(upper,r.edges[3])]{
+                let rect=rectangle(b,g,face,a,[x,p.normal],t)?;
+                if !near(rect.bounds[0][0],0.,t)||!near(rect.bounds[0][1],span,t){return None;}
+                let side=if rect.edges[2]==join{0}else if rect.edges[3]==join{1}else{return None;};
+                let free=rect.edges[3-side];
+                let outer=neighbour(g,face,free,Convex)?;
+                if !clean(g,outer,riser)||!parallel(plane(g,outer)?.normal,p.normal){return None;}
+                for i in 0..2{
+                    if neighbour(g,face,rect.edges[i],Convex)!=Some(ends[i])||
+                        !wire_contains(b,g,ends[i],rect.edges[i],WireRole::Outer){return None;}
+                }
+                if !near(rect.bounds[1][side],0.,t){return None;}
+                let width=rect.bounds[1][1]-rect.bounds[1][0];
+                terraces.push((width,rect.bounds[1][1-side]));
+                sides.push(outer);
+            }
+            if terraces[0].1*terraces[1].1>=0.||sides[0]==sides[1]||sides.iter().any(|id|[riser,lower,upper,ends[0],ends[1]].contains(id)){return None;}
+            // Both side exteriors must terminate at a single bottom plane.
+            // This excludes the neighboring wall of a groove or a rib.
+            let mut base=None;
+            for i in 0..2{
+                let side=sides[i];let rect=rectangle(b,g,side,a,[x,z],t)?;
+                let level=if i==0{0.}else{height};
+                if !near(rect.bounds[0][0],0.,t)||!near(rect.bounds[0][1],span,t)||
+                    !near(rect.bounds[1][1],level,t)||rect.bounds[1][0]>= -200.*t{return None;}
+                if neighbour(g,side,rect.edges[3],Convex)!=Some(if i==0{lower}else{upper}){return None;}
+                for j in 0..2{if neighbour(g,side,rect.edges[j],Convex)!=Some(ends[j]){return None;}}
+                let bottom=neighbour(g,side,rect.edges[2],Convex)?;
+                if base.is_some_and(|old|old!=bottom)||!parallel(plane(g,bottom)?.normal,z){return None;}
+                base=Some(bottom);
+            }
+            let base=base?;
+            let br=rectangle(b,g,base,a,[x,p.normal],t)?;
+            if !near(br.bounds[0][0],0.,t)||!near(br.bounds[0][1],span,t)||
+                !near(br.bounds[1][0],terraces[0].1.min(terraces[1].1),t)||
+                !near(br.bounds[1][1],terraces[0].1.max(terraces[1].1),t){return None;}
+            for i in 0..2{if neighbour(g,base,br.edges[i],Convex)!=Some(ends[i]){return None;}}
+            let all=BTreeSet::from([riser,lower,upper,sides[0],sides[1],base,ends[0],ends[1]]);
+            if all.len()!=8{return None;}
+            for id in all.iter().copied(){
+                if !clean(g,id,riser)||g.neighbours()[&id].keys().any(|other|!all.contains(other)){return None;}
+                let face=g.face(b,id)?;
+                if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+                let w=g.wire(b,face.wires[0])?;
+                if !w.is_closed||!source_wire_cycle(b,g,&w.edges){return None;}
+            }
+            for end in ends{
+                if g.face_edges(end).len()!=6||g.neighbours()[&end].len()!=6||
+                    g.neighbours()[&end].keys().any(|id|g.pair_kind(end,*id)!=Convex){return None;}
+            }
+            let hosts=vec![upper,ends[0],ends[1]];
+            let dims=[terraces[0].0*scale,span*scale,height*scale];
+            if dims.iter().any(|x|!x.is_finite()||*x<=0.){return None;}
+            Some(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+                family:"native_open_step_candidate".into(),record:serde_json::json!({
+                    "width_mm":dims[0],"span_mm":dims[1],"height_mm":dims[2],
+                    "end_cap_ids":ends.map(|id|id.0),"automation_eligible":false,
+                    "scope":"full-width prismatic step; datum interpretation provisional"}),
+                defining_face_indices:vec![g.face_index(riser)?],constituent_face_indices:vec![g.face_index(lower)?],
+                host_face_indices:hosts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
+                instance_face_group_indices:Vec::new(),defining_faces:vec![riser],constituent_faces:vec![lower],
+                host_faces:hosts,instance_face_groups:Vec::new()})
+        };
+        if let Some(r)=inspect(){out.push(r);}
+    }
+    out
+}
+
 pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.0{return Vec::new();}
     let mut floors=BTreeMap::<TopologyId,Option<Verified>>::new();
@@ -1360,6 +1463,7 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
     let polygons=polygon_records(b,g,scale,offset+out.len());
     out.extend(polygons);
     let keyseats=keyseat_candidates(b,g,candidates,scale,offset+out.len());out.extend(keyseats);
+    out.extend(open_step_records(b,g,scale,offset+out.len()));
     out
 }
 
