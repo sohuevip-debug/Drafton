@@ -2198,6 +2198,7 @@ impl MyCadApp {
                     Ok(recognition) => {
                         topology_results.push(ModelGeometryTopology {
                             model_index: 0,
+                            geometry_id: None,
                             summary: recognition.topology.clone(),
                             topo_features: Vec::new(),
                             candidate_count: recognition.candidate_count,
