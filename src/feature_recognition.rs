@@ -336,18 +336,22 @@ fn summarize_raw_cad_ir_topology(brep: &BRepTopology) -> GeometryTopologySummary
         .map(|(index, face)| (face.id, index)).collect();
     let mut pairs = BTreeSet::new();
     for incidence in brep.edge_incidence() {
-        match incidence.faces.len() {
+        let incident_faces = incidence.faces.iter().copied().collect::<BTreeSet<_>>();
+        match incident_faces.len() {
             0 => summary.unreferenced_edges += 1,
             1 => summary.boundary_edges += 1,
             2 => {
-                if let (Some(a), Some(b)) = (
-                    face_indices.get(&incidence.faces[0]).copied(),
-                    face_indices.get(&incidence.faces[1]).copied(),
-                ) {
-                    let pair = (a.min(b), a.max(b));
-                    pairs.insert(pair);
-                    adjacency.entry(a).or_default().insert(b);
-                    adjacency.entry(b).or_default().insert(a);
+                let mut ids = incident_faces.into_iter();
+                if let (Some(id_a), Some(id_b)) = (ids.next(), ids.next()) {
+                    if let (Some(a), Some(b)) = (
+                        face_indices.get(&id_a).copied(),
+                        face_indices.get(&id_b).copied(),
+                    ) {
+                        let pair = (a.min(b), a.max(b));
+                        pairs.insert(pair);
+                        adjacency.entry(a).or_default().insert(b);
+                        adjacency.entry(b).or_default().insert(a);
+                    }
                 }
             }
             _ => summary.non_manifold_edges += 1,
