@@ -3455,7 +3455,8 @@ impl MyCadApp {
                                                         Some("annular_recess") => "矩形环形凹槽证据",
                                                         Some("external_taper") => "外圆锥过渡证据（用途未定）",
                                                         Some("v_annular_recess") => "V 形环槽几何证据",
-                                                        Some("round_annular_recess") => "圆底环槽几何证据",
+                                                        Some("round_annular_recess") => "外圆底环槽几何证据",
+                                                        Some("internal_round_recess") => "内圆底环槽几何证据",
                                                         Some("conical_blind") => "锥底盲孔证据",
                                                         Some("countersink") => "锥形扩口证据（沉头/倒角用途未定）",
                                                         Some("countersunk_drill_blind") => "锥形扩口及锥底盲孔证据",
@@ -3473,7 +3474,8 @@ impl MyCadApp {
                                                     }
                                                     if let (Some(depth),Some(flank))=(evidence.record.get("radial_depth_mm").and_then(|v|v.as_f64()),
                                                         evidence.record.get("flank_diameter_mm").and_then(|v|v.as_f64())) {
-                                                        ui.label(format!("径向槽深 {depth:.4} mm，两侧外径 ⌀{flank:.4} mm"));
+                                                        let flank_label=if evidence.record.get("material_side").and_then(|v|v.as_str())==Some("internal") {"两侧内径"}else{"两侧外径"};
+                                                        ui.label(format!("径向槽深 {depth:.4} mm，{flank_label} ⌀{flank:.4} mm"));
                                                     }
                                                     if let (Some(small),Some(ratio),Some(angle))=(evidence.record.get("small_diameter_mm").and_then(|v|v.as_f64()),
                                                         evidence.record.get("taper_ratio").and_then(|v|v.as_f64()),

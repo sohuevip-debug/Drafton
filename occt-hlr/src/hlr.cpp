@@ -701,9 +701,10 @@ rust::Vec<double> recognize_external_frusta(rust::Slice<const uint8_t> payload) 
     }
 }
 
-// A round-bottom external recess is the inner branch of a ring torus,
-// trimmed symmetrically about its equatorial plane. Do not confuse the
-// outer (convex) branch, a quarter-round shoulder, or an isolated torus.
+// Round-bottom recesses are symmetric trims of a ring torus. Exterior
+// recesses use the inner branch with material radially inside; interior
+// recesses use the outer branch with material radially outside. Neither
+// branch alone proves a recess: the actual material side must agree.
 static bool append_round_recess(rust::Vec<double>& out,const TopoDS_Face& face,
     size_t index,BRepClass3d_SolidClassifier& classifier) {
     try {
@@ -751,13 +752,12 @@ static bool append_round_recess(rust::Vec<double>& out,const TopoDS_Face& face,
         }
         if(count!=2)return false;
         if(z[0]>z[1]){std::swap(z[0],z[1]);std::swap(r[0],r[1]);}
-        const double half=(z[1]-z[0])*0.5,flank=(r[0]+r[1])*0.5,root=major-minor;
+        const double half=(z[1]-z[0])*0.5,flank=(r[0]+r[1])*0.5;
         if(!std::isfinite(half)||half<=tol*100.0||half>minor+tol*4.0||
-            std::abs(z[0]+z[1])>tol*4.0||std::abs(r[0]-r[1])>tol*4.0||
-            flank>major+tol*4.0||flank-root<=tol*100.0)return false;
+            std::abs(z[0]+z[1])>tol*4.0||std::abs(r[0]-r[1])>tol*4.0)return false;
         if(std::abs(std::hypot(flank-major,half)-minor)>tol*4.0)return false;
-        // Both parameter ends must be the actual rims. The middle must be
-        // the minimum radius, not the outer branch of the same analytic torus.
+        // Both parameter ends must be the actual rims. Classify the trimmed
+        // radial extremum first, then independently prove its material side.
         auto axial_radial=[&](double v,double& t,double& rho){
             const gp_Vec d(center,surface.Value(u0,v));t=d.Dot(axis);rho=(d-axis*t).Magnitude();
         };
@@ -767,9 +767,16 @@ static bool append_round_recess(rust::Vec<double>& out,const TopoDS_Face& face,
             !std::isfinite(mid)||!std::isfinite(rm)||
             std::abs(std::min(a,b)-z[0])>tol*4.0||std::abs(std::max(a,b)-z[1])>tol*4.0||
             std::abs(ra-flank)>tol*4.0||std::abs(rb-flank)>tol*4.0||
-            std::abs(mid)>tol*4.0||std::abs(rm-root)>tol*4.0)return false;
+            std::abs(mid)>tol*4.0)return false;
+        const bool external=std::abs(rm-(major-minor))<=tol*4.0;
+        const bool internal=std::abs(rm-(major+minor))<=tol*4.0;
+        if(external==internal)return false;
+        const double root=external?major-minor:major+minor;
+        const double depth=external?flank-root:root-flank;
+        if(depth<=tol*100.0||
+            (external&&flank>major+tol*4.0)||(internal&&flank<major-tol*4.0))return false;
         const double probe=std::max(tol*16.0,minor*1.0e-5);
-        if(probe>=std::min({root,half,flank-root})*0.02)return false;
+        if(probe>=std::min({root,flank,half,depth})*0.02)return false;
         // Verify trimmed points and material on both radial sides at 40 sites.
         for(double vf:{0.1,0.25,0.5,0.75,0.9}){
             const double v=v0+(v1-v0)*vf;
@@ -778,17 +785,24 @@ static bool append_round_recess(rust::Vec<double>& out,const TopoDS_Face& face,
                 const gp_Vec d(center,p);const double t=d.Dot(axis);
                 gp_Vec radial=d-axis*t;const double rho=radial.Magnitude();
                 if(!std::isfinite(t)||!std::isfinite(rho)||std::abs(t)>half+tol*4.0||
-                    rho<root-tol*4.0||rho>flank+tol*4.0||rho>major+tol*4.0||
+                    rho<std::min(root,flank)-tol*4.0||rho>std::max(root,flank)+tol*4.0||
+                    (external&&rho>major+tol*4.0)||(internal&&rho<major-tol*4.0)||
                     std::abs(std::hypot(rho-major,t)-minor)>tol*4.0||rho<=probe)return false;
                 radial.Normalize();
-                classifier.Perform(p.Translated(radial*(-probe)),tol);
-                if(classifier.State()!=TopAbs_IN)return false;
-                classifier.Perform(p.Translated(radial*probe),tol);
+                // Near a semicircular trim end, a purely radial probe can
+                // become nearly tangential. Use a meridian normal instead.
+                const gp_Vec meridian_normal=radial*(rho-major)+axis*t;
+                if(meridian_normal.Magnitude()<=tol)return false;
+                gp_Vec normal=meridian_normal;normal.Normalize();
+                // In both recess types the cutter-torus interior is void.
+                classifier.Perform(p.Translated(normal*(-probe)),tol);
                 if(classifier.State()!=TopAbs_OUT)return false;
+                classifier.Perform(p.Translated(normal*probe),tol);
+                if(classifier.State()!=TopAbs_IN)return false;
             }
         }
         const double row[]={static_cast<double>(index),major,minor,flank,root,2.0*half,
-            axis.X(),axis.Y(),axis.Z(),center.X(),center.Y(),center.Z(),tol};
+            axis.X(),axis.Y(),axis.Z(),center.X(),center.Y(),center.Z(),tol,external?1.0:2.0};
         for(double v:row)if(!std::isfinite(v))return false;
         for(double v:row)out.push_back(v);
         return true;

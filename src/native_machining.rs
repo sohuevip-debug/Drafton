@@ -27,7 +27,7 @@ pub fn cylindrical_evidence(
     let mut groove_count=0usize;
     let mut taper_count=0usize;
     let mut v_groove_count=0usize;
-    let mut round_groove_count=0usize;
+    let mut round_groove_counts=[0usize;2];
     for solid in solids {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
@@ -268,31 +268,36 @@ pub fn cylindrical_evidence(
                 v_groove_count+=1;
             }
         }
-        if !shafts.is_empty() && brep.faces.iter().any(|f|solid_faces.contains(&f.id)&&matches!(&f.surface,SurfaceGeometry::Torus{..})){
+        if (!shafts.is_empty()||!mapped.is_empty()) && brep.faces.iter().any(|f|solid_faces.contains(&f.id)&&matches!(&f.surface,SurfaceGeometry::Torus{..})){
             let (count,rounds)=occt_hlr::recognize_round_recesses(&payload)?;
             if count!=faces.len(){return Err("Native round recess Face traversal mismatch".into());}
             for groove in rounds{
                 let Some(native)=faces.get(groove.face_index)else{continue;};
                 let Some(&id)=reverse.get(&native.id())else{continue;};
                 let Some(&(index,source))=source_faces.get(&id)else{continue;};
-                let Some(hosts)=verify_round_recess(brep,id,index,source.tolerance,&groove,&shafts,&solid_faces)else{continue;};
+                let (walls,slot,family,kind)=match groove.side{
+                    occt_hlr::RoundRecessSide::External=>(&shafts,0,"native_round_annular_recess","round_annular_recess"),
+                    occt_hlr::RoundRecessSide::Internal=>(&mapped,1,"native_internal_round_recess","internal_round_recess"),
+                };
+                let Some(hosts)=verify_round_recess(brep,id,index,source.tolerance,&groove,walls,&solid_faces)else{continue;};
                 let diameter=2.0*groove.root_radius*scale;
                 let flank=2.0*groove.flank_radius*scale;
                 let width=groove.width*scale;
-                let depth=(groove.flank_radius-groove.root_radius)*scale;
+                let depth=groove.depth()*scale;
                 let radius=groove.minor_radius*scale;
                 if [diameter,flank,width,depth,radius].iter().any(|v|!v.is_finite()||*v<=0.0){continue;}
                 records.push(SupportingEvidenceRecord{
-                    evidence_index:records.len(),family_record_index:round_groove_count,family:"native_round_annular_recess".into(),
-                    record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"round_annular_recess",
+                    evidence_index:records.len(),family_record_index:round_groove_counts[slot],family:family.into(),
+                    record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":kind,
                         "diameter_mm":diameter,"axial_span_mm":width,"flank_diameter_mm":flank,
                         "radial_depth_mm":depth,"groove_radius_mm":radius,"axis":groove.axis,
-                        "scope":"symmetric concave torus trim with two full shared cylindrical rims; sampled material-side evidence"}),
+                        "material_side":if slot==0 {"external"}else{"internal"},
+                        "scope":"symmetric concave torus trim with two full shared cylindrical rims; sampled material-side evidence; access and machining intent not inferred"}),
                     defining_face_indices:vec![index],constituent_face_indices:Vec::new(),
-                    host_face_indices:hosts.iter().map(|&i|shafts[i].index).collect(),instance_face_group_indices:Vec::new(),
-                    defining_faces:vec![id],constituent_faces:Vec::new(),host_faces:hosts.iter().map(|&i|shafts[i].id).collect(),instance_face_groups:Vec::new(),
+                    host_face_indices:hosts.iter().map(|&i|walls[i].index).collect(),instance_face_group_indices:Vec::new(),
+                    defining_faces:vec![id],constituent_faces:Vec::new(),host_faces:hosts.iter().map(|&i|walls[i].id).collect(),instance_face_groups:Vec::new(),
                 });
-                round_groove_count+=1;
+                round_groove_counts[slot]+=1;
             }
         }
         let links=annular_links(brep,&shafts).into_iter()
@@ -409,7 +414,11 @@ fn verify_round_recess(brep:&BRepTopology,id:TopologyId,index:usize,source_tol:f
     groove:&occt_hlr::RoundRecess,shafts:&[MappedBore],solid_faces:&HashSet<TopologyId>)->Option<[usize;2]>{
     if !source_tol.is_finite()||source_tol<0.0||!solid_faces.contains(&id){return None;}
     let tol=source_tol.max(groove.tolerance)*4.0;
-    if !tol.is_finite()||tol>=groove.root_radius.min(groove.width).min(groove.flank_radius-groove.root_radius)*0.02{return None;}
+    if !tol.is_finite()||tol>=groove.root_radius.min(groove.flank_radius).min(groove.width).min(groove.depth())*0.02{return None;}
+    let expected=match groove.side{
+        occt_hlr::RoundRecessSide::External=>CylindricalKind::ShaftWall,
+        occt_hlr::RoundRecessSide::Internal=>CylindricalKind::BoreWall,
+    };
     let face=brep.faces.get(index)?;
     if face.id!=id{return None;}
     let SurfaceGeometry::Torus{center,axis,major_radius,minor_radius}=&face.surface else{return None;};
@@ -446,7 +455,8 @@ fn verify_round_recess(brep:&BRepTopology,id:TopologyId,index:usize,source_tol:f
         let (i,s)=shafts.iter().enumerate().find(|(_,s)|s.id==other)?;
         let t=tol.max(s.tolerance*4.0);
         if !t.is_finite()||t>=s.segment.radius.min(s.segment.length)*0.02||
-            s.segment.kind!=CylindricalKind::ShaftWall||!parallel(s.segment.axis,groove.axis)||
+            s.segment.kind!=expected||(expected==CylindricalKind::BoreWall&&!s.segment.interior_clear)||
+            !parallel(s.segment.axis,groove.axis)||
             (s.segment.radius-groove.flank_radius).abs()>t{return None;}
         let outward=groove.axis.map(|v|if e==0{-v}else{v});
         let matching:Vec<_>=(0..2).filter(|&j|{
@@ -1020,7 +1030,7 @@ mod tests {
     fn round_recess_requires_two_distinct_coaxial_shaft_rims() {
         use cad_ir::topology::{BRepEdge,BRepFace,BRepVertex,BRepWire,Direction3,Orientation,ParameterRange,Point3};
         let mut shafts=[shaft(1,5.0,2.5,1.0),shaft(2,5.0,9.5,-1.0)];
-        let groove=occt_hlr::RoundRecess{face_index:2,major_radius:5.0,minor_radius:1.0,
+        let groove=occt_hlr::RoundRecess{side:occt_hlr::RoundRecessSide::External,face_index:2,major_radius:5.0,minor_radius:1.0,
             flank_radius:5.0,root_radius:4.0,width:2.0,axis:[0.0,0.0,1.0],center:[0.0,0.0,6.0],tolerance:1.0e-7};
         let make_edge=|id:u64,z:f64|BRepEdge{
             id:TopologyId(id),vertices:vec![TopologyId(id+100)],

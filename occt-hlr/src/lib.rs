@@ -187,8 +187,12 @@ pub fn recognize_external_frusta(payload:&[u8])->Result<(usize,Vec<ExternalFrust
     Ok((count,out))
 }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum RoundRecessSide { External, Internal }
+
 #[derive(Clone,Debug)]
 pub struct RoundRecess {
+    pub side:RoundRecessSide,
     pub face_index:usize,
     pub major_radius:f64,
     pub minor_radius:f64,
@@ -200,6 +204,7 @@ pub struct RoundRecess {
     pub tolerance:f64,
 }
 impl RoundRecess {
+    pub fn depth(&self)->f64{(self.root_radius-self.flank_radius).abs()}
     pub fn endpoint(&self,end:usize)->[f64;3]{
         let sign=if end==0{-0.5}else{0.5};
         std::array::from_fn(|i|self.center[i]+sign*self.width*self.axis[i])
@@ -211,22 +216,31 @@ pub fn recognize_round_recesses(payload:&[u8])->Result<(usize,Vec<RoundRecess>),
 }
 fn decode_round_recesses(raw:&[f64])->Result<(usize,Vec<RoundRecess>),String>{
     let Some((&count,body))=raw.split_first()else{return Err("Missing round recess face count".into());};
-    if !count.is_finite()||count<0.0||count.fract()!=0.0||count>=usize::MAX as f64||body.len()%13!=0{
+    if !count.is_finite()||count<0.0||count.fract()!=0.0||count>=usize::MAX as f64||body.len()%14!=0{
         return Err("Invalid round recess header".into());
     }
     let count=count as usize;
     let mut seen=std::collections::BTreeSet::new();let mut out=Vec::new();
-    for r in body.chunks_exact(13){
+    for r in body.chunks_exact(14){
         let tol=r[12];
+        let side=match r[13]{
+            1.0=>RoundRecessSide::External,2.0=>RoundRecessSide::Internal,
+            _=>return Err("Invalid round recess material side".into()),
+        };
+        let radial_ok=match side{
+            RoundRecessSide::External=>r[3]-r[4]>tol*100.0&&r[3]<=r[1]+tol*4.0&&
+                (r[1]-r[2]-r[4]).abs()<=tol*4.0,
+            RoundRecessSide::Internal=>r[4]-r[3]>tol*100.0&&r[3]>=r[1]-tol*4.0&&
+                (r[1]+r[2]-r[4]).abs()<=tol*4.0,
+        };
         if r.iter().any(|v|!v.is_finite())||r[0]<0.0||r[0].fract()!=0.0||r[0]>=count as f64||
             !seen.insert(r[0] as usize)||tol<=0.0||r[1]<=r[2]||r[2]<=0.0||r[4]<=0.0||
-            r[3]-r[4]<=tol*100.0||r[5]<=tol*200.0||r[3]>r[1]+tol*4.0||
-            (r[1]-r[2]-r[4]).abs()>tol*4.0||
+            !radial_ok||r[3]<=0.0||r[5]<=tol*200.0||r[5]*0.5>r[2]+tol*4.0||
             ((r[3]-r[1]).hypot(r[5]*0.5)-r[2]).abs()>tol*4.0||
             (r[6]*r[6]+r[7]*r[7]+r[8]*r[8]-1.0).abs()>1.0e-6{
             return Err("Invalid round recess geometry or source".into());
         }
-        out.push(RoundRecess{face_index:r[0] as usize,major_radius:r[1],minor_radius:r[2],
+        out.push(RoundRecess{side,face_index:r[0] as usize,major_radius:r[1],minor_radius:r[2],
             flank_radius:r[3],root_radius:r[4],width:r[5],axis:[r[6],r[7],r[8]],
             center:[r[9],r[10],r[11]],tolerance:tol});
     }
@@ -590,7 +604,7 @@ mod tests {
 
     #[test]
     fn round_recess_decoder_rejects_inconsistent_dimensions_and_identity() {
-        let good=[3.0,1.0,5.0,1.0,5.0,4.0,2.0,0.0,0.0,1.0,0.0,0.0,6.0,1.0e-7];
+        let good=[3.0,1.0,5.0,1.0,5.0,4.0,2.0,0.0,0.0,1.0,0.0,0.0,6.0,1.0e-7,1.0];
         assert_eq!(decode_round_recesses(&good).unwrap().1.len(),1);
         let mut bad=good;bad[5]=3.0;
         assert!(decode_round_recesses(&bad).is_err());
