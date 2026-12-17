@@ -747,6 +747,48 @@ mod tests {
     }
 
     #[test]
+    fn native_occt_hlr_maps_open_shell_curves_back_to_cad_ir_topology_ids() {
+        let source_solid = cadrum::Solid::cube(
+            cadrum::DVec3::ZERO,
+            cadrum::DVec3::splat(10.0),
+        );
+        let shell = cadrum::Shell::sew(source_solid.iter_face(), 1.0e-7).unwrap();
+        let mut edge_ids = HashMap::new();
+        let mut face_ids = HashMap::new();
+        let mut seen_edges = std::collections::HashSet::new();
+        let mut next_edge_id = 1u64;
+        let mut next_face_id = 101u64;
+        for face in shell.iter_face() {
+            for edge in face.iter_edge() {
+                if seen_edges.insert(edge.id()) {
+                    edge_ids.insert(TopologyId(next_edge_id), edge.id());
+                    next_edge_id += 1;
+                }
+            }
+            face_ids.insert(TopologyId(next_face_id), face.id());
+            next_face_id += 1;
+        }
+        let projected = project_occt_views_with_source(
+            &[],
+            &[shell],
+            &edge_ids,
+            &face_ids,
+            1.0,
+            &ProjectionView::ALL,
+        ).expect("native OCCT HLR should support shell-only CAD-IR B-Rep");
+        assert_eq!(projected.len(), 4);
+        for (view, curves) in projected {
+            assert!(!curves.is_empty(), "{} shell view must contain projected curves", view.label());
+            for curve in curves {
+                match curve.source {
+                    ProjectionSource::Edge(id) => assert!(edge_ids.contains_key(&id)),
+                    ProjectionSource::Face(id) => assert!(face_ids.contains_key(&id)),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn edge_walker_finds_closed_square_and_keeps_open_chain_separate() {
         let curves = vec![
             curve(&[[0.0, 0.0], [1.0, 0.0]]),
