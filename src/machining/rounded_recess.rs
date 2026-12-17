@@ -56,6 +56,7 @@ fn at_end(b:&BRepTopology,g:&BrepAag,edge:TopologyId,o:[f64;3],axis:[f64;3],z:f6
 }
 fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Candidate>{
     use EdgeAdjacencyKind::{Concave,Convex,Smooth};
+    if !c.width.is_finite()||!c.common_length.is_finite()||c.width<=0.||c.common_length<=0.{return None;}
     let floor=c.floor;let f=plane(g,floor)?;let a=plane(g,c.walls[0])?;let d=plane(g,c.walls[1])?;
     if !clean(g,floor,floor)||!parallel(a.normal,d.normal)||dot(f.normal,a.normal).abs()>1e-6{return None;}
     let x=a.normal;let y=unit(cross(f.normal,x))?;let o=f.origin;
@@ -223,6 +224,17 @@ mod tests {
         assert_eq!(r[0].record["straight_length_mm"].as_f64(),Some(16.));
         assert_eq!(r[0].record["depth_mm"].as_f64(),Some(6.));
         assert_eq!(r[0].record["arc_sweep_verified"].as_bool(),Some(false));
+    }
+    #[test]
+    fn rounded_candidate_rejects_invalid_seed_dimensions_and_scale(){
+        let (b,g,c)=fixture();
+        for bad in [f64::NAN,f64::INFINITY,0.,-1.]{
+            let mut seed=c.clone();seed.width=bad;
+            assert!(records(&b,&g,&[seed],1.,0).is_empty());
+            let mut seed=c.clone();seed.common_length=bad;
+            assert!(records(&b,&g,&[seed],1.,0).is_empty());
+            assert!(records(&b,&g,&[c.clone()],bad,0).is_empty());
+        }
     }
     #[test]
     fn rounded_candidate_rejects_wrong_sweep_and_sharp_side_seam(){
