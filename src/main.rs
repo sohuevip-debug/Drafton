@@ -241,7 +241,178 @@ fn show_startup_error(message: &str) {
     }
 }
 
+// Both viewport and headless evaluation use exactly this native producer chain.
+fn native_feature_pipeline(
+    brep:&cad_ir::topology::BRepTopology,graph:&Arc<brep_aag::BrepAag>,
+    geometry_id:cad_ir::GeometryId,unit_scale:f64,native_hlr:Option<&NativeHlrInput>,
+    native_adjacency:bool,diagnostics:&mut Vec<String>,
+)->(feature_instances::Inventory,Vec<machining::evidence::SupportingEvidenceRecord>,
+    Vec<topology_features::TopoGeomFeature>,Option<Vec<topology_features::TopoGeomFeature>>,
+    Option<Arc<aag_fold::FoldedAag>>,Vec<topology_features::TopoGeomFeature>){
+    let mut producers_complete=native_adjacency&&native_hlr.is_some();
+    let recess_records=match recess_seed::recess_floor_candidates(brep,&graph,
+        aag_rules::SearchLimits{work:2_000_000,matches:20_000}){
+        Ok(candidates)=>candidates,
+        Err(error)=>{
+            producers_complete=false;
+            diagnostics.push(format!("Geometry {}：AAG 凹区搜索未完整完成（{error:?}），不发布部分候选。",geometry_id.0));
+            Vec::new()
+        }
+    };
+    let recess_candidates=recess_records.iter().filter_map(|c|{
+            let width=c.width*unit_scale;let length=c.common_length*unit_scale;
+            if !width.is_finite()||!length.is_finite()||width<=0.0||length<=0.0{return None;}
+            Some(topology_features::TopoGeomFeature{
+                kind:topology_features::TopoGeomFeatureKind::ParallelWallRecessCandidate,
+                entity_id:c.floor,entity_kind:"Face",related_entity_ids:c.walls.to_vec(),
+                detail:format!("AAG 凹区候选：双侧凹边、平行壁、同一实体及等长边界已复核；间距 {:.6} mm，连续长度 {:.6} mm；尚未判断开口、深度及槽/型腔归属",width,length),
+            })
+        }).collect::<Vec<_>>();
+    let mut native_evidence = native_hlr.map(|native| {
+        match native_machining::cylindrical_evidence_with_aag(brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
+            Ok(records) => records,
+            Err(error) => {
+                producers_complete=false;
+                diagnostics.push(format!("Geometry {}：OCCT 圆柱段识别失败：{error}", geometry_id.0));
+                Vec::new()
+            }
+        }
+    }).unwrap_or_default();
+    let mut planar_records=planar_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
+    planar_recess::reconcile_keyseat_hosts(&graph,&mut planar_records,&native_evidence,native_evidence.len());
+    native_evidence.extend(planar_records);
+    let perforated=planar_recess::perforated_pocket_records(brep,&graph,&native_evidence,unit_scale,native_evidence.len());
+    native_evidence.extend(perforated);
+    let rounded_records=machining::rounded_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
+    native_evidence.extend(rounded_records);
+    // Build native folds once before the instance inventory.
+    let native_topo=if native_adjacency&&graph.source()==brep_aag::DihedralSource::Occt{
+        Some(topology_features::recognize_with_aag(brep,&graph))
+    }else{None};
+    let folded_aag=native_topo.as_ref().map(|features|
+        Arc::new(aag_fold::FoldedAag::from_native_with_junctions(brep,graph.clone(),features)));
+    let (folded_features,folded_records)=folded_aag.as_ref().map(|fold|
+        planar_recess::folded_candidates_with_records(brep,&graph,fold,unit_scale,native_evidence.len()))
+        .unwrap_or_default();
+    native_evidence.extend(folded_records);
+    let mut inventory=feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000);
+    if let Some(links)=machining::bore_links::recognize(brep,&graph,&inventory,unit_scale,500_000){
+        inventory.bore_links=links;inventory.bore_links_complete=true;
+    }else{
+        diagnostics.push(format!("Geometry {}：孔壁联合证据搜索未完成，不发布部分结果。",geometry_id.0));
+    }
+    if let Some(groups)=machining::bore_links::groups(&graph,&inventory,unit_scale,500_000){
+        inventory.bore_groups=groups;inventory.bore_groups_complete=true;
+    }
+    if let Some(contacts)=machining::bore_links::recess_contacts(brep,&graph,&inventory,unit_scale,500_000){
+        inventory.bore_recess_contacts=contacts;inventory.bore_recess_contacts_complete=true;
+    }
+    inventory.producers_complete=producers_complete;
+    inventory.resolution=Some(feature_instances::resolve(&inventory,500_000));
+
+    (inventory,native_evidence,recess_candidates,native_topo,folded_aag,folded_features)
+}
+
+// The manifest reports every input, including import/identity failures.
+// No window, GPU resource or projection pipeline is initialized.
+fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),String>{
+    use std::collections::BTreeSet;
+    let data:serde_json::Value=serde_json::from_slice(&std::fs::read(manifest).map_err(|e|e.to_string())?)
+        .map_err(|e|e.to_string())?;
+    let cases=data.get("cases").and_then(|v|v.as_array()).ok_or("expected cases array")?;
+    if cases.is_empty(){return Err("empty batch".into());}
+    let mut ids=BTreeSet::new();let mut jobs=Vec::new();
+    for c in cases{
+        let id=c.get("case_id").and_then(|v|v.as_str()).ok_or("missing case_id")?;
+        if id.is_empty()||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')||!ids.insert(id){
+            return Err("invalid or duplicate case_id".into());
+        }
+        let path=c.get("step").and_then(|v|v.as_str()).ok_or("missing step path")?;
+        jobs.push((id,manifest.parent().unwrap_or_else(||std::path::Path::new(".")).join(path)));
+    }
+    std::fs::create_dir_all(output).map_err(|e|e.to_string())?;
+    let mut rows=Vec::new();let mut all_complete=true;
+    for (id,path) in jobs{
+        let result=(||->Result<serde_json::Value,String>{
+            if !path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("step")||s.eq_ignore_ascii_case("stp")){
+                return Err("evaluation currently requires STEP".into());
+            }
+            let document=cad_ir::formats::import_document(&path).map_err(|e|format!("import: {e}"))?;
+            let scene=consume_ir_document(&document).map_err(|e|format!("consume: {e:?}"))?;
+            // MFInstSeg samples are single geometry definitions. Do not
+            // combine or silently discard assembly definitions.
+            let defs:BTreeSet<_>=scene.exact_geometries.iter().map(|e|e.geometry_id.0).collect();
+            if defs.len()!=1{return Err("expected exactly one exact geometry definition".into());}
+            let exact=scene.exact_geometries.iter().find(|e|!e.occt_solids.is_empty()).ok_or("missing native solid")?;
+            let gid=exact.geometry_id;
+            let geometry=document.geometries.get(&gid).ok_or("missing source geometry")?;
+            let brep=match &geometry.data{
+                cad_ir::GeometryData::BRep(b)|cad_ir::GeometryData::Hybrid{brep:b,..}=>b,
+                _=>return Err("not B-Rep".into()),
+            };
+            let scale=exact.unit_scale_to_mm.or_else(||document.units.convert_length(1.,UnitSystem::Millimeter))
+                .filter(|s|s.is_finite()&&*s>0.).ok_or("unknown units")?;
+            let mut graph=brep_aag::BrepAag::build(brep)?;
+            // Verify the existing recovery map is a bijection onto the
+            // observed native face IDs. This is NOT dataset traversal order.
+            let mut reverse=std::collections::BTreeMap::new();
+            for (&source,&native) in &exact.occt_face_ids{
+                if !graph.nodes().contains_key(&source)||reverse.insert(native,source).is_some(){
+                    return Err("ambiguous source/native face mapping".into());
+                }
+            }
+            let mut observed=BTreeSet::new();
+            for solid in &exact.occt_solids{
+                for face in solid.iter_face(){
+                    if !observed.insert(face.id()){return Err("repeated native face identity".into());}
+                }
+            }
+            if !exact.occt_shells.is_empty()||reverse.len()!=graph.nodes().len()||
+                observed!=reverse.keys().copied().collect(){
+                return Err("incomplete source/native face mapping".into());
+            }
+            let native=NativeHlrInput{solids:exact.occt_solids.clone(),shells:exact.occt_shells.clone(),
+                occt_face_ids:exact.occt_face_ids.clone(),occt_edge_ids:exact.occt_edge_ids.clone()};
+            let adjacency=drawing_engine::classify_occt_adjacencies(&native.solids,&native.shells,&native.occt_edge_ids)?;
+            graph.set_dihedrals(&adjacency,brep_aag::DihedralSource::Occt);
+            let graph=Arc::new(graph);let mut diagnostics=Vec::new();
+            let (inventory,_,_,_,_,_)=native_feature_pipeline(brep,&graph,gid,scale,Some(&native),true,&mut diagnostics);
+            let mut export=feature_instances::evaluation_export(&graph,&inventory,Some(gid.0));
+            export["case_id"]=serde_json::json!(id);
+            export["source_native_face_bijection"]=serde_json::json!(true);
+            export["diagnostics"]=serde_json::json!(diagnostics);
+            Ok(export)
+        })();
+        match result{
+            Ok(export)=>{
+                let file=format!("{id}.inventory.json");
+                let complete=export["complete"].as_bool()==Some(true);
+                std::fs::write(output.join(&file),serde_json::to_vec_pretty(&export).map_err(|e|e.to_string())?)
+                    .map_err(|e|e.to_string())?;
+                all_complete&=complete;
+                rows.push(serde_json::json!({"case_id":id,"inventory":file,"complete":complete}));
+            }
+            Err(error)=>{
+                all_complete=false;
+                rows.push(serde_json::json!({"case_id":id,"complete":false,"error":error}));
+            }
+        }
+    }
+    let report=serde_json::json!({"schema":"drafton.batch-recognition.v1","all_complete":all_complete,"cases":rows});
+    std::fs::write(output.join("batch-report.json"),serde_json::to_vec_pretty(&report).map_err(|e|e.to_string())?)
+        .map_err(|e|e.to_string())?;
+    if all_complete{Ok(())}else{Err("one or more samples incomplete; see batch-report.json".into())}
+}
+
 fn main() -> eframe::Result<()> {
+    let args:Vec<_>=std::env::args_os().collect();
+    if args.get(1).is_some_and(|v|v=="--evaluate-batch"){
+        let result=if args.len()==4{
+            evaluate_batch(std::path::Path::new(&args[2]),std::path::Path::new(&args[3]))
+        }else{Err("usage: drafton --evaluate-batch manifest.json output-directory".into())};
+        if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
+        return Ok(());
+    }
     std::panic::set_hook(Box::new(|panic| {
         let location = panic.location()
             .map(|value| format!("{}:{}:{}", value.file(), value.line(), value.column()))
@@ -2464,62 +2635,8 @@ impl MyCadApp {
                     if let Some(edges)=native_adjacency.as_ref(){
                         if graph.source()!=brep_aag::DihedralSource::Occt{Arc::make_mut(&mut graph).set_dihedrals(edges,brep_aag::DihedralSource::Occt);}
                     }
-                    let recess_records=match recess_seed::recess_floor_candidates(brep,&graph,
-                        aag_rules::SearchLimits{work:2_000_000,matches:20_000}){
-                        Ok(candidates)=>candidates,
-                        Err(error)=>{
-                            diagnostics.push(format!("Geometry {}：AAG 凹区搜索未完整完成（{error:?}），不发布部分候选。",geometry_id.0));
-                            Vec::new()
-                        }
-                    };
-                    let recess_candidates=recess_records.iter().filter_map(|c|{
-                            let width=c.width*unit_scale;let length=c.common_length*unit_scale;
-                            if !width.is_finite()||!length.is_finite()||width<=0.0||length<=0.0{return None;}
-                            Some(topology_features::TopoGeomFeature{
-                                kind:topology_features::TopoGeomFeatureKind::ParallelWallRecessCandidate,
-                                entity_id:c.floor,entity_kind:"Face",related_entity_ids:c.walls.to_vec(),
-                                detail:format!("AAG 凹区候选：双侧凹边、平行壁、同一实体及等长边界已复核；间距 {:.6} mm，连续长度 {:.6} mm；尚未判断开口、深度及槽/型腔归属",width,length),
-                            })
-                        }).collect::<Vec<_>>();
-                    let mut native_evidence = native_hlr.map(|native| {
-                        match native_machining::cylindrical_evidence_with_aag(brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
-                            Ok(records) => records,
-                            Err(error) => {
-                                diagnostics.push(format!("Geometry {}：OCCT 圆柱段识别失败：{error}", geometry_id.0));
-                                Vec::new()
-                            }
-                        }
-                    }).unwrap_or_default();
-                    let mut planar_records=planar_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
-                    planar_recess::reconcile_keyseat_hosts(&graph,&mut planar_records,&native_evidence,native_evidence.len());
-                    native_evidence.extend(planar_records);
-                    let perforated=planar_recess::perforated_pocket_records(brep,&graph,&native_evidence,unit_scale,native_evidence.len());
-                    native_evidence.extend(perforated);
-                    let rounded_records=machining::rounded_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
-                    native_evidence.extend(rounded_records);
-                    // Build native folds once before the instance inventory.
-                    let native_topo=if native_adjacency.is_some()&&graph.source()==brep_aag::DihedralSource::Occt{
-                        Some(topology_features::recognize_with_aag(brep,&graph))
-                    }else{None};
-                    let folded_aag=native_topo.as_ref().map(|features|
-                        Arc::new(aag_fold::FoldedAag::from_native_with_junctions(brep,graph.clone(),features)));
-                    let (folded_features,folded_records)=folded_aag.as_ref().map(|fold|
-                        planar_recess::folded_candidates_with_records(brep,&graph,fold,unit_scale,native_evidence.len()))
-                        .unwrap_or_default();
-                    native_evidence.extend(folded_records);
-                    let mut inventory=feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000);
-                    if let Some(links)=machining::bore_links::recognize(brep,&graph,&inventory,unit_scale,500_000){
-                        inventory.bore_links=links;inventory.bore_links_complete=true;
-                    }else{
-                        diagnostics.push(format!("Geometry {}：孔壁联合证据搜索未完成，不发布部分结果。",geometry_id.0));
-                    }
-                    if let Some(groups)=machining::bore_links::groups(&graph,&inventory,unit_scale,500_000){
-                        inventory.bore_groups=groups;inventory.bore_groups_complete=true;
-                    }
-                    if let Some(contacts)=machining::bore_links::recess_contacts(brep,&graph,&inventory,unit_scale,500_000){
-                        inventory.bore_recess_contacts=contacts;inventory.bore_recess_contacts_complete=true;
-                    }
-                    inventory.resolution=Some(feature_instances::resolve(&inventory,500_000));
+                    let (inventory,native_evidence,recess_candidates,native_topo,folded_aag,folded_features)=
+                        native_feature_pipeline(brep,&graph,geometry_id,unit_scale,native_hlr,native_adjacency.is_some(),&mut diagnostics);
                     let native_instances=Arc::new(inventory);
                     let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
                     if !hole_patterns.complete{

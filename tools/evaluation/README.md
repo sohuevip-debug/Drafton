@@ -33,3 +33,11 @@ python tools/evaluation/convert_mfinstseg.py dataset/labels/sample01.json --outp
 ```
 
 依据 AAGNet 原始数据格式（[生成器](https://github.com/whjdark/AAGNet/blob/main/dataset/feature_creation.py)、[读取器](https://github.com/yjc-hust/AAGNet/blob/main/dataloader/mfinstseg.py)），输入为单样本外层数组，包含 seg、inst、bottom。原始类别 0–23 为加工特征，24 为 stock。转换器保留原始数字类别为 mfinstseg:00 到 mfinstseg:23，不使用 tiny 重编号；严格拒绝非对称/非传递实例矩阵、跨类别实例、缺失面和 stock 底面。异常样本须独立记录，不能静默删除后汇报整集准确率。类映射须结合几何参数与实际标签语义验证，不自动把所有孔壁映射到贯通孔。仍须独立核对面映射。语义评分不使用真值解决预测冲突；未认领面视为 stock。未映射类继续计入错误。底面指标按所有预测实例的底面集合统计，未匹配实例不豁免。
+
+## Rust 无界面批量识别
+
+```sh
+cargo run --release --bin drafton -- --evaluate-batch batch.json output
+```
+
+输入 `{"cases":[{"case_id":"sample01","step":"models/sample01.step"}]}`。输出每个样本的 inventory JSON 与 batch-report.json；失败保留记录并返回非零退出码。与 GUI 共用原生识别管线，不初始化 wgpu 或投影，现阶段仍复用 CAD-IR consumer（可能生成 CPU 显示网格）。只接受单一精确几何定义、可信单位和完整 CAD-IR/OCCT 面身份双射。此双射并非 MFInstSeg 标签的 STEP 面遍历编号；仍需独立标签面映射。

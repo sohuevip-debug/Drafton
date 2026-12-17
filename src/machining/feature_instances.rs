@@ -126,6 +126,7 @@ pub struct Inventory{
     pub rejected:usize,
     pub duplicates:usize,
     pub relations_complete:bool,
+    pub producers_complete:bool,
     pub contacts:Vec<InstanceContact>,
     pub contacts_complete:bool,
     pub bore_links:Vec<super::bore_links::BoreLink>,
@@ -322,7 +323,7 @@ pub fn evaluation_export(g:&BrepAag,inv:&Inventory,geometry_id:Option<u64>)->ser
     }).collect::<Vec<_>>();
     serde_json::json!({"schema":"drafton.feature-inventory.v1","geometry_id":geometry_id,
         "face_identity":"definition_local_topology_id","faces":faces,"instances":instances,
-        "complete":inv.relations_complete&&inv.contacts_complete&&inv.bore_links_complete&&
+        "complete":inv.producers_complete&&inv.relations_complete&&inv.contacts_complete&&inv.bore_links_complete&&
             inv.bore_groups_complete&&inv.bore_recess_contacts_complete&&inv.resolution.as_ref().is_some_and(|r|r.complete),
         "rejected_records":inv.rejected,"duplicate_records":inv.duplicates})
 }
