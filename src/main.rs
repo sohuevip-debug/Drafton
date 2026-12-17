@@ -315,6 +315,43 @@ fn native_feature_pipeline(
 
 // The manifest reports every input, including import/identity failures.
 // No window, GPU resource or projection pipeline is initialized.
+// Check namespaces without depending on native or source traversal order.
+fn verify_native_identity(
+    source:impl IntoIterator<Item=cad_ir::topology::TopologyId>,
+    mapping:&std::collections::HashMap<cad_ir::topology::TopologyId,u64>,
+    observed:impl IntoIterator<Item=u64>,
+)->Result<(),String>{
+    use std::collections::BTreeSet;
+    let source:BTreeSet<_>=source.into_iter().collect();
+    if source.is_empty()||mapping.keys().copied().collect::<BTreeSet<_>>()!=source{
+        return Err("source identities missing or unexpected".into());
+    }
+    let targets:BTreeSet<_>=mapping.values().copied().collect();
+    if targets.len()!=mapping.len(){return Err("ambiguous native identity".into());}
+    let mut native=BTreeSet::new();
+    for id in observed{if !native.insert(id){return Err("repeated native identity".into());}}
+    if native!=targets{return Err("native identities missing or unexpected".into());}
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn evaluation_identity_rejects_missing_duplicate_and_foreign_ids(){
+    use cad_ir::topology::TopologyId;
+    use std::collections::HashMap;
+    let source=[TopologyId(5),TopologyId(8)];
+    let good=HashMap::from([(source[0],80),(source[1],50)]);
+    assert!(verify_native_identity(source,&good,[50,80]).is_ok());
+    assert!(verify_native_identity(source,&good,[80,50]).is_ok());
+    assert!(verify_native_identity(source,&good,[50,50]).is_err());
+    assert!(verify_native_identity(source,&good,[50,90]).is_err());
+    assert!(verify_native_identity(source,&good,[50]).is_err());
+    let bad=HashMap::from([(source[0],80),(source[1],80)]);
+    assert!(verify_native_identity(source,&bad,[80]).is_err());
+    let bad=HashMap::from([(source[0],80),(TopologyId(9),50)]);
+    assert!(verify_native_identity(source,&bad,[50,80]).is_err());
+}
+
 fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),String>{
     use std::collections::BTreeSet;
     let data:serde_json::Value=serde_json::from_slice(&std::fs::read(manifest).map_err(|e|e.to_string())?)
@@ -355,31 +392,26 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             let mut graph=brep_aag::BrepAag::build(brep)?;
             // Verify the existing recovery map is a bijection onto the
             // observed native face IDs. This is NOT dataset traversal order.
-            let mut reverse=std::collections::BTreeMap::new();
-            for (&source,&native) in &exact.occt_face_ids{
-                if !graph.nodes().contains_key(&source)||reverse.insert(native,source).is_some(){
-                    return Err("ambiguous source/native face mapping".into());
-                }
-            }
-            let mut observed=BTreeSet::new();
-            for solid in &exact.occt_solids{
-                for face in solid.iter_face(){
-                    if !observed.insert(face.id()){return Err("repeated native face identity".into());}
-                }
-            }
-            if !exact.occt_shells.is_empty()||reverse.len()!=graph.nodes().len()||
-                observed!=reverse.keys().copied().collect(){
-                return Err("incomplete source/native face mapping".into());
-            }
+            if !exact.occt_shells.is_empty(){return Err("open shells are not supported by this benchmark".into());}
+            verify_native_identity(graph.nodes().keys().copied(),&exact.occt_face_ids,
+                exact.occt_solids.iter().flat_map(|solid|solid.iter_face().map(|face|face.id())))
+                .map_err(|e|format!("face mapping: {e}"))?;
+            verify_native_identity(graph.edges().keys().copied(),&exact.occt_edge_ids,
+                exact.occt_solids.iter().flat_map(|solid|solid.iter_edge().map(|edge|edge.id())))
+                .map_err(|e|format!("edge mapping: {e}"))?;
             let native=NativeHlrInput{solids:exact.occt_solids.clone(),shells:exact.occt_shells.clone(),
                 occt_face_ids:exact.occt_face_ids.clone(),occt_edge_ids:exact.occt_edge_ids.clone()};
             let adjacency=drawing_engine::classify_occt_adjacencies(&native.solids,&native.shells,&native.occt_edge_ids)?;
+            if graph.edges().keys().any(|id|!adjacency.contains_key(id)){
+                return Err("native edge classification incomplete".into());
+            }
             graph.set_dihedrals(&adjacency,brep_aag::DihedralSource::Occt);
             let graph=Arc::new(graph);let mut diagnostics=Vec::new();
             let (inventory,_,_,_,_,_)=native_feature_pipeline(brep,&graph,gid,scale,Some(&native),true,&mut diagnostics);
             let mut export=feature_instances::evaluation_export(&graph,&inventory,Some(gid.0));
             export["case_id"]=serde_json::json!(id);
             export["source_native_face_bijection"]=serde_json::json!(true);
+            export["source_native_edge_bijection"]=serde_json::json!(true);
             export["diagnostics"]=serde_json::json!(diagnostics);
             Ok(export)
         })();

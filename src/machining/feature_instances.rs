@@ -146,7 +146,7 @@ impl EvidenceGrade{
     }}
 }
 pub fn evidence_grades(inv:&Inventory)->Vec<EvidenceGrade>{
-    let complete=inv.relations_complete&&inv.contacts_complete&&inv.bore_links_complete&&
+    let complete=inv.producers_complete&&inv.relations_complete&&inv.contacts_complete&&inv.bore_links_complete&&
         inv.bore_groups_complete&&inv.bore_recess_contacts_complete;
     let mut grades:Vec<_>=inv.instances.iter().map(|v|{
         if v.inconsistent_duplicate{EvidenceGrade::Conflict}
@@ -948,13 +948,24 @@ mod tests{
             instance(Family::PartialBoreWallCandidate,&[1],&[],&[]),
             instance(Family::RectangularPocket,&[2],&[],&[]),
             instance(Family::RectangularPocket,&[3],&[],&[])],
-            relations_complete:true,contacts_complete:true,bore_links_complete:true,
+            relations_complete:true,producers_complete:true,contacts_complete:true,bore_links_complete:true,
             bore_groups_complete:true,bore_recess_contacts_complete:true,..Inventory::default()};
         assert_eq!(evidence_grades(&inv),vec![EvidenceGrade::Partial,EvidenceGrade::GeometricCandidate,EvidenceGrade::GeometricCandidate]);
         inv.relations.push(Relation{a:1,b:2,kind:RelationKind::UnresolvedOverlap,shared:vec![TopologyId(9)]});
         assert_eq!(evidence_grades(&inv),vec![EvidenceGrade::Partial,EvidenceGrade::Conflict,EvidenceGrade::Conflict]);
         inv.contacts_complete=false;
         assert_eq!(evidence_grades(&inv),vec![EvidenceGrade::SearchIncomplete,EvidenceGrade::Conflict,EvidenceGrade::Conflict]);
+    }
+
+    #[test]
+    fn evaluation_export_marks_producer_failure_even_with_complete_relation_search(){
+        let g=graph();
+        let mut inv=Inventory{relations_complete:true,contacts_complete:true,bore_links_complete:true,
+            bore_groups_complete:true,bore_recess_contacts_complete:true,..Inventory::default()};
+        inv.resolution=Some(resolve(&inv,100));
+        assert_eq!(evaluation_export(&g,&inv,Some(7))["complete"],false);
+        inv.producers_complete=true;
+        assert_eq!(evaluation_export(&g,&inv,Some(7))["complete"],true);
     }
 
     #[test]
