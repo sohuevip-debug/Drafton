@@ -2,8 +2,8 @@
 //! Analysis Situs inspired graph view, NOT an OCCT defeaturing operation.
 //! Synthetic arcs carry provenance, never a guessed dihedral or source edge ID.
 use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
-use cad_ir::topology::{BRepTopology,TopologyId};
-use crate::topology::brep_aag::{BrepAag,DihedralSource,EdgeTopology,SurfaceKind,CurveKind};
+use cad_ir::topology::{BRepTopology,CurveGeometry,TopologyId};
+use crate::topology::brep_aag::{BrepAag,DihedralSource,EdgeTopology,SurfaceKind,AnalyticSurface};
 use crate::topology::EdgeAdjacencyKind;
 use crate::topology::topology_features::{TopoGeomFeature,TopoGeomFeatureKind};
 
@@ -169,23 +169,51 @@ fn all_native(g:&BrepAag,edges:&[TopologyId],kind:EdgeAdjacencyKind)->bool{
 // Junction evidence is deliberately separate from pair suppression.
 // A physical disk of native transition faces may meet three host faces;
 // it does not imply a virtual clique between those hosts.
+fn sub(a:[f64;3],b:[f64;3])->[f64;3]{std::array::from_fn(|i|a[i]-b[i])}
+fn dot(a:[f64;3],b:[f64;3])->f64{a.iter().zip(b).map(|(x,y)|x*y).sum()}
+fn cross(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn norm(a:[f64;3])->f64{a[0].hypot(a[1]).hypot(a[2])}
+fn unit(a:[f64;3])->Option<[f64;3]>{let n=norm(a);(n.is_finite()&&n>1e-14).then(||a.map(|x|x/n))}
+#[derive(Clone,Copy)]
+struct TrimEdge{ids:[TopologyId;2],p:[[f64;3];2],tol:f64,arc:Option<([f64;3],[f64;3],f64)>}
+fn trim_edge(b:&BRepTopology,g:&BrepAag,id:TopologyId)->Option<TrimEdge>{
+    let e=g.edge(b,id)?;let attr=g.edges().get(&id)?;
+    if attr.topology!=EdgeTopology::Manifold||!attr.analytic_valid||e.is_closed||
+        e.vertices.len()!=2||e.vertices[0]==e.vertices[1]{return None;}
+    let ids=[e.vertices[0],e.vertices[1]];
+    let vs=[g.vertex(b,ids[0])?,g.vertex(b,ids[1])?];
+    if vs.iter().any(|v|!v.tolerance.is_finite()||v.tolerance<0.||v.point.0.iter().any(|x|!x.is_finite())){return None;}
+    let p=vs.map(|v|v.point.0);
+    let tol=4.*e.tolerance.max(vs[0].tolerance).max(vs[1].tolerance).max(1e-8);
+    let chord=norm(sub(p[0],p[1]));
+    if !tol.is_finite()||!chord.is_finite()||chord<=100.*tol{return None;}
+    let span=e.range.end-e.range.start;
+    let arc=match &e.curve{
+        CurveGeometry::Line{origin,direction}=>{
+            let d=unit(direction.0)?;
+            if p.iter().any(|v|norm(cross(sub(*v,origin.0),d))>tol)||
+                (span-chord).abs()>tol{return None;}
+            None
+        }
+        CurveGeometry::Circle{center,axis,radius}=>{
+            let a=unit(axis.0)?;
+            if *radius<=100.*tol||span<=1e-6||span>std::f64::consts::FRAC_PI_2+1e-6{return None;}
+            let r=p.map(|v|sub(v,center.0));
+            if r.iter().any(|v|dot(*v,a).abs()>tol||(norm(*v)-radius).abs()>tol)||
+                (dot(unit(r[0])?,unit(r[1])?).clamp(-1.,1.).acos()-span).abs()>1e-6{return None;}
+            Some((center.0,a,*radius))
+        }
+        _=>return None,
+    };
+    Some(TrimEdge{ids,p,tol,arc})
+}
+
 fn source_chain(b:&BRepTopology,g:&BrepAag,edges:&BTreeSet<TopologyId>,closed:bool)->bool{
     if edges.is_empty()||edges.len()>512{return false;}
     let mut graph=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
     for &id in edges{
-        let Some(e)=g.edge(b,id)else{return false;};
-        let Some(attr)=g.edges().get(&id)else{return false;};
-        // First batch: finite, nondegenerate native straight trims only.
-        if attr.topology!=EdgeTopology::Manifold||attr.curve!=CurveKind::Line||!attr.analytic_valid||
-            e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]||
-            !e.tolerance.is_finite()||e.tolerance<0.||
-            !e.range.start.is_finite()||!e.range.end.is_finite()||e.range.end<=e.range.start{return false;}
-        let a=e.vertices[0];let c=e.vertices[1];
-        let (Some(p),Some(q))=(g.vertex(b,a),g.vertex(b,c))else{return false;};
-        if [p,q].iter().any(|v|!v.tolerance.is_finite()||v.tolerance<0.||
-            v.point.0.iter().any(|x|!x.is_finite())){return false;}
-        let d=std::array::from_fn::<_,3,_>(|i|p.point.0[i]-q.point.0[i]);
-        if d[0].hypot(d[1]).hypot(d[2])<=100.*e.tolerance.max(p.tolerance).max(q.tolerance).max(1e-8){return false;}
+        let Some(e)=trim_edge(b,g,id)else{return false;};
+        let [a,c]=e.ids;
         graph.entry(a).or_default().push(c);graph.entry(c).or_default().push(a);
     }
     if graph.values().any(|n|n.is_empty()||n.len()>2||n.len()==2&&n[0]==n[1]){return false;}
@@ -198,6 +226,95 @@ fn source_chain(b:&BRepTopology,g:&BrepAag,edges:&BTreeSet<TopologyId>,closed:bo
         if seen.insert(v){stack.extend(graph[&v].iter().copied());}
     }
     seen.len()==graph.len()
+}
+
+// In-plane segment test with a conservative distance band. Collinear
+// overlap and near touches of nonadjacent edges are not accepted.
+fn segment_clear(a:[f64;2],b:[f64;2],c:[f64;2],d:[f64;2],t:f64)->bool{
+    let orient=|p:[f64;2],q:[f64;2],r:[f64;2]|(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+    let dist=|p:[f64;2],q:[f64;2],r:[f64;2]|{
+        let v=[r[0]-q[0],r[1]-q[1]];let len=v[0].hypot(v[1]);
+        if len<=t{return 0.;}
+        let k=(((p[0]-q[0])*v[0]+(p[1]-q[1])*v[1])/(len*len)).clamp(0.,1.);
+        (p[0]-q[0]-k*v[0]).hypot(p[1]-q[1]-k*v[1])
+    };
+    let [u,v,w,x]=[orient(a,b,c),orient(a,b,d),orient(c,d,a),orient(c,d,b)];
+    if [u,v,w,x].iter().any(|x|!x.is_finite())||
+        (u.signum()!=v.signum()&&w.signum()!=x.signum()){return false;}
+    [dist(a,c,d),dist(b,c,d),dist(c,a,b),dist(d,a,b)].iter().all(|v|v.is_finite()&&*v>t)
+}
+
+fn simple_polygon(p:&[[f64;2]],t:f64)->bool{
+    if p.len()<3||p.len()>512||!t.is_finite()||t<=0.{return false;}
+    let n=p.len();let mut area=0.;
+    for i in 0..n{
+        let a=p[i];let b=p[(i+1)%n];let c=p[(i+2)%n];
+        let v=[b[0]-a[0],b[1]-a[1]];let w=[c[0]-b[0],c[1]-b[1]];
+        let len=v[0].hypot(v[1]);let next=w[0].hypot(w[1]);
+        if !len.is_finite()||!next.is_finite()||len<=100.*t||next<=100.*t{return false;}
+        if (v[0]*w[1]-v[1]*w[0]).abs()<=t*len.max(next)&&v[0]*w[0]+v[1]*w[1]<0.{return false;}
+        area+=a[0]*b[1]-a[1]*b[0];
+        for j in i+1..n{
+            if j==i+1||i==0&&j==n-1{continue;}
+            if !segment_clear(a,b,p[j],p[(j+1)%n],t){return false;}
+        }
+    }
+    area.is_finite()&&area.abs()>200.*t*t
+}
+
+fn ordered_trim(b:&BRepTopology,g:&BrepAag,edges:&BTreeSet<TopologyId>)->Option<Vec<TrimEdge>>{
+    let mut rows:Vec<_>=edges.iter().map(|id|trim_edge(b,g,*id)).collect::<Option<_>>()?;
+    let mut out=vec![rows.pop()?];
+    while !rows.is_empty(){
+        let end=out.last()?.ids[1];
+        let i=rows.iter().position(|v|v.ids.contains(&end))?;
+        let mut e=rows.swap_remove(i);
+        if e.ids[0]!=end{e.ids.swap(0,1);e.p.swap(0,1);}
+        out.push(e);
+    }
+    if out.last()?.ids[1]!=out.first()?.ids[0]{return None;}
+    Some(out)
+}
+
+// Exact planar straight loops and a bounded cylindrical chart: two axial
+// generators and two minor circular trims. Other trimmed carriers require
+// a future parametric chart verifier; no projected chord is used as an arc.
+fn valid_patch_trim(b:&BRepTopology,g:&BrepAag,id:TopologyId,edges:&BTreeSet<TopologyId>)->bool{
+    let Some(rows)=ordered_trim(b,g,edges)else{return false;};
+    let Some(node)=g.nodes().get(&id)else{return false;};
+    let t=rows.iter().map(|e|e.tol).fold(4.*node.tolerance,f64::max);
+    match node.analytic{
+        Some(AnalyticSurface::Plane{origin,normal})=>{
+            if rows.iter().any(|e|e.arc.is_some()||e.p.iter().any(|v|dot(sub(*v,origin),normal).abs()>t)){return false;}
+            let Some(x)=unit(sub(rows[0].p[1],rows[0].p[0]))else{return false;};
+            let y=cross(normal,x);
+            let p:Vec<_>=rows.iter().map(|e|{let d=sub(e.p[0],rows[0].p[0]);[dot(d,x),dot(d,y)]}).collect();
+            simple_polygon(&p,t)
+        }
+        Some(AnalyticSurface::Cylinder{origin,axis,radius})=>{
+            if rows.len()!=4||radius<=100.*t||rows.iter().filter(|e|e.arc.is_some()).count()!=2{return false;}
+            let radial=|p:[f64;3]|{let d=sub(p,origin);let z=dot(d,axis);std::array::from_fn(|i|d[i]-axis[i]*z)};
+            let z=|p:[f64;3]|dot(sub(p,origin),axis);
+            let Some(x)=unit(radial(rows[0].p[0]))else{return false;};let y=cross(axis,x);
+            let theta=|p:[f64;3]|{let r=radial(p);dot(r,y).atan2(dot(r,x))};
+            let mut chart=Vec::new();let mut angle=0.;
+            for (i,e) in rows.iter().enumerate(){
+                if e.p.iter().any(|p|(norm(radial(*p))-radius).abs()>t){return false;}
+                if e.arc.is_some()==rows[(i+1)%4].arc.is_some(){return false;}
+                chart.push([angle*radius,z(e.p[0])]);
+                let mut da=theta(e.p[1])-theta(e.p[0]);
+                if da>std::f64::consts::PI{da-=std::f64::consts::TAU;}
+                if da< -std::f64::consts::PI{da+=std::f64::consts::TAU;}
+                if let Some((center,ca,r))=e.arc{
+                    if norm(cross(ca,axis))>1e-6||norm(radial(center))>t||(r-radius).abs()>t||
+                        (z(e.p[0])-z(e.p[1])).abs()>t||da.abs()<=100.*t/radius{return false;}
+                }else if da.abs()*radius>t||norm(cross(sub(e.p[1],e.p[0]),axis))>t{return false;}
+                angle+=da;
+            }
+            angle.abs()*radius<=t&&simple_polygon(&chart,t)
+        }
+        _=>false,
+    }
 }
 
 /// Report bounded three-host transition junctions without hiding any face.
@@ -237,7 +354,7 @@ pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature
                 let wire=g.wire(b,face.wires[0])?;
                 let es:BTreeSet<_>=wire.edges.iter().copied().collect();
                 if !wire.is_closed||es.len()!=wire.edges.len()||es!=g.face_edges(id).iter().copied().collect()||
-                    !source_chain(b,g,&es,true){return None;}
+                    !source_chain(b,g,&es,true)||!valid_patch_trim(b,g,id,&es){return None;}
                 patch_edges.extend(es.iter().copied());
                 for &edge in &es{vertices.extend(g.edge(b,edge)?.vertices.iter().copied());}
                 pairs.insert(piece.hosts);hosts.extend(piece.hosts);
