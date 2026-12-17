@@ -626,7 +626,7 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
     }
     if unsupported_pcurves > 0 {
         diagnostics.push(format!(
-            "{} 条非直线 p-curve 未被近似转换；保留精确 3D Edge 和 Surface，不以折线伪造参数曲线。",
+            "{} 条源 p-curve 未直接挂接：CAD-IR 未保留原曲面参数框架，Haecceity 将从精确 3D Edge 投影求 UV，避免参数坐标错配。",
             unsupported_pcurves,
         ));
     }
