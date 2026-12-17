@@ -468,11 +468,54 @@ fn island_pocket_records(b:&BRepTopology,g:&BrepAag,polygons:&[SupportingEvidenc
     out
 }
 
+// A cross-shaped raised footprint is the exact union of two
+// perpendicular rectangles with four positive arms. This is a subtype
+// of the existing boss, not proof of two separate intersecting ribs.
+fn cross_footprint(chart:&[[f64;2]],t:f64)->Option<[[f64;2];2]>{
+    if chart.len()!=12||!crate::topology::aag_fold::simple_polygon(chart,t){return None;}
+    let levels=|axis:usize|->Option<Vec<f64>>{
+        let mut values:Vec<_>=chart.iter().map(|p|p[axis]).collect();
+        values.sort_by(f64::total_cmp);
+        let mut out:Vec<f64>=Vec::new();
+        for v in values{
+            if !v.is_finite(){return None;}
+            if out.last().is_none_or(|old|(v-*old).abs()>t){out.push(v);}
+        }
+        if out.len()!=4||out.windows(2).any(|w|w[1]-w[0]<=200.*t){return None;}
+        Some(out)
+    };
+    let x=levels(0)?;let y=levels(1)?;
+    let grid:Vec<_>=chart.iter().map(|p|Some((
+        x.iter().position(|v|near(*v,p[0],t))?,
+        y.iter().position(|v|near(*v,p[1],t))?))).collect::<Option<_>>()?;
+    let expected=[(1,0),(2,0),(2,1),(3,1),(3,2),(2,2),(2,3),(1,3),(1,2),(0,2),(0,1),(1,1)];
+    let edges=|points:&[(usize,usize)]|->BTreeSet<_>{
+        (0..points.len()).map(|i|{
+            let a=points[i];let b=points[(i+1)%points.len()];(a.min(b),a.max(b))
+        }).collect()
+    };
+    if grid.iter().copied().collect::<BTreeSet<_>>().len()!=12||edges(&grid)!=edges(&expected){return None;}
+    // Rows are [span,width], ordered by span then width for stable
+    // evidence even when a different rim supplies the local axis.
+    let mut dims=[[x[3]-x[0],y[2]-y[1]],[y[3]-y[0],x[2]-x[1]]];
+    dims.sort_by(|a,b|a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    Some(dims)
+}
+
 fn polygon_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     let mut out=Vec::new();
     for &floor in g.nodes().keys(){
         for raised in [false,true]{
         let Some((walls,host,rims,top,depth,area,reflex))=polygon(b,g,floor,raised)else{continue;};
+        let cross=(||->Option<[[f64;2];2]>{
+            if !raised||reflex!=4||rims.len()!=12{return None;}
+            let f=plane(g,floor)?;let t=4.*g.nodes()[&floor].tolerance.max(1e-8);
+            let e=edge_points(b,g,rims[0],t)?;
+            let x=unit(sub(e[1].1,e[0].1))?;let y=cross(f.normal,x);
+            let chart=planar_loop_chart(b,g,&rims,f,x,y,t)?;
+            let dims=cross_footprint(&chart,t)?.map(|row|row.map(|v|v*scale));
+            dims.iter().flatten().all(|v|v.is_finite()&&*v>0.).then_some(dims)
+        })();
         let depth=depth*scale;let area=area*scale*scale;
         if !depth.is_finite()||depth<=0.||!area.is_finite()||area<=0.{continue;}
         let Some(d)=g.face_index(floor)else{continue;};
@@ -481,6 +524,8 @@ fn polygon_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<Suppo
         out.push(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
             family:(if raised{"native_polygon_boss_candidate"}else if reflex>0{"native_nonconvex_polygon_pocket"}else{"native_convex_polygon_pocket"}).into(),record:serde_json::json!({
                 "backend":"OCCT/CAD-IR","side_count":walls.len(),"reflex_corner_count":reflex,
+                "cross_footprint_span_width_mm":cross,
+                "raised_subtype":if cross.is_some(){Some("orthogonal_cross_footprint_candidate")}else{None},
                 "depth_mm":if raised{None}else{Some(depth)},"floor_area_mm2":if raised{None}else{Some(area)},
                 "height_mm":if raised{Some(depth)}else{None},"cap_area_mm2":if raised{Some(area)}else{None},
                 "automation_eligible":false,
@@ -2856,6 +2901,22 @@ mod tests{
         assert!(!charts_disjoint(&a,&b,1e-7));
         assert!(!charts_disjoint(&a,&c,1e-7));
         assert!(charts_disjoint(&a,&d,1e-7)&&inside_chart(d[0],&a));
+    }
+    #[test]
+    fn cross_footprint_requires_all_four_arms_and_exact_union_boundary(){
+        let mut cross=[[2.,0.],[4.,0.],[4.,2.],[8.,2.],[8.,5.],[4.,5.],
+            [4.,7.],[2.,7.],[2.,5.],[0.,5.],[0.,2.],[2.,2.]];
+        let expected=Some([[7.,2.],[8.,3.]]);
+        assert_eq!(cross_footprint(&cross,1e-7),expected);
+        cross.reverse();
+        assert_eq!(cross_footprint(&cross,1e-7),expected);
+        let rotated=cross.map(|p|[-p[1]+10.,p[0]+20.]);
+        assert_eq!(cross_footprint(&rotated,1e-7),expected);
+        let mut bad=cross;bad[0][0]+=0.2;
+        assert!(cross_footprint(&bad,1e-7).is_none());
+        assert!(cross_footprint(&cross[..11],1e-7).is_none());
+        let mut crossed=cross;crossed.swap(2,8);
+        assert!(cross_footprint(&crossed,1e-7).is_none());
     }
     #[test]
     fn multilevel_steps_validate_ordered_heights_and_reject_reversing_sections(){
