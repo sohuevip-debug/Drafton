@@ -10,6 +10,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use cad_ir::{Document, PropertyValue, UnitSystem};
+mod feature_recognition;
+use feature_recognition::{FeatureCategory, RecognizedFeature};
 use cad_ir_consumer::{
     consume as consume_ir_document, ConsumedExactGeometry, ConsumedModelRef, ConsumedScene,
 };
@@ -357,6 +359,20 @@ struct FaceInfo {
     /// Face IDs are only unique within one OCCT Solid; duplicate IDs across
     /// solids must not be presented as an unambiguous topology hit.
     ambiguous: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ModelRecognizedFeature {
+    model_index: usize,
+    feature: RecognizedFeature,
+}
+
+enum FeatureRecognitionMessage {
+    Completed {
+        results: Vec<ModelRecognizedFeature>,
+        diagnostics: Vec<String>,
+        elapsed: Duration,
+    },
 }
 
 enum StepLoadMessage {
@@ -1273,6 +1289,13 @@ struct MyCadApp {
     /// Placed B-Rep/Hybrid references emitted by the single IR consumer.
     /// Exact topology itself remains in ir_document and is resolved by GeometryId.
     ir_exact_geometries: Vec<ConsumedExactGeometry>,
+    feature_results: Vec<ModelRecognizedFeature>,
+    feature_diagnostics: Vec<String>,
+    feature_status: String,
+    feature_running: bool,
+    feature_receiver: Option<mpsc::Receiver<FeatureRecognitionMessage>>,
+    feature_highlight_models: std::collections::HashSet<usize>,
+    active_feature_category: Option<FeatureCategory>,
     dirty_models: Vec<bool>,
     gpu_dirty_models: Vec<bool>,
     grid_dirty: bool,
@@ -1344,6 +1367,13 @@ impl MyCadApp {
             ir_model_solids: Vec::new(),
             ir_solids_by_geometry: std::collections::HashMap::new(),
             ir_exact_geometries: Vec::new(),
+            feature_results: Vec::new(),
+            feature_diagnostics: Vec::new(),
+            feature_status: "尚未执行 B-Rep 特征识别".into(),
+            feature_running: false,
+            feature_receiver: None,
+            feature_highlight_models: std::collections::HashSet::new(),
+            active_feature_category: None,
             dirty_models: Vec::new(),
             gpu_dirty_models: Vec::new(),
             grid_dirty: true,
@@ -1734,6 +1764,7 @@ impl MyCadApp {
         elapsed: Duration,
         ctx: &egui::Context,
     ) {
+        self.reset_feature_recognition();
         let ConsumedScene {
             models: consumed_models,
             exact_geometries,
@@ -1918,12 +1949,340 @@ impl MyCadApp {
         ctx.request_repaint();
     }
 
+
+    fn reset_feature_recognition(&mut self) {
+        self.feature_receiver = None;
+        self.feature_running = false;
+        self.feature_results.clear();
+        self.feature_diagnostics.clear();
+        self.feature_highlight_models.clear();
+        self.active_feature_category = None;
+        self.feature_status = "尚未执行 B-Rep 特征识别".into();
+    }
+
+    fn start_feature_recognition(&mut self) {
+        if self.feature_running {
+            return;
+        }
+        let Some(document) = self.ir_document.clone() else {
+            self.feature_status = "当前打开方式没有保留 CAD-IR B-Rep。请使用“导入”打开具有精确 B-Rep 的模型；Mesh-only 文件不会参与识别。".into();
+            self.status = self.feature_status.clone();
+            self.log(self.feature_status.clone());
+            return;
+        };
+
+        let mut models_by_geometry = std::collections::HashMap::<cad_ir::GeometryId, Vec<usize>>::new();
+        for (model_index, identity) in self.ir_model_refs.iter().enumerate() {
+            let geometry_id = match identity {
+                ConsumedModelRef::Node { geometry_id, .. }
+                | ConsumedModelRef::Occurrence { geometry_id, .. } => *geometry_id,
+            };
+            models_by_geometry.entry(geometry_id).or_default().push(model_index);
+        }
+        if models_by_geometry.is_empty() {
+            self.feature_status = "当前文档没有可映射的 CAD-IR 构件实例。".into();
+            self.status = self.feature_status.clone();
+            return;
+        }
+
+        let unit_scales: std::collections::HashMap<_, _> = self.ir_exact_geometries.iter()
+            .map(|exact| (exact.geometry_id, exact.unit_scale_to_mm))
+            .collect();
+        let document_scale = document.units.convert_length(1.0, UnitSystem::Millimeter);
+        let mut jobs: Vec<_> = models_by_geometry.into_iter().map(|(geometry_id, models)| {
+            let scale = unit_scales.get(&geometry_id).copied().flatten().or(document_scale);
+            (geometry_id, models, scale)
+        }).collect();
+        jobs.sort_by_key(|(geometry_id, _, _)| geometry_id.0);
+
+        self.feature_results.clear();
+        self.feature_diagnostics.clear();
+        self.feature_highlight_models.clear();
+        self.active_feature_category = None;
+        self.feature_running = true;
+        self.feature_status = format!("正在后台识别 {} 个唯一 B-Rep 定义…", jobs.len());
+        self.status = self.feature_status.clone();
+        self.log(self.feature_status.clone());
+
+        let (sender, receiver) = mpsc::channel();
+        self.feature_receiver = Some(receiver);
+        let worker = thread::Builder::new()
+            .name("drafton-brep-feature-recognition".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut results = Vec::new();
+                let mut diagnostics = Vec::new();
+                for (geometry_id, model_indices, unit_scale) in jobs {
+                    let Some(geometry) = document.geometries.get(&geometry_id) else {
+                        diagnostics.push(format!("Geometry {}：CAD-IR 文档中不存在该几何定义。", geometry_id.0));
+                        continue;
+                    };
+                    let brep = match &geometry.data {
+                        cad_ir::GeometryData::BRep(brep)
+                        | cad_ir::GeometryData::Hybrid { brep, .. } => brep,
+                        _ => {
+                            diagnostics.push(format!(
+                                "Geometry {}：不是解析 B-Rep（Mesh/Faceted/Parametric），按要求跳过。",
+                                geometry_id.0
+                            ));
+                            continue;
+                        }
+                    };
+                    let Some(unit_scale) = unit_scale else {
+                        diagnostics.push(format!(
+                            "Geometry {}：长度单位未知，拒绝猜测单位并跳过识别。",
+                            geometry_id.0
+                        ));
+                        continue;
+                    };
+                    match feature_recognition::recognize_brep(brep, unit_scale) {
+                        Ok(recognition) => {
+                            diagnostics.extend(recognition.diagnostics.into_iter().map(|message| {
+                                format!("Geometry {}：{message}", geometry_id.0)
+                            }));
+                            for model_index in model_indices {
+                                for feature in &recognition.features {
+                                    results.push(ModelRecognizedFeature {
+                                        model_index,
+                                        feature: feature.clone(),
+                                    });
+                                }
+                            }
+                        }
+                        Err(error) => diagnostics.push(format!("Geometry {}：{error}", geometry_id.0)),
+                    }
+                }
+                let _ = sender.send(FeatureRecognitionMessage::Completed {
+                    results,
+                    diagnostics,
+                    elapsed: started.elapsed(),
+                });
+            });
+
+        if let Err(error) = worker {
+            self.feature_receiver = None;
+            self.feature_running = false;
+            self.feature_status = format!("无法启动特征识别线程：{error}");
+            self.status = self.feature_status.clone();
+            self.log(self.feature_status.clone());
+        }
+    }
+
+    fn poll_feature_recognition(&mut self, ctx: &egui::Context) {
+        let received = match self.feature_receiver.as_ref() {
+            Some(receiver) => receiver.try_recv(),
+            None => return,
+        };
+        match received {
+            Ok(FeatureRecognitionMessage::Completed { results, diagnostics, elapsed }) => {
+                self.feature_receiver = None;
+                self.feature_running = false;
+                self.feature_results = results;
+                self.feature_diagnostics = diagnostics;
+                self.active_feature_category = None;
+                self.feature_highlight_models = self.feature_results.iter()
+                    .map(|item| item.model_index).collect();
+                let component_count = self.feature_highlight_models.len();
+                let feature_count = self.feature_results.len();
+                self.feature_status = if feature_count == 0 {
+                    format!("识别完成：没有发现通过证据验证的加工特征（{:.2}s）。请查看识别诊断。", elapsed.as_secs_f32())
+                } else {
+                    format!(
+                        "识别完成：{} 项 B-Rep 特征，覆盖 {} 个构件（{:.2}s）。",
+                        feature_count, component_count, elapsed.as_secs_f32()
+                    )
+                };
+                self.status = self.feature_status.clone();
+                self.log(self.feature_status.clone());
+                for diagnostic in self.feature_diagnostics.iter().take(20) {
+                    self.log(format!("特征识别诊断：{diagnostic}"));
+                }
+                if self.feature_diagnostics.len() > 20 {
+                    self.log(format!("另有 {} 条特征识别诊断未展开。", self.feature_diagnostics.len() - 20));
+                }
+                self.mark_all_models_dirty();
+                self.geometry_dirty = true;
+                self.render_dirty = true;
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.feature_receiver = None;
+                self.feature_running = false;
+                self.feature_status = "特征识别线程异常退出；没有应用不完整结果。".into();
+                self.status = self.feature_status.clone();
+                self.log(self.feature_status.clone());
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn set_feature_category_highlight(&mut self, category: FeatureCategory) {
+        if self.feature_results.is_empty() {
+            self.feature_status = "请先执行“识别 B-Rep”。".into();
+            self.status = self.feature_status.clone();
+            return;
+        }
+        if self.active_feature_category == Some(category) {
+            self.active_feature_category = None;
+            self.feature_highlight_models = self.feature_results.iter()
+                .map(|item| item.model_index).collect();
+        } else {
+            self.active_feature_category = Some(category);
+            self.feature_highlight_models = self.feature_results.iter()
+                .filter(|item| item.feature.category == category)
+                .map(|item| item.model_index).collect();
+        }
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        let count = self.feature_highlight_models.len();
+        self.status = format!("{}：高亮 {} 个构件", category.label(), count);
+    }
+
+    fn clear_feature_highlights(&mut self) {
+        self.feature_highlight_models.clear();
+        self.active_feature_category = None;
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = "已清除特征识别高亮".into();
+    }
+
+    fn select_feature_result(&mut self, index: usize) {
+        let Some(item) = self.feature_results.get(index).cloned() else { return };
+        let model_index = item.model_index;
+        let model_name = self.models.get(model_index)
+            .map(|model| model.name.clone())
+            .unwrap_or_else(|| format!("构件 {}", model_index + 1));
+        self.selected_model = Some(model_index);
+        self.selected_face = None;
+        self.selected_edge = None;
+        self.active_feature_category = Some(item.feature.category);
+        self.feature_highlight_models.clear();
+        self.feature_highlight_models.insert(model_index);
+        self.mark_model_dirty(model_index);
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = format!(
+            "已定位 {} 的{}特征（{}）",
+            model_name,
+            item.feature.category.label(),
+            feature_recognition::family_label(&item.feature.family),
+        );
+    }
+
+    fn draw_feature_recognition_results(&mut self, ui: &mut egui::Ui) {
+        let mut selected_result = None;
+        let mut clear_highlights = false;
+        egui::CollapsingHeader::new("B-Rep 特征识别")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("仅识别 CAD-IR B-Rep；Mesh / Faceted 几何不会参与识别。").weak().small());
+                ui.horizontal(|ui| {
+                    if self.feature_running {
+                        ui.spinner();
+                    }
+                    ui.label(&self.feature_status);
+                    if ui.small_button("清除高亮").clicked() {
+                        clear_highlights = true;
+                    }
+                });
+                if !self.feature_results.is_empty() {
+                    let global_count = self.feature_results.len();
+                    let global_models = self.feature_results.iter()
+                        .map(|item| item.model_index).collect::<std::collections::HashSet<_>>().len();
+                    ui.label(format!("总计：{global_count} 项特征 / {global_models} 个构件"));
+                    ui.horizontal_wrapped(|ui| {
+                        for category in FeatureCategory::ALL {
+                            let count = self.feature_results.iter()
+                                .filter(|item| item.feature.category == category).count();
+                            if count > 0 {
+                                ui.label(egui::RichText::new(format!("{} {count}", category.label())).small());
+                            }
+                        }
+                    });
+                    ui.separator();
+
+                    let selected_model = self.selected_model;
+                    for category in FeatureCategory::ALL {
+                        let indices: Vec<usize> = self.feature_results.iter().enumerate()
+                            .filter(|(_, item)| {
+                                item.feature.category == category
+                                    && selected_model.map_or(true, |model| item.model_index == model)
+                            })
+                            .map(|(index, _)| index)
+                            .collect();
+                        if indices.is_empty() {
+                            continue;
+                        }
+                        egui::CollapsingHeader::new(format!("{} ({})", category.label(), indices.len()))
+                            .default_open(self.active_feature_category == Some(category))
+                            .show(ui, |ui| {
+                                for index in indices {
+                                    let item = &self.feature_results[index];
+                                    let model_name = self.models.get(item.model_index)
+                                        .map(|model| model.name.as_str()).unwrap_or("未知构件");
+                                    let face_count = item.feature.defining_faces.len()
+                                        .max(item.feature.constituent_faces.len());
+                                    let label = format!(
+                                        "{} · {} · {} 面",
+                                        feature_recognition::family_label(&item.feature.family),
+                                        model_name,
+                                        face_count,
+                                    );
+                                    if ui.selectable_label(
+                                        self.selected_model == Some(item.model_index),
+                                        label,
+                                    ).clicked() {
+                                        selected_result = Some(index);
+                                    }
+                                    let summary = feature_parameter_summary(&item.feature.parameters);
+                                    if !summary.is_empty() {
+                                        ui.label(egui::RichText::new(summary).small().weak());
+                                    }
+                                }
+                            });
+                    }
+                    if selected_model.is_some() && !self.feature_results.iter()
+                        .any(|item| Some(item.model_index) == selected_model)
+                    {
+                        ui.label(egui::RichText::new("当前构件没有识别到已验证的加工特征。").weak());
+                    }
+                } else if !self.feature_running {
+                    ui.label(egui::RichText::new("尚无识别结果。请在“特征识别”工具栏中启动识别。").weak());
+                }
+
+                if !self.feature_diagnostics.is_empty() {
+                    egui::CollapsingHeader::new(format!("识别诊断（{}）", self.feature_diagnostics.len()))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for diagnostic in self.feature_diagnostics.iter().take(40) {
+                                ui.label(egui::RichText::new(diagnostic).small().weak());
+                            }
+                            if self.feature_diagnostics.len() > 40 {
+                                ui.label(format!("其余 {} 条诊断未展开。", self.feature_diagnostics.len() - 40));
+                            }
+                        });
+                }
+            });
+        if clear_highlights {
+            self.clear_feature_highlights();
+        }
+        if let Some(index) = selected_result {
+            self.select_feature_result(index);
+        }
+    }
+
     fn poll_step_load(&mut self, ctx: &egui::Context) {
         let Some(receiver) = self.pending_load.as_ref() else { return };
         match receiver.try_recv() {
             Ok(message) => {
                 match message {
                     StepLoadMessage::Metadata { metrics, step_parse } => {
+                        self.reset_feature_recognition();
                         let count = metrics.len();
                         self.section_box = None;
                         self.explode = 0.0;
