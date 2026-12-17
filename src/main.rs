@@ -541,6 +541,7 @@ struct ModelGeometryTopology {
     geometry_id: Option<cad_ir::GeometryId>,
     summary: feature_recognition::GeometryTopologySummary,
     aag: Option<Arc<brep_aag::BrepAag>>,
+    folded_aag: Option<Arc<aag_fold::FoldedAag>>,
     topo_features: Vec<topology_features::TopoGeomFeature>,
     supporting_evidence: Arc<Vec<feature_recognition::SupportingEvidenceRecord>>,
     projection_views: Arc<Vec<ModelProjectionView>>,
@@ -2426,6 +2427,7 @@ impl MyCadApp {
                                 model_index,
                                 geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
+                                    folded_aag: None,
                                 summary: summary.clone(),
                                 topo_features: topo_features.clone(),
                                 supporting_evidence: Arc::new(Vec::new()),
@@ -2523,6 +2525,11 @@ impl MyCadApp {
                             let projection_views = Arc::new(projection_views);
                             if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);}
                             let mut topo_features=topology_features::recognize_with_aag(brep,&graph);
+                            // Keep native virtual suppression separate from legacy evidence
+                            // and from the original graph used by exact feature rules.
+                            let folded_aag=if graph.source()==brep_aag::DihedralSource::Occt{
+                                Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
+                            }else{None};
                             topo_features.extend(recess_candidates.iter().cloned());
                             topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
@@ -2535,6 +2542,7 @@ impl MyCadApp {
                                     model_index,
                                     geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
+                                    folded_aag: folded_aag.clone(),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: supporting_evidence.clone(),
@@ -2571,6 +2579,11 @@ impl MyCadApp {
                             };
                             if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&adjacency,brep_aag::DihedralSource::Legacy);}
                             let mut topo_features=topology_features::recognize_with_aag(brep,&graph);
+                            // Keep native virtual suppression separate from legacy evidence
+                            // and from the original graph used by exact feature rules.
+                            let folded_aag=if graph.source()==brep_aag::DihedralSource::Occt{
+                                Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
+                            }else{None};
                             topo_features.extend(recess_candidates.iter().cloned());
                             let summary=feature_recognition::summarize_aag_topology(brep,&graph);
                             let native_evidence = Arc::new(native_evidence);
@@ -2579,6 +2592,7 @@ impl MyCadApp {
                                     model_index,
                                     geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
+                                    folded_aag: folded_aag.clone(),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: native_evidence.clone(),
@@ -2671,6 +2685,7 @@ impl MyCadApp {
                             model_index: 0,
                             geometry_id: None,
                             aag: None,
+                            folded_aag: None,
                             summary: recognition.topology.clone(),
                             topo_features: Vec::new(),
                             supporting_evidence: Arc::new(recognition.supporting_evidence.clone()),
@@ -3317,6 +3332,53 @@ impl MyCadApp {
                                         brep_aag::DihedralSource::Unclassified=>"未分类",
                                     };
                                     ui.label(format!("共享 AAG：{} 个节点 / {} 条面间连接；二面角来源：{}",graph.nodes().len(),graph.pairs().len(),source));
+                                }
+                                if let Some(view)=&topology.folded_aag{
+                                    ui.collapsing(format!("AAG 虚拟折叠：{} 面隐藏 / {} 节点保留 / {} 推导连接",
+                                        view.hidden().len(),view.visible_count(),view.bridges().len()),|ui|{
+                                        ui.label(egui::RichText::new("仅识别图视图；原始 B-Rep、真实邻接、投影与尺寸均未修改。推导连接无凸凹结论。").small().weak());
+                                        ui.label(format!("因歧义、冲突或证据不足拒绝 {} 组",view.rejected()));
+                                        for records in view.bridges().values().flatten().take(64){
+                                            let label=match records.kind{
+                                                aag_fold::TransitionKind::Fillet=>"圆角",
+                                                aag_fold::TransitionKind::Chamfer=>"倒角",
+                                            };
+                                            ui.collapsing(format!("{label}虚拟连接 Face {} ↔ {}（{} 面）",
+                                                records.hosts[0].0,records.hosts[1].0,records.suppressed.len()),|ui|{
+                                                ui.horizontal_wrapped(|ui|{
+                                                    ui.label("支撑面：");
+                                                    for face in records.hosts{
+                                                        if ui.small_button(format!("Face {}",face.0)).clicked(){
+                                                            selected_projection_source=Some((topology_index,ProjectionSource::Face(face)));
+                                                        }
+                                                    }
+                                                });
+                                                ui.horizontal_wrapped(|ui|{
+                                                    ui.label("虚拟隐藏面：");
+                                                    for &face in records.suppressed.iter().take(64){
+                                                        if ui.small_button(format!("Face {}",face.0)).clicked(){
+                                                            selected_projection_source=Some((topology_index,ProjectionSource::Face(face)));
+                                                        }
+                                                    }
+                                                    if records.suppressed.len()>64{ui.label("…");}
+                                                });
+                                                for contact in records.host_contacts.iter().chain(records.internal_seams.iter()).chain(records.terminal_contacts.iter()).take(128){
+                                                    ui.horizontal_wrapped(|ui|{
+                                                        ui.label(format!("原接触 {} ↔ {}：",contact.transition.0,contact.neighbor.0));
+                                                        for &edge in contact.edges.iter().take(16){
+                                                            if ui.small_button(format!("Edge {}",edge.0)).clicked(){
+                                                                selected_projection_source=Some((topology_index,ProjectionSource::Edge(edge)));
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                                ui.label(format!("端部接触 {} 组；保留来源，不自动建立额外推导边。",records.terminal_contacts.len()));
+                                            });
+                                        }
+                                        if view.bridges().values().map(Vec::len).sum::<usize>()>64{
+                                            ui.label("仅显示前 64 组，完整记录保留在图视图中。");
+                                        }
+                                    });
                                 }
                                 if topology.summary.face_count > 2048 {
                                     ui.label(egui::RichText::new(

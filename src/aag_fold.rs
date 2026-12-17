@@ -183,10 +183,11 @@ fn verify_bridge(g:&BrepAag,kind:TransitionKind,ids:&[TopologyId],
         let piece=pieces.get(&id)?;
         if piece.kind!=kind||piece.hosts!=host||!clean_closed_face(g,id)||!same_owner(g,id,a){return None;}
         let surface=g.nodes()[&id].surface;
-        if !match kind{
+        let valid_surface=match kind{
             TransitionKind::Fillet=>matches!(surface,SurfaceKind::Cylinder|SurfaceKind::Torus),
             TransitionKind::Chamfer=>surface==SurfaceKind::Plane,
-        }{return None;}
+        };
+        if !valid_surface{return None;}
         for neighbor in host{
             let edges=g.shared_edges(id,neighbor);
             match kind{
@@ -234,7 +235,8 @@ mod tests{
     use cad_ir::topology::{BRepTopology,BRepFace,BRepEdge,BRepWire,BRepShell,BRepSolid,
         CurveGeometry,SurfaceGeometry,Direction3,Point3,Orientation,ParameterRange,WireRole};
     use EdgeAdjacencyKind::{Smooth,Convex,Concave};
-    fn fixture(split:bool,direct:bool)->Arc<BrepAag>{
+    fn fixture(split:bool,direct:bool)->Arc<BrepAag>{fixture_with_kind(split,direct,TransitionKind::Fillet)}
+    fn fixture_with_kind(split:bool,direct:bool,kind:TransitionKind)->Arc<BrepAag>{
         // Pure graph fixture: geometry candidates below stand for the output
         // of the independent analytic transition verifier.
         let mut pairs=vec![(10,1,3),(11,2,3),(12,3,5),(13,1,5),(14,2,5)];
@@ -247,7 +249,7 @@ mod tests{
             wires.push(BRepWire{id:TopologyId(id+30),edges:ids,edge_uses:Vec::new(),is_closed:true});
             fs.push(BRepFace{id:TopologyId(id),wires:vec![TopologyId(id+30)],wire_roles:vec![WireRole::Outer],
                 edge_curves:Vec::new(),uv_bounds:None,u_periodic:false,v_periodic:false,
-                surface:if id==3||id==4{SurfaceGeometry::Cylinder{origin:Point3([0.0;3]),axis:Direction3([0.0,0.0,1.0]),radius:2.0}}
+                surface:if (id==3||id==4)&&kind==TransitionKind::Fillet{SurfaceGeometry::Cylinder{origin:Point3([0.0;3]),axis:Direction3([0.0,0.0,1.0]),radius:2.0}}
                 else{SurfaceGeometry::Plane{origin:Point3([0.0;3]),normal:Direction3([0.0,0.0,1.0])}},
                 orientation:Orientation::Forward,tolerance:1.0e-7,material_index:None});
         }
@@ -258,7 +260,7 @@ mod tests{
             shells:vec![BRepShell{id:TopologyId(70),faces:faces.into_iter().map(TopologyId).collect(),is_closed:true}],
             solids:vec![BRepSolid{id:TopologyId(71),shells:vec![TopologyId(70)]}],regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()};
         let mut g=BrepAag::index(&brep).unwrap();
-        g.set_dihedrals(&pairs.iter().map(|&(id,_,_)|(TopologyId(id),if [10,11,15,16,17].contains(&id){Smooth}else{Convex})).collect(),DihedralSource::Occt);
+        g.set_dihedrals(&pairs.iter().map(|&(id,_,_)|(TopologyId(id),if id==15||kind==TransitionKind::Fillet&&[10,11,16,17].contains(&id){Smooth}else{Convex})).collect(),DihedralSource::Occt);
         Arc::new(g)
     }
     fn piece(id:u64)->TopoGeomFeature{
@@ -299,6 +301,17 @@ mod tests{
         g.set_dihedrals(&values,DihedralSource::Occt);
         assert!(FoldedAag::from_native_transitions(Arc::new(g),&records).hidden().is_empty());
         assert!(FoldedAag::from_native_transitions(base,&[piece(3),piece(4),group(),group()]).hidden().is_empty());
+    }
+    #[test]
+    fn chamfer_requires_consistent_sharp_host_edges(){
+        let base=fixture_with_kind(false,false,TransitionKind::Chamfer);
+        let mut candidate=piece(3);candidate.kind=TopoGeomFeatureKind::ChamferTransitionFace;
+        let v=FoldedAag::from_native_transitions(base.clone(),&[candidate.clone()]);
+        assert_eq!(v.hidden().len(),1);
+        assert_eq!(v.bridges()[&(TopologyId(1),TopologyId(2))][0].kind,TransitionKind::Chamfer);
+        let mut g=(*base).clone();let mut values=g.dihedrals().clone();values.insert(TopologyId(11),Concave);
+        g.set_dihedrals(&values,DihedralSource::Occt);
+        assert!(FoldedAag::from_native_transitions(Arc::new(g),&[candidate]).hidden().is_empty());
     }
     #[test]
     fn no_virtual_arc_over_real_contact_or_legacy_classification(){
