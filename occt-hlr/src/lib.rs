@@ -510,6 +510,45 @@ mod tests {
     }
 
     #[test]
+    fn partial_bore_parser_rejects_bad_sample_counts_and_source_ids() {
+        let row=[1.,3.,20.,std::f64::consts::PI,0.,0.,1.,10.,10.,10.,1e-7,24.];
+        let mut raw=vec![2.];raw.extend(row);
+        let (n,walls)=parse_partial_bore_walls(&raw).unwrap();
+        assert_eq!(n,2);assert_eq!(walls.len(),1);assert_eq!(walls[0].face_index,1);
+        assert_eq!(walls[0].samples,24);
+        let mut bad=raw.clone();bad[12]=11.;assert!(parse_partial_bore_walls(&bad).is_err());
+        let mut bad=raw.clone();bad[5]=2.;assert!(parse_partial_bore_walls(&bad).is_err());
+        let mut bad=raw.clone();bad[1]=2.;assert!(parse_partial_bore_walls(&bad).is_err());
+        let mut bad=raw.clone();bad.extend(row);assert!(parse_partial_bore_walls(&bad).is_err());
+        assert!(parse_partial_bore_walls(&raw[..12]).is_err());
+    }
+
+    #[test]
+    fn partial_bore_native_cross_cut_keeps_observed_walls_without_full_bores() {
+        let block=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::splat(20.0));
+        let a=cadrum::Solid::cylinder(3.0,cadrum::DVec3::Z*24.0)
+            .translate(cadrum::DVec3::new(10.0,10.0,-2.0));
+        let b=cadrum::Solid::cylinder(2.0,cadrum::DVec3::X*24.0)
+            .translate(cadrum::DVec3::new(-2.0,10.0,10.0));
+        let first=(&block-&a).build().expect("first bore");
+        let part=(&first-&b).build().expect("intersecting bore fixture");
+        assert!(part.is_valid());
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&part],&mut payload).unwrap();
+        let (count,full)=recognize_cylindrical_segments(&payload).unwrap();
+        let (partial_count,partial)=recognize_partial_bore_walls(&payload).unwrap();
+        assert_eq!(count,partial_count);
+        assert!(partial.iter().any(|w|(w.radius-3.).abs()<1e-6&&w.axis[2].abs()>0.999999
+            &&!full.iter().any(|f|f.face_index==w.face_index)),"{partial:?}");
+        assert!(partial.iter().any(|w|(w.radius-2.).abs()<1e-6&&w.axis[0].abs()>0.999999
+            &&!full.iter().any(|f|f.face_index==w.face_index)),"{partial:?}");
+        let shaft=cadrum::Solid::cylinder(3.0,cadrum::DVec3::Z*20.);
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&shaft],&mut payload).unwrap();
+        assert!(recognize_partial_bore_walls(&payload).unwrap().1.is_empty());
+    }
+
+    #[test]
     fn native_cylinder_rejects_edge_open_partial_bore() {
         let block = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(20.0));
         let cutter = cadrum::Solid::cylinder(3.0, cadrum::DVec3::Z * 24.0)
@@ -518,6 +557,8 @@ mod tests {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([&part], &mut payload).unwrap();
         assert!(recognize_cylindrical_segments(&payload).unwrap().1.is_empty());
+        let (_,partial)=recognize_partial_bore_walls(&payload).unwrap();
+        assert!(partial.iter().any(|w|(w.radius-3.).abs()<1e-6&&w.angular_bounds_span<std::f64::consts::TAU-1e-6));
     }
 
     #[test]

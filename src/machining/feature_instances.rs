@@ -523,6 +523,27 @@ mod tests{
         assert!(no_relations.relations.is_empty());
     }
     #[test]
+    fn partial_bore_inventory_does_not_promote_unverified_depth_or_end_state(){
+        let mut g=graph();
+        g.set_dihedrals(&BTreeMap::new(),DihedralSource::Occt);
+        let mut r=record("native_partial_bore_wall_candidate",vec![TopologyId(1)],vec![0],0);
+        r.record=serde_json::json!({"carrier_diameter_mm":4.,"axial_bounds_span_mm":8.,
+            "angular_bounds_span_rad":3.,"tolerance_mm":1e-7,"interior_trim_samples":24,
+            "automation_eligible":false});
+        let v=build(&g,&[r.clone()],&[],1.,100);
+        assert_eq!(v.instances.len(),1);
+        assert_eq!(v.instances[0].key.family,Family::PartialBoreWallCandidate);
+        assert!(v.instances[0].key.bottom.is_empty());
+        assert!(v.instances[0].parameters.get("bore_kind").is_none());
+        let mut bad=r.clone();bad.record["automation_eligible"]=serde_json::json!(true);
+        assert!(build(&g,&[bad],&[],1.,100).instances.is_empty());
+        let mut bad=r.clone();bad.record["interior_trim_samples"]=serde_json::json!(11);
+        assert!(build(&g,&[bad],&[],1.,100).instances.is_empty());
+        g.set_dihedrals(&BTreeMap::new(),DihedralSource::Legacy);
+        assert!(build(&g,&[r],&[],1.,100).instances.is_empty());
+    }
+
+    #[test]
     fn contacts_require_distinct_owned_faces_native_edges_and_complete_budget(){
         use EdgeAdjacencyKind::{Concave,Convex,Unknown};
         let mut g=graph();
