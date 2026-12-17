@@ -449,6 +449,7 @@ pub fn recognize_brep(
         diagnostics.push("该 B-Rep 没有闭合实体，仅完成几何/拓扑分析；本阶段暂不对开放 Shell/Sheet Body 执行加工特征识别。".into());
         return Ok(BRepRecognition {
             features: Vec::new(),
+            supporting_evidence: Vec::new(),
             topology,
             diagnostics,
             face_count: brep.faces.len(),
@@ -516,6 +517,7 @@ fn recognize_part(
     let face_ids = source_brep.map(|brep| brep.faces.iter().map(|face| face.id).collect::<Vec<_>>());
     let mut result = BRepRecognition {
         features: Vec::new(),
+        supporting_evidence: Vec::new(),
         topology: GeometryTopologySummary::default(),
         diagnostics: std::mem::take(&mut diagnostics),
         face_count: evidence.face_count,
