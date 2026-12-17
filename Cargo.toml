@@ -35,7 +35,6 @@ cadrum = { workspace = true }
 occt-hlr = { workspace = true }
 cad-ir = { workspace = true }
 cad-ir-consumer = { path = "cad-ir-consumer" }
-occt-hlr = { path = "occt-hlr" }
 # Draftwright's B-Rep manufacturing-feature recogniser; CLI/presentation features are not needed.
 quiddity = { version = "=0.7.3", default-features = false }
 # Use the same exact B-rep projection kernel as Draftwright; source origins are retained
