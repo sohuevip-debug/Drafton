@@ -692,7 +692,14 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 let Some((sc,tc,zc,fc,bc))=support(c,x1)else{continue;};
                 // The two floor contacts must preserve the ordering of the
                 // theoretical walls and leave a nondegenerate physical floor.
-                if (fa-fc)*(x0-x1)<=0.||(fa-fc).abs()<=200.*t||za!=zc||!near(sa[0],sc[0],t)||!near(sa[1],sc[1],t)||ta.is_empty()&&tc.is_empty(){continue;}
+                if (fa-fc)*(x0-x1)<=0.||(fa-fc).abs()<=200.*t||za!=zc||!near(sa[0],sc[0],t)||!near(sa[1],sc[1],t){continue;}
+                let bottom_blend=!ta_side.is_empty()||!tc.is_empty();
+                // Avoid emitting a second hypothesis for ordinary sharp
+                // recesses. Mouth-only folds are considered when one of
+                // the walls has a certified virtual neighbour.
+                if !bottom_blend&&![a,c].into_iter().any(|wall|
+                    fold.neighbours(wall,true).into_iter().any(|id|
+                        matches!(fold.connection(wall,id),Some(crate::topology::aag_fold::Connection::Inferred(_)))){continue;}
                 let mut ta=ta_side.clone();ta.extend(tc.iter().copied());ta.sort_unstable();ta.dedup();
                 let w=width*scale;let len=(sa[1]-sa[0])*scale;
                 if !w.is_finite()||!len.is_finite()||w<=0.||len<=0.{continue;}
@@ -701,10 +708,12 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 let mc=folded_mouth_side(b,g,fold,floor,c,f,x,y,x1,x0,sc,zc,bc,&ta,t,&mut work);
                 if work>=500_000{return Vec::new();}
                 let mut mouth_detail="槽口及深度未验证".to_string();
+                let mut mouth_blend=false;
                 if let (Some(ma),Some(mc))=(ma,mc){
                     let depth=ma.depth*scale;
                     if depth.is_finite()&&depth>0.&&near(ma.depth,mc.depth,t)&&
                         !ma.transitions.iter().any(|id|mc.transitions.contains(id)){
+                        mouth_blend=!ma.transitions.is_empty()||!mc.transitions.is_empty();
                         let extra:BTreeSet<_>=[ma.host,mc.host].into_iter().chain(ma.transitions.iter().copied())
                             .chain(mc.transitions.iter().copied()).collect();
                         related.extend(extra.into_iter().filter(|id|*id!=floor&&*id!=a&&*id!=c&&!ta.contains(id)));
@@ -739,6 +748,7 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                         }
                     }
                 }
+                if !bottom_blend&&!mouth_blend{continue;}
                 out.push(TopoGeomFeature{kind:TopoGeomFeatureKind::ParallelWallRecessCandidate,entity_id:floor,
                     entity_kind:"Face",related_entity_ids:related,
                     detail:format!("虚拟折叠 AAG 凹区边界候选：底部过渡面 {} 个；理论壁间距 {:.6} mm，实际接触公共直段 {:.6} mm；{}；圆角凹凸、未验证端部及完整入口不作推断，不用于自动标注",ta.len(),w,len,mouth_detail)});
