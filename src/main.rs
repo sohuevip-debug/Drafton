@@ -1904,7 +1904,6 @@ impl MyCadApp {
         thread::Builder::new()
             .name("mycad-interchange-loader".into())
             .spawn(move || {
-                let native_hlr_inputs = native_hlr_inputs;
                 let started = Instant::now();
                 let result = (|| -> Result<(Document, ConsumedScene), String> {
                     // Single uniform cad-IR entry point: auto-detects the format
