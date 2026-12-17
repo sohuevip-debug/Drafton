@@ -162,7 +162,7 @@ pub struct TransitionBoundaryChain {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeatureRelationKind {
-    HolePattern,
+    PatternMember,
     CoaxialHoleAxis,
     TurnedStepProfile,
 }
@@ -170,7 +170,7 @@ pub enum FeatureRelationKind {
 impl FeatureRelationKind {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::HolePattern => "孔阵列成员",
+            Self::PatternMember => "阵列成员",
             Self::CoaxialHoleAxis => "同轴孔组",
             Self::TurnedStepProfile => "同轴阶梯轮廓",
         }
@@ -408,7 +408,7 @@ fn recognize_part(
 
     let edge_ids = source_brep.map(|brep| brep.edges.iter().map(|edge| edge.id).collect::<Vec<_>>());
     let mut evidence_to_result = HashMap::<usize, usize>::new();
-    let mut pending_members = Vec::<(usize, Vec<usize>)>::new();
+    let mut pending_members = Vec::<(usize, Vec<usize>, String)>::new();
     for (evidence_index, record) in evidence.features.iter().enumerate() {
         // Refusals are diagnostic evidence, not accepted feature detections.
         if record.family.contains("refusal") || record.record.get("reason").is_some() {
@@ -428,7 +428,7 @@ fn recognize_part(
             .collect::<Vec<_>>();
         let defining_edges = edge_ids.as_deref()
             .map(|ids| map_edge_indices(&defining_edge_indices, ids)).unwrap_or_default();
-        let mut treatment_faces = defining_faces.iter()
+        let treatment_faces = defining_faces.iter()
             .chain(constituent_faces.iter()).copied().collect::<BTreeSet<_>>();
         let is_transition = matches!(
             record.family,
@@ -446,7 +446,7 @@ fn recognize_part(
             .collect::<BTreeSet<_>>().into_iter().collect();
         let result_index = result.features.len();
         evidence_to_result.insert(evidence_index, result_index);
-        pending_members.push((result_index, record.members.clone()));
+        pending_members.push((result_index, record.members.clone(), record.family.to_string()));
         result.features.push(RecognizedFeature {
             family: record.family.to_string(),
             category: FeatureCategory::from_family(record.family),
@@ -461,19 +461,24 @@ fn recognize_part(
             boundary_chains,
             relations: Vec::new(),
         });
-        treatment_faces.clear();
     }
-    for (result_index, evidence_members) in pending_members {
+    for (result_index, evidence_members, family) in pending_members {
         let mut related = evidence_members.iter()
             .filter_map(|index| evidence_to_result.get(index).copied())
             .collect::<Vec<_>>();
         related.sort_unstable();
         related.dedup();
-        if !related.is_empty() {
-            result.features[result_index].relations.push(FeatureRelation {
-                kind: FeatureRelationKind::HolePattern,
-                related_feature_indices: related,
-                detail: "成员关系来自 Quiddity 的已接受阵列记录，不通过空间邻近猜测。".into(),
+        if related.is_empty() { continue; }
+        result.features[result_index].relations.push(FeatureRelation {
+            kind: FeatureRelationKind::PatternMember,
+            related_feature_indices: related.clone(),
+            detail: format!("{family} 的成员关系来自 Quiddity 已接受的阵列证据。"),
+        });
+        for member in related {
+            result.features[member].relations.push(FeatureRelation {
+                kind: FeatureRelationKind::PatternMember,
+                related_feature_indices: vec![result_index],
+                detail: format!("该特征属于 Quiddity 已接受的 {family} 阵列。"),
             });
         }
     }
