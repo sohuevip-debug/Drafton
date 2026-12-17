@@ -5,6 +5,7 @@ mod ffi {
         fn classify_solid_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn classify_shell_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn recognize_cylindrical_segments(payload: &[u8]) -> Result<Vec<f64>>;
+        fn recognize_external_frusta(payload: &[u8]) -> Result<Vec<f64>>;
         fn project_brep(
             solids_brep: &[u8],
             shells_brep: &[u8],
@@ -143,6 +144,46 @@ pub fn recognize_cylindrical_segments(payload: &[u8]) -> Result<(usize, Vec<Cyli
         });
     }
     Ok((count,records))
+}
+
+/// Complete exterior conical frustum; ends follow the native cone axis.
+#[derive(Clone,Debug)]
+pub struct ExternalFrustum {
+    pub face_index:usize,
+    pub radii:[f64;2],
+    pub length:f64,
+    pub axis:[f64;3],
+    pub start:[f64;3],
+    pub tolerance:f64,
+    pub included_angle:f64,
+}
+impl ExternalFrustum {
+    pub fn endpoint(&self,end:usize)->[f64;3] {
+        std::array::from_fn(|i| self.start[i]+if end==0 {0.0}else{self.axis[i]*self.length})
+    }
+}
+pub fn recognize_external_frusta(payload:&[u8])->Result<(usize,Vec<ExternalFrustum>),String> {
+    let raw=ffi::recognize_external_frusta(payload).map_err(|e|e.to_string())?;
+    let Some((&count,body))=raw.split_first() else{return Err("Missing frustum face count".into());};
+    if !count.is_finite()||count<0.0||count.fract()!=0.0||count>=usize::MAX as f64||body.len()%12!=0{
+        return Err("Invalid frustum record header".into());
+    }
+    let count=count as usize;
+    let mut seen=std::collections::BTreeSet::new();
+    let mut out=Vec::new();
+    for r in body.chunks_exact(12) {
+        if r.iter().any(|v|!v.is_finite())||r[0]<0.0||r[0].fract()!=0.0||r[0]>=count as f64||
+            !seen.insert(r[0] as usize)||r[1]<=0.0||r[2]<=0.0||r[3]<=0.0||r[10]<=0.0||
+            r[11]<=0.0||r[11]>=std::f64::consts::PI||
+            (r[4]*r[4]+r[5]*r[5]+r[6]*r[6]-1.0).abs()>1.0e-6||
+            (r[1]-r[2]).abs()<=r[10]*8.0||
+            ((r[1]-r[2]).abs()-r[3]*(r[11]*0.5).tan()).abs()>r[10]*8.0 {
+            return Err("Invalid frustum source or geometry".into());
+        }
+        out.push(ExternalFrustum{face_index:r[0] as usize,radii:[r[1],r[2]],length:r[3],
+            axis:[r[4],r[5],r[6]],start:[r[7],r[8],r[9]],tolerance:r[10],included_angle:r[11]});
+    }
+    Ok((count,out))
 }
 
 /// One exact OCCT HLR curve. Source indices refer to the unique source-edge
@@ -427,6 +468,7 @@ mod tests {
         assert!((cone.far_radius-4.0).abs()<1.0e-6);
         assert!((cone.length-4.0).abs()<1.0e-6);
         assert!((cone.included_angle-2.0*0.5_f64.atan()).abs()<1.0e-6);
+        assert!(recognize_external_frusta(&payload).unwrap().1.is_empty(),"inward mouth is not exterior taper");
     }
 
     #[test]
@@ -440,6 +482,13 @@ mod tests {
         let (_,segments)=recognize_cylindrical_segments(&payload).unwrap();
         assert!(segments.iter().any(|s|s.kind==CylindricalKind::ShaftWall));
         assert!(segments.iter().all(|s|s.cones.iter().all(Option::is_none)));
+        let (count,frusta)=recognize_external_frusta(&payload).unwrap();
+        assert_eq!(count,part.iter_face().count());
+        assert_eq!(frusta.len(),1,"{frusta:?}");
+        assert!((frusta[0].length-4.0).abs()<1.0e-6);
+        assert!((frusta[0].radii[0].max(frusta[0].radii[1])-3.0).abs()<1.0e-6);
+        assert!((frusta[0].radii[0].min(frusta[0].radii[1])-1.0).abs()<1.0e-6);
+        assert!((frusta[0].included_angle-2.0*0.5_f64.atan()).abs()<1.0e-6);
     }
 
     #[test]

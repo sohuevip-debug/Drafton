@@ -3453,6 +3453,8 @@ impl MyCadApp {
                                                         Some("stepped_blind") => "阶梯盲孔证据",
                                                         Some("stepped_shaft") => "阶梯轴外轮廓证据",
                                                         Some("annular_recess") => "矩形环形凹槽证据",
+                                                        Some("external_taper") => "外圆锥过渡证据（用途未定）",
+                                                        Some("v_annular_recess") => "V 形环槽几何证据",
                                                         Some("conical_blind") => "锥底盲孔证据",
                                                         Some("countersink") => "锥形扩口证据（沉头/倒角用途未定）",
                                                         Some("countersunk_drill_blind") => "锥形扩口及锥底盲孔证据",
@@ -3471,6 +3473,14 @@ impl MyCadApp {
                                                     if let (Some(depth),Some(flank))=(evidence.record.get("radial_depth_mm").and_then(|v|v.as_f64()),
                                                         evidence.record.get("flank_diameter_mm").and_then(|v|v.as_f64())) {
                                                         ui.label(format!("径向槽深 {depth:.4} mm，两侧外径 ⌀{flank:.4} mm"));
+                                                    }
+                                                    if let (Some(small),Some(ratio),Some(angle))=(evidence.record.get("small_diameter_mm").and_then(|v|v.as_f64()),
+                                                        evidence.record.get("taper_ratio").and_then(|v|v.as_f64()),
+                                                        evidence.record.get("taper_angle_deg").and_then(|v|v.as_f64())) {
+                                                        ui.label(format!("小径 ⌀{small:.4} mm，锥度 {ratio:.6}，锥角 {angle:.3}°"));
+                                                    }
+                                                    if let Some(angle)=evidence.record.get("groove_angle_deg").and_then(|v|v.as_f64()) {
+                                                        ui.label(format!("槽夹角 {angle:.3}°"));
                                                     }
                                                     if let Some(stages)=evidence.record.get("stages").and_then(|v|v.as_array()) {
                                                         for (index,stage) in stages.iter().enumerate() {

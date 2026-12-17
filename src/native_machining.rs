@@ -25,6 +25,8 @@ pub fn cylindrical_evidence(
     let mut cone_counts=[0usize;3];
     let mut shaft_count=0usize;
     let mut groove_count=0usize;
+    let mut taper_count=0usize;
+    let mut v_groove_count=0usize;
     for solid in solids {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
@@ -209,6 +211,62 @@ pub fn cylindrical_evidence(
         // External profiles are deliberately separate from inward bore chains.
         // A capped stepped exterior is a geometric description, not proof that
         // the complete solid was produced by turning.
+        // Only solids containing a conical carrier need the additional native pass.
+        if !shafts.is_empty() && brep.faces.iter().any(|f|solid_faces.contains(&f.id)&&matches!(&f.surface,SurfaceGeometry::Cone{..})) {
+            let (cone_count,frusta)=occt_hlr::recognize_external_frusta(&payload)?;
+            if cone_count!=faces.len() {return Err("Native frustum Face traversal mismatch".into());}
+            let mut tapers=Vec::new();
+            for cone in frusta {
+                let Some(native)=faces.get(cone.face_index) else{continue;};
+                let Some(&id)=reverse.get(&native.id()) else{continue;};
+                let Some(&(index,source))=source_faces.get(&id) else{continue;};
+                let Some(taper)=verify_external_frustum(brep,id,index,source.tolerance,cone,&shafts,&solid_faces) else{continue;};
+                if taper.shaft_ends.iter().any(Option::is_some) {
+                    let support:Vec<_>=taper.shaft_ends.iter().flatten().map(|&(i,_)|shafts[i].id).collect();
+                    let support_indices=taper.shaft_ends.iter().flatten().map(|&(i,_)|shafts[i].index).collect();
+                    let a=2.0*taper.cone.radii[0]*scale;
+                    let b=2.0*taper.cone.radii[1]*scale;
+                    let length=taper.cone.length*scale;
+                    let ratio=(a-b).abs()/length;
+                    if [a,b,length,ratio].iter().all(|v|v.is_finite()&&*v>0.0) {
+                        records.push(SupportingEvidenceRecord{
+                            evidence_index:records.len(),family_record_index:taper_count,family:"native_external_taper".into(),
+                            record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"external_taper",
+                                "diameter_mm":a.max(b),"small_diameter_mm":a.min(b),"axial_span_mm":length,
+                                "taper_ratio":ratio,"taper_angle_deg":taper.cone.included_angle.to_degrees(),
+                                "axis":taper.cone.axis,"scope":"exterior conical transition; chamfer or taper machining purpose not inferred"}),
+                            defining_face_indices:vec![index],constituent_face_indices:Vec::new(),
+                            host_face_indices:support_indices,instance_face_group_indices:Vec::new(),
+                            defining_faces:vec![id],constituent_faces:Vec::new(),host_faces:support,instance_face_groups:Vec::new(),
+                        });
+                        taper_count+=1;
+                    }
+                }
+                tapers.push(taper);
+            }
+            for (a,b) in v_groove_pairs(&tapers,&shafts) {
+                let x=&tapers[a];let y=&tapers[b];
+                let (xi,yi)=(x.large_end(),y.large_end());
+                let Some((si,_))=x.shaft_ends[xi] else{continue;};
+                let Some((ti,_))=y.shaft_ends[yi] else{continue;};
+                let flank=(x.cone.radii[xi]+y.cone.radii[yi])*scale;
+                let root=(x.cone.radii[1-xi]+y.cone.radii[1-yi])*scale;
+                let length=(x.cone.length+y.cone.length)*scale;
+                let depth=(flank-root)*0.5;
+                if [flank,root,length,depth].iter().any(|v|!v.is_finite()||*v<=0.0){continue;}
+                records.push(SupportingEvidenceRecord{
+                    evidence_index:records.len(),family_record_index:v_groove_count,family:"native_v_annular_recess".into(),
+                    record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"v_annular_recess",
+                        "diameter_mm":root,"axial_span_mm":length,"flank_diameter_mm":flank,"radial_depth_mm":depth,
+                        "groove_angle_deg":180.0-(x.cone.included_angle+y.cone.included_angle).to_degrees()*0.5,
+                        "scope":"two full conical flanks sharing one root rim; sampled material-side evidence"}),
+                    defining_face_indices:vec![x.index,y.index],constituent_face_indices:Vec::new(),
+                    host_face_indices:vec![shafts[si].index,shafts[ti].index],instance_face_group_indices:Vec::new(),
+                    defining_faces:vec![x.id,y.id],constituent_faces:Vec::new(),host_faces:vec![shafts[si].id,shafts[ti].id],instance_face_groups:Vec::new(),
+                });
+                v_groove_count+=1;
+            }
+        }
         let links=annular_links(brep,&shafts).into_iter()
             .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>();
         let caps=shaft_caps(brep,&shafts,&solid_faces);
@@ -317,6 +375,101 @@ fn conical_identity_matches(brep:&BRepTopology,cylinder:TopologyId,cone_id:Topol
         ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()<=1.0e-6&&
         radius.is_finite()&&(*radius-s.radius).abs()<=tol&&parallel(rim_axis.0,s.axis)&&
         norm(sub(rim.0,center))<=tol
+}
+
+struct VerifiedFrustum {
+    id:TopologyId,
+    index:usize,
+    cone:occt_hlr::ExternalFrustum,
+    rims:[TopologyId;2],
+    neighbors:[TopologyId;2],
+    shaft_ends:[Option<(usize,usize)>;2],
+    tolerance:f64,
+}
+impl VerifiedFrustum {
+    fn large_end(&self)->usize {usize::from(self.cone.radii[1]>self.cone.radii[0])}
+}
+fn verify_external_frustum(brep:&BRepTopology,id:TopologyId,index:usize,source_tol:f64,
+    cone:occt_hlr::ExternalFrustum,shafts:&[MappedBore],solid_faces:&HashSet<TopologyId>)->Option<VerifiedFrustum>{
+    if !source_tol.is_finite()||source_tol<0.0{return None;}
+    let tol=source_tol.max(cone.tolerance)*4.0;
+    if !tol.is_finite()||tol>=cone.radii[0].min(cone.radii[1]).min(cone.length)*0.02{return None;}
+    let face=brep.faces.get(index)?;
+    if face.id!=id{return None;}
+    let SurfaceGeometry::Cone{origin,axis,semi_angle,..}=&face.surface else{return None;};
+    if !semi_angle.is_finite()||(semi_angle.abs()*2.0-cone.included_angle).abs()>1.0e-6||
+        !parallel(axis.0,cone.axis)||origin.0.iter().any(|v|!v.is_finite()){return None;}
+    let offset=sub(origin.0,cone.start);
+    let axial=dot(offset,cone.axis);
+    let radial=std::array::from_fn(|i|offset[i]-axial*cone.axis[i]);
+    if norm(radial)>tol{return None;}
+    let edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
+    let mut rims=[None;2];
+    let mut neighbors=[None;2];
+    for inc in brep.edge_incidence() {
+        if !inc.faces.contains(&id){continue;}
+        let edge=edges.get(&inc.edge)?;
+        // A seam belongs to only one distinct face. Other boundary edges must
+        // be the two exact full circular rims, each with a single neighbor.
+        if inc.faces.len()==1{continue;}
+        if inc.faces.len()!=2{return None;}
+        let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{return None;};
+        if !edge.is_closed||!edge.tolerance.is_finite()||edge.tolerance<0.0||edge.tolerance>tol||
+            !edge.range.start.is_finite()||!edge.range.end.is_finite()||
+            ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()>1.0e-6||
+            !radius.is_finite()||!parallel(axis.0,cone.axis)||center.0.iter().any(|v|!v.is_finite()){return None;}
+        let candidates:Vec<_>=(0..2).filter(|&e|(*radius-cone.radii[e]).abs()<=tol&&
+            norm(sub(center.0,cone.endpoint(e)))<=tol).collect();
+        if candidates.len()!=1{return None;}
+        let e=candidates[0];
+        let neighbor=*inc.faces.iter().find(|&&f|f!=id)?;
+        if !solid_faces.contains(&neighbor)||rims[e].is_some(){return None;}
+        rims[e]=Some(edge.id);neighbors[e]=Some(neighbor);
+    }
+    let rims=[rims[0]?,rims[1]?];
+    let neighbors=[neighbors[0]?,neighbors[1]?];
+    if rims[0]==rims[1]||neighbors[0]==neighbors[1]{return None;}
+    let mut shaft_ends=[None;2];
+    for e in 0..2 {
+        if let Some((i,s))=shafts.iter().enumerate().find(|(_,s)|s.id==neighbors[e]) {
+            let t=tol.max(s.tolerance*4.0);
+            if !t.is_finite()||t>=s.segment.radius.min(s.segment.length)*0.02||
+                s.segment.kind!=CylindricalKind::ShaftWall||!parallel(s.segment.axis,cone.axis)||
+                (s.segment.radius-cone.radii[e]).abs()>t{return None;}
+            let cone_out=cone.axis.map(|v|if e==0{-v}else{v});
+            let ends:Vec<_>=(0..2).filter(|&j|{
+                let shaft_out=s.segment.axis.map(|v|if j==0{-v}else{v});
+                norm(sub(endpoint(&s.segment,j),cone.endpoint(e)))<=t&&dot(cone_out,shaft_out)<-1.0+1.0e-8
+            }).collect();
+            if ends.len()!=1{return None;}
+            shaft_ends[e]=Some((i,ends[0]));
+        }
+    }
+    Some(VerifiedFrustum{id,index,cone,rims,neighbors,shaft_ends,tolerance:tol})
+}
+
+fn v_groove_pairs(tapers:&[VerifiedFrustum],shafts:&[MappedBore])->Vec<(usize,usize)>{
+    let by_id:HashMap<_,_>=tapers.iter().enumerate().map(|(i,t)|(t.id,i)).collect();
+    let mut out=Vec::new();
+    for (i,a) in tapers.iter().enumerate(){
+        let ae=a.large_end();let ar=1-ae;
+        let Some(&j)=by_id.get(&a.neighbors[ar]) else{continue;};
+        if j<=i{continue;}
+        let b=&tapers[j];let be=b.large_end();let br=1-be;
+        let (Some((si,_)),Some((ti,_)))=(a.shaft_ends[ae],b.shaft_ends[be]) else{continue;};
+        if si==ti||si>=shafts.len()||ti>=shafts.len()||b.neighbors[br]!=a.id||
+            a.rims[ar]!=b.rims[br]||a.shaft_ends[ar].is_some()||b.shaft_ends[br].is_some(){continue;}
+        let tol=a.tolerance.max(b.tolerance).max(shafts[si].tolerance*4.0).max(shafts[ti].tolerance*4.0);
+        let x=a.cone.axis.map(|v|if ar==0{-v}else{v});
+        let y=b.cone.axis.map(|v|if br==0{-v}else{v});
+        if !tol.is_finite()||tol>=a.cone.radii[ar].min(b.cone.radii[br])*0.02||
+            (a.cone.radii[ar]-b.cone.radii[br]).abs()>tol||
+            (a.cone.radii[ae]-b.cone.radii[be]).abs()>tol||
+            norm(sub(a.cone.endpoint(ar),b.cone.endpoint(br)))>tol||
+            dot(x,y)>-1.0+1.0e-8{continue;}
+        out.push((i,j));
+    }
+    out
 }
 
 struct MappedBore {

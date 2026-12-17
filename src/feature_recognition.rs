@@ -106,6 +106,8 @@ pub fn family_label(family: &str) -> &str {
         "native_shaft_wall" => "OCCT 圆柱轴壁证据",
         "native_stepped_shaft" => "OCCT 阶梯轴外轮廓证据",
         "native_annular_recess" => "OCCT 矩形环槽几何证据",
+        "native_external_taper" => "OCCT 外圆锥过渡证据",
+        "native_v_annular_recess" => "OCCT V 形环槽几何证据",
         "holes" => "孔",
         "countersinks" => "沉头/锥孔",
         "double_d_bores" => "双D孔",

@@ -577,6 +577,129 @@ rust::Vec<double> recognize_cylindrical_segments(rust::Slice<const uint8_t> payl
     }
 }
 
+// Exterior frusta are intentionally separate from bore-end cones. Require two
+// complete circular rims, full periodic coverage and material on the radial inside.
+static bool append_external_frustum(rust::Vec<double>& out,const TopoDS_Face& face,
+    size_t index,BRepClass3d_SolidClassifier& classifier) {
+    try {
+        BRepAdaptor_Surface surface(face);
+        if(surface.GetType()!=GeomAbs_Cone) return false;
+        const gp_Cone cone=surface.Cone();
+        const gp_Vec axis(cone.Axis().Direction());
+        const gp_Pnt apex=cone.Apex();
+        const double semi=std::abs(cone.SemiAngle());
+        const double tau=2.0*std::acos(-1.0);
+        if(!std::isfinite(semi)||semi<=1.0e-4||semi>=0.5*std::acos(-1.0)-1.0e-4) return false;
+        double u0,u1,v0,v1;
+        BRepTools::UVBounds(face,u0,u1,v0,v1);
+        if(!std::isfinite(u0)||!std::isfinite(u1)||!std::isfinite(v0)||!std::isfinite(v1)||
+            std::abs(u1-u0-tau)>1.0e-6||v1<=v0) return false;
+        int wire_count=0;
+        for(TopExp_Explorer wx(face,TopAbs_WIRE);wx.More();wx.Next()) ++wire_count;
+        if(wire_count!=1) return false;
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
+        TopExp::MapShapes(face,TopAbs_EDGE,edges);
+        double tol=std::max(BRep_Tool::Tolerance(face),Precision::Confusion());
+        for(int j=1;j<=edges.Extent();++j) {
+            const double edge_tol=BRep_Tool::Tolerance(TopoDS::Edge(edges(j)));
+            if(!std::isfinite(edge_tol)||edge_tol<0.0) return false;
+            tol=std::max(tol,edge_tol);
+        }
+        if(!std::isfinite(tol)||tol<=0.0) return false;
+        struct Rim {gp_Pnt center;double radius=0.0,z=0.0;};
+        Rim rims[2];
+        int count=0,seams=0;
+        for(int j=1;j<=edges.Extent();++j) {
+            const TopoDS_Edge edge=TopoDS::Edge(edges(j));
+            if(BRep_Tool::Degenerated(edge)) return false; // pointed cones are a different family
+            if(BRep_Tool::IsClosed(edge,face)) {if(++seams>1)return false;continue;}
+            if(count>=2)return false;
+            BRepAdaptor_Curve curve(edge);
+            if(curve.GetType()!=GeomAbs_Circle)return false;
+            const gp_Circ circle=curve.Circle();
+            const gp_Vec d(apex,circle.Location());
+            const double z=d.Dot(axis),radius=circle.Radius();
+            if(!std::isfinite(z)||!std::isfinite(radius)||radius<=tol*100.0||
+                (d-axis*z).Magnitude()>tol*4.0||
+                std::abs(gp_Vec(circle.Axis().Direction()).Dot(axis))<1.0-1.0e-8||
+                !std::isfinite(curve.FirstParameter())||!std::isfinite(curve.LastParameter())||
+                std::abs(curve.LastParameter()-curve.FirstParameter()-tau)>1.0e-6||
+                std::abs(std::abs(z)*std::tan(semi)-radius)>tol*8.0)return false;
+            rims[count++]={circle.Location(),radius,z};
+        }
+        if(count!=2||rims[0].z*rims[1].z<=0.0)return false;
+        if(rims[0].z>rims[1].z)std::swap(rims[0],rims[1]);
+        const double length=rims[1].z-rims[0].z;
+        const double dr=std::abs(rims[1].radius-rims[0].radius);
+        const double min_radius=std::min(rims[0].radius,rims[1].radius);
+        if(!std::isfinite(length)||length<=tol*100.0||dr<=tol*8.0||
+            std::abs(dr-length*std::tan(semi))>tol*8.0)return false;
+        // Check actual trimmed-surface endpoints, not just the unbounded cone.
+        const gp_Vec p0(apex,surface.Value(u0,v0)),p1(apex,surface.Value(u0,v1));
+        const double z0=p0.Dot(axis),z1=p1.Dot(axis);
+        if(std::abs(std::min(z0,z1)-rims[0].z)>tol*4.0||
+            std::abs(std::max(z0,z1)-rims[1].z)>tol*4.0)return false;
+        const double probe=std::max(tol*16.0,min_radius*1.0e-5);
+        if(probe>=std::min(min_radius,length)*0.02)return false;
+        for(double vf:{0.125,0.375,0.625,0.875}) {
+            const double v=v0+(v1-v0)*vf;
+            for(int j=0;j<8;++j) {
+                const double u=u0+(u1-u0)*(static_cast<double>(j)+0.5)/8.0;
+                const gp_Pnt p=surface.Value(u,v);
+                const gp_Vec d(apex,p);
+                const double z=d.Dot(axis);
+                gp_Vec radial=d-axis*z;
+                const double t=(z-rims[0].z)/length;
+                const double expected=rims[0].radius+(rims[1].radius-rims[0].radius)*t;
+                if(!std::isfinite(t)||t<=0.0||t>=1.0||
+                    std::abs(radial.Magnitude()-expected)>tol*4.0||radial.Magnitude()<=probe)return false;
+                radial.Normalize();
+                classifier.Perform(p.Translated(radial*(-probe)),tol);
+                if(classifier.State()!=TopAbs_IN)return false;
+                classifier.Perform(p.Translated(radial*probe),tol);
+                if(classifier.State()!=TopAbs_OUT)return false;
+            }
+        }
+        const double row[]={static_cast<double>(index),rims[0].radius,rims[1].radius,length,
+            axis.X(),axis.Y(),axis.Z(),rims[0].center.X(),rims[0].center.Y(),rims[0].center.Z(),tol,semi*2.0};
+        for(double v:row)if(!std::isfinite(v))return false;
+        for(double v:row)out.push_back(v);
+        return true;
+    } catch(const Standard_Failure&) {return false;}
+}
+
+rust::Vec<double> recognize_external_frusta(rust::Slice<const uint8_t> payload) {
+    if(payload.size()==0)throw std::runtime_error("Empty native frustum B-Rep payload");
+    try {
+        TopoDS_Shape root;
+        std::istringstream input{std::string(reinterpret_cast<const char*>(payload.data()),payload.size())};
+        BinTools::Read(root,input);
+        if(root.IsNull())throw std::runtime_error("Null native frustum B-Rep payload");
+        rust::Vec<double> records;
+        size_t count=0,solid_count=0;
+        for(TopExp_Explorer sx(root,TopAbs_SOLID);sx.More();sx.Next()) {
+            ++solid_count;
+            const TopoDS_Solid solid=TopoDS::Solid(sx.Current());
+            if(!BRepCheck_Analyzer(solid).IsValid()) {
+                for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next())++count;
+                continue;
+            }
+            BRepClass3d_SolidClassifier classifier(solid);
+            for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next()) {
+                append_external_frustum(records,TopoDS::Face(fx.Current()),count,classifier);
+                ++count;
+            }
+        }
+        if(solid_count==0)throw std::runtime_error("Native frustum recognition requires a solid");
+        rust::Vec<double> out;
+        out.push_back(static_cast<double>(count));
+        for(double v:records)out.push_back(v);
+        return out;
+    } catch(const Standard_Failure& failure) {
+        throw std::runtime_error(std::string("OCCT external frustum recognition failed: ")+failure.GetMessageString());
+    }
+}
+
 static void append_extracted(
     rust::Vec<double>& out,
     const TopoDS_Shape& extracted,
