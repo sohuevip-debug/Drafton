@@ -354,7 +354,7 @@ pub fn recognize_brep(
             edge_adjacencies,
         });
     }
-    let mut result = recognize_part(&built.part, Some(brep), built.diagnostics)?;
+    let mut result = recognize_part(&built.part, Some(brep), unit_scale_to_mm, built.diagnostics)?;
     result.topology = topology;
     result.edge_adjacencies = edge_adjacencies;
     Ok(result)
@@ -378,7 +378,7 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
             edge_adjacencies: BTreeMap::new(),
         });
     }
-    let mut result = recognize_part(&part, None, Vec::new())?;
+    let mut result = recognize_part(&part, None, 1.0, Vec::new())?;
     result.topology = topology;
     Ok(result)
 }
@@ -386,6 +386,7 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
 fn recognize_part(
     part: &Part,
     source_brep: Option<&BRepTopology>,
+    unit_scale_to_mm: f64,
     mut diagnostics: Vec<String>,
 ) -> Result<BRepRecognition, String> {
     let evidence = quiddity::evidence_with(
@@ -482,7 +483,13 @@ fn recognize_part(
             });
         }
     }
-    derive_cross_face_relations(&mut result.features);
+    let axis_line_tolerance_mm = source_brep.map(|brep| {
+        brep.faces.iter().map(|face| face.tolerance)
+            .chain(brep.edges.iter().map(|edge| edge.tolerance))
+            .filter(|tolerance| tolerance.is_finite() && *tolerance > 0.0)
+            .fold(1.0e-3_f64, f64::max) * unit_scale_to_mm
+    }).unwrap_or(1.0e-3).clamp(1.0e-3, 5.0e-2);
+    derive_cross_face_relations(&mut result.features, axis_line_tolerance_mm);
 
     if !evidence.rejected_candidates.is_empty() {
         result.diagnostics.push(format!(
@@ -769,13 +776,17 @@ fn hole_axis_line(feature: &RecognizedFeature) -> Option<([f64; 3], [f64; 3])> {
 fn same_axis_line(
     a: ([f64; 3], [f64; 3]),
     b: ([f64; 3], [f64; 3]),
+    linear_tolerance_mm: f64,
 ) -> bool {
     vector_dot(a.1, b.1).abs() >= 1.0 - 1.0e-6
         && vector_dot(vector_cross(vector_sub(b.0, a.0), a.1),
-            vector_cross(vector_sub(b.0, a.0), a.1)).sqrt() <= 1.0e-3
+            vector_cross(vector_sub(b.0, a.0), a.1)).sqrt() <= linear_tolerance_mm
 }
 
-fn derive_cross_face_relations(features: &mut [RecognizedFeature]) {
+fn derive_cross_face_relations(
+    features: &mut [RecognizedFeature],
+    linear_tolerance_mm: f64,
+) {
     // Coaxial holes are grouped by their complete axis line, not by parallel direction alone.
     let holes: Vec<_> = features.iter().enumerate()
         .filter(|(_, feature)| feature.family == "holes")
@@ -785,7 +796,7 @@ fn derive_cross_face_relations(features: &mut [RecognizedFeature]) {
     while let Some(first) = ungrouped.pop_first() {
         let Some((_, first_line)) = holes.iter().find(|(index, _)| *index == first) else { continue };
         let members = holes.iter().filter_map(|(index, line)| {
-            (*index == first || (ungrouped.contains(index) && same_axis_line(*first_line, *line)))
+            (*index == first || (ungrouped.contains(index) && same_axis_line(*first_line, *line, linear_tolerance_mm)))
                 .then_some(*index)
         }).collect::<Vec<_>>();
         if members.len() < 2 { continue; }
@@ -795,7 +806,7 @@ fn derive_cross_face_relations(features: &mut [RecognizedFeature]) {
             features[*index].relations.push(FeatureRelation {
                 kind: FeatureRelationKind::CoaxialHoleAxis,
                 related_feature_indices: related,
-                detail: format!("{} 个已接受孔特征的轴线重合；线距容差 0.001 mm。", members.len()),
+                detail: format!("{} 个已接受孔特征的轴线重合；线距容差 {:.4} mm。", members.len(), linear_tolerance_mm),
             });
         }
     }
@@ -1883,7 +1894,7 @@ mod tests {
                 "axis": [0.0, 0.0, 1.0], "location": [10.01, 20.0, 0.0]
             })),
         ];
-        derive_cross_face_relations(&mut features);
+        derive_cross_face_relations(&mut features, 1.0e-3);
         assert!(features[0].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
         assert!(features[1].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
         assert!(!features[2].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
