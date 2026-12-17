@@ -589,6 +589,44 @@ fn keyseat_candidates(b:&BRepTopology,g:&BrepAag,seeds:&[RecessFloorCandidate],s
     out
 }
 
+
+/// Enrich only with independently mapped OCCT evidence for the exact host
+/// face. In particular, a coaxial neighbouring shaft is not sufficient.
+/// Interrupted cylindrical faces may have no native segment record.
+pub fn reconcile_keyseat_hosts(g:&BrepAag,records:&mut Vec<SupportingEvidenceRecord>,
+    native:&[SupportingEvidenceRecord],offset:usize){
+    records.retain_mut(|r|{
+        if r.family!="native_axial_keyseat_candidate"{return true;}
+        let [host]=r.host_faces.as_slice()else{return false;};
+        let Some(index)=g.face_index(*host)else{return false;};
+        if r.host_face_indices.as_slice()!=[index]{return false;}
+        let mut external=false;let mut internal=false;
+        let Some(radius)=r.record["host_radius_mm"].as_f64()else{return false;};
+        for n in native{
+            if n.defining_faces.as_slice()!=[*host]||n.defining_face_indices.as_slice()!=[index]||
+                n.record["backend"].as_str()!=Some("OCCT"){continue;}
+            if !matches!(n.family.as_str(),"native_bore_wall"|"native_shaft_wall"){continue;}
+            let (Some(diameter),Some(tol))=(n.record["diameter_mm"].as_f64(),n.record["tolerance_mm"].as_f64())else{continue;};
+            if !tol.is_finite()||tol<=0.||tol>=radius*0.005||!near(diameter*0.5,radius,tol*4.){continue;}
+            if n.family=="native_bore_wall"{internal=true;}else{external=true;}
+        }
+        // A positively identified bore or a conflicting material classification
+        // is not an external keyseat. Missing evidence is not a rejection.
+        if internal{return false;}
+        if external{
+            r.record["external_material_verified"]=serde_json::Value::Bool(true);
+            r.record["host_material_source"]=serde_json::Value::String("OCCT_same_source_face".into());
+            r.record["scope"]=serde_json::Value::String("centered axial recess on independently classified external cylindrical host; full end geometry and keyway function remain unresolved".into());
+        }
+        true
+    });
+    let mut keyseat_count=0;
+    for (i,r) in records.iter_mut().enumerate(){
+        r.evidence_index=offset+i;
+        if r.family=="native_axial_keyseat_candidate"{r.family_record_index=keyseat_count;keyseat_count+=1;}
+    }
+}
+
 fn same(a:&Verified,b:&Verified)->bool{
     a.kind==b.kind&&a.floor==b.floor&&a.walls==b.walls&&a.hosts==b.hosts&&
         a.floor_rims==b.floor_rims&&a.top_rims==b.top_rims&&
@@ -664,6 +702,33 @@ mod tests{
         let c=RecessFloorCandidate{floor:TopologyId(1),walls:[TopologyId(2),TopologyId(3)],
             rims:[g.shared_edges(TopologyId(1),TopologyId(2))[0],g.shared_edges(TopologyId(1),TopologyId(3))[0]],width:4.,common_length:8.};
         (brep,g,c)
+    }
+    #[test]
+    fn keyseat_host_reconciliation_requires_exact_native_source(){
+        let (mut b,g,c)=fixture(Kind::Pocket);
+        let radius=20_f64.sqrt();
+        b.faces.iter_mut().find(|f|f.id==TopologyId(6)).unwrap().surface=
+            SurfaceGeometry::Cylinder{origin:Point3([2.,0.,-1.]),axis:Direction3([0.,1.,0.]),radius};
+        let mut g2=BrepAag::index(&b).unwrap();g2.set_dihedrals(g.dihedrals(),DihedralSource::Occt);
+        let rec=keyseat_candidates(&b,&g2,&[c],1.,0);
+        assert_eq!(rec.len(),1);
+        let mut wall=rec[0].clone();
+        wall.family="native_shaft_wall".into();
+        wall.defining_faces=rec[0].host_faces.clone();
+        wall.defining_face_indices=rec[0].host_face_indices.clone();
+        wall.record=serde_json::json!({"backend":"OCCT","diameter_mm":2.*radius,"tolerance_mm":1e-7});
+        let mut result=rec.clone();
+        reconcile_keyseat_hosts(&g2,&mut result,&[wall.clone()],3);
+        assert_eq!(result[0].record["external_material_verified"].as_bool(),Some(true));
+        assert_eq!(result[0].evidence_index,3);
+        wall.family="native_bore_wall".into();
+        let mut result=rec.clone();
+        reconcile_keyseat_hosts(&g2,&mut result,&[wall.clone()],0);
+        assert!(result.is_empty());
+        wall.defining_faces=vec![TopologyId(14)];
+        let mut result=rec;
+        reconcile_keyseat_hosts(&g2,&mut result,&[wall],0);
+        assert_eq!(result[0].record["external_material_verified"].as_bool(),Some(false));
     }
     #[test]
     fn keyseat_flat_end_requires_physical_arc_and_concave_corner(){
