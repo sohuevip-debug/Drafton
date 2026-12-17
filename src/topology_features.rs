@@ -23,6 +23,7 @@ pub enum TopoGeomFeatureKind {
     ClosedWire,
     OpenWire,
     BoundaryEdge,
+    ManifoldEdge,
     NonManifoldEdge,
 }
 
@@ -47,6 +48,7 @@ impl TopoGeomFeatureKind {
             Self::ClosedWire => "闭合 Wire",
             Self::OpenWire => "开放 Wire",
             Self::BoundaryEdge => "边界边",
+            Self::ManifoldEdge => "二流形邻接边",
             Self::NonManifoldEdge => "非流形边",
         }
     }
@@ -59,7 +61,7 @@ impl TopoGeomFeatureKind {
             | Self::OtherCurveEdge => "曲线类型",
             Self::OuterLoop | Self::InnerLoop | Self::OpenLoop
             | Self::ClosedWire | Self::OpenWire => "边界与轮廓",
-            Self::BoundaryEdge | Self::NonManifoldEdge => "拓扑连接",
+            Self::BoundaryEdge | Self::ManifoldEdge | Self::NonManifoldEdge => "拓扑连接",
         }
     }
 }
@@ -155,6 +157,18 @@ pub fn recognize_topology_features(brep: &BRepTopology) -> Vec<TopoGeomFeature> 
                 entity_kind: "Edge",
                 detail: "仅关联一个 Face，是开放壳边界候选".into(),
             }),
+            2 => {
+                let adjacent_faces = brep.edge_incidence().into_iter()
+                    .find(|incidence| incidence.edge == edge.id)
+                    .map(|incidence| incidence.faces.into_iter().map(|face| face.0.to_string()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                features.push(TopoGeomFeature {
+                    kind: TopoGeomFeatureKind::ManifoldEdge,
+                    entity_id: edge.id,
+                    entity_kind: "Edge",
+                    detail: format!("连接两个 Face：{}", adjacent_faces.join(", ")),
+                });
+            }
             n if n > 2 => features.push(TopoGeomFeature {
                 kind: TopoGeomFeatureKind::NonManifoldEdge,
                 entity_id: edge.id,
