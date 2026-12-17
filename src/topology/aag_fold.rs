@@ -43,8 +43,8 @@ impl JunctionEvidence{
             .chain(self.hosts.iter().copied()).collect();
         TopoGeomFeature{kind:TopoGeomFeatureKind::TransitionJunctionCandidate,
             entity_id:anchor,entity_kind:"Face",related_entity_ids:related,
-            detail:format!("三宿主过渡面交汇候选：{} 个面，{} 个角部补片，{} 条内部接缝，{} 条真实闭合边界；源边 {:?}；仅拓扑证据，不抑制原始面、不生成虚拟边",
-                self.members.len(),self.corner_patches.len(),
+            detail:format!("三宿主过渡面交汇候选：{} 个面，{} 个角部补片，{} 组宿主接触，{} 条内部接缝，{} 条真实闭合边界；源边 {:?}；仅拓扑证据，不抑制原始面、不生成虚拟边",
+                self.members.len(),self.corner_patches.len(),self.host_contacts.len(),
                 self.internal_seams.iter().map(|c|c.edges.len()).sum::<usize>(),
                 self.boundary_edges.len(),self.boundary_edges.iter().map(|id|id.0).collect::<Vec<_>>())}
     }
@@ -84,6 +84,7 @@ fn key(a:TopologyId,b:TopologyId)->(TopologyId,TopologyId){(a.min(b),a.max(b))}
 
 impl FoldedAag{
     /// Use only native transition candidates before legacy evidence is appended.
+    #[cfg(test)]
     pub fn from_native_transitions(base:Arc<BrepAag>,features:&[TopoGeomFeature])->Self{
         Self::build(base,features,Vec::new())
     }
@@ -172,6 +173,7 @@ impl FoldedAag{
         }
         result
     }
+    #[cfg(test)]
     pub fn components(&self,allowed:&BTreeSet<TopologyId>,include_inferred:bool)->Vec<Vec<TopologyId>>{
         let mut seen=BTreeSet::new();let mut result=Vec::new();
         for &start in allowed{
@@ -415,6 +417,7 @@ pub(crate) fn patch_vertex_fans(b:&BRepTopology,g:&BrepAag,members:&BTreeSet<Top
 /// Report bounded three-host transition junctions without hiding any face.
 /// Native candidate labels are necessary but not sufficient: verify each
 /// source wire, ownership, internal seams, disk boundary and host chains.
+#[cfg(test)]
 pub fn junction_candidates(b:&BRepTopology,g:&BrepAag,features:&[TopoGeomFeature])->Vec<TopoGeomFeature>{
     junction_evidence(b,g,features).iter().map(JunctionEvidence::feature).collect()
 }

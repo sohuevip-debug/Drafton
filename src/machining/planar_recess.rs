@@ -164,7 +164,7 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
     // independent of geometric carrier normal orientation.
     let first=rectangle(b,g,walls[0]?,origin,[y,f.normal],t)?;
     let z=if near(first.bounds[1][0],0.,t)&&first.bounds[1][1]>100.*t{f.normal}
-        else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]<-100.*t{f.normal.map(|v|-v)}
+        else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]< -100.*t{f.normal.map(|v|-v)}
         else{return None;};
     let depth=first.bounds[1][1]-first.bounds[1][0];
     if !depth.is_finite()||depth<=100.*t||t>=depth*0.005{return None;}
@@ -294,7 +294,7 @@ fn polygon_outer(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool,with_is
     if walls.iter().copied().collect::<BTreeSet<_>>().len()!=count{return None;}
     let first=rectangle(b,g,walls[0],verts[0],[dirs[0],f.normal],t)?;
     let z=if near(first.bounds[1][0],0.,t)&&first.bounds[1][1]>100.*t{f.normal}
-        else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]<-100.*t{f.normal.map(|x|-x)}else{return None;};
+        else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]< -100.*t{f.normal.map(|x|-x)}else{return None;};
     let depth=first.bounds[1][1]-first.bounds[1][0];
     if !depth.is_finite()||depth<=200.*t{return None;}
     let mut top=Vec::new();let mut host=None;
@@ -1162,6 +1162,7 @@ fn folded_pocket_record(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fo
 
 // The folded graph supplies adjacency only. Physical contact edges on both
 // hosts must still support the same straight longitudinal interval.
+#[cfg(test)]
 pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,scale:f64)
     ->Vec<crate::topology::topology_features::TopoGeomFeature>{
     folded_candidates_with_records(b,g,fold,scale,0).0
