@@ -112,6 +112,7 @@ pub fn family_label(family: &str) -> &str {
         "native_convex_polygon_pocket" => "OCCT/AAG 封闭凸多边形型腔",
         "native_rectangular_pocket" => "OCCT/AAG 封闭矩形型腔",
         "native_rounded_blind_end_slot_candidate" => "OCCT/AAG 单圆端开放槽候选（圆弧方向未复核）",
+        "native_rounded_through_slot_candidate" => "OCCT/AAG 圆端无底贯通槽候选（圆弧方向未复核）",
         "native_rounded_pocket_candidate" => "OCCT/AAG 双圆端型腔候选（圆弧方向未复核）",
         "native_annular_recess" => "OCCT 矩形环槽几何证据",
         "native_external_taper" => "OCCT 外圆锥过渡证据",
