@@ -3642,6 +3642,11 @@ impl MyCadApp {
                                                         }
                                                     }
                                                 });
+                                                if let (Some(w),Some(l),Some(d))=(evidence.record.get("width_mm").and_then(|v|v.as_f64()),
+                                                    evidence.record.get("axial_span_mm").and_then(|v|v.as_f64()),evidence.record.get("depth_mm").and_then(|v|v.as_f64())){
+                                                    ui.label(format!("宽 {w:.4} × 长 {l:.4} × 深 {d:.4} mm"));
+                                                    if let Some(n)=evidence.record.get("open_end_count").and_then(|v|v.as_u64()){ui.label(format!("开放端：{n}"));}
+                                                }
                                                 if let (Some(d), Some(l)) = (evidence.record.get("diameter_mm").and_then(|v| v.as_f64()),
                                                     evidence.record.get("axial_span_mm").and_then(|v| v.as_f64())) {
                                                     let kind = match evidence.record.get("bore_kind").and_then(|v|v.as_str()) {
@@ -3674,11 +3679,6 @@ impl MyCadApp {
                                                     if let (Some(depth),Some(angle))=(evidence.record.get("bottom_depth_mm").and_then(|v|v.as_f64()),
                                                         evidence.record.get("bottom_angle_deg").and_then(|v|v.as_f64())) {
                                                         ui.label(format!("锥底深度 {depth:.4} mm，锥底夹角 {angle:.3}°"));
-                                                    }
-                                                    if let (Some(w),Some(l),Some(d))=(evidence.record.get("width_mm").and_then(|v|v.as_f64()),
-                                                        evidence.record.get("axial_span_mm").and_then(|v|v.as_f64()),evidence.record.get("depth_mm").and_then(|v|v.as_f64())){
-                                                        ui.label(format!("宽 {w:.4} × 长 {l:.4} × 深 {d:.4} mm"));
-                                                        if let Some(n)=evidence.record.get("open_end_count").and_then(|v|v.as_u64()){ui.label(format!("开放端：{n}"));}
                                                     }
                                                     if let (Some(depth),Some(flank))=(evidence.record.get("radial_depth_mm").and_then(|v|v.as_f64()),
                                                         evidence.record.get("flank_diameter_mm").and_then(|v|v.as_f64())) {

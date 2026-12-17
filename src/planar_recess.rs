@@ -194,10 +194,12 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
     if top_rims.iter().copied().collect::<BTreeSet<_>>().len()!=wall_ids.len(){return None;}
     match kind{
         Kind::Pocket=>{
-            if hosts.len()!=1||!exact_inner(b,g,*hosts.iter().next()?,&top_rims){return None;}
+            if hosts.len()!=1{return None;}
+            let host=*hosts.iter().next()?;
+            if !g.nodes().get(&host)?.trim.has_one_closed_outer()||!exact_inner(b,g,host,&top_rims){return None;}
         }
         _=>{
-            if tops.iter().any(|&(host,e)|!wire_contains(b,g,host,e,WireRole::Outer)){return None;}
+            if tops.iter().any(|&(host,e)|!g.nodes()[&host].trim.has_one_closed_outer()||!wire_contains(b,g,host,e,WireRole::Outer)){return None;}
         }
     }
     hosts.extend(opening_faces.iter().copied());
