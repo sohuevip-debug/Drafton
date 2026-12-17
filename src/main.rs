@@ -2546,6 +2546,9 @@ impl MyCadApp {
                             let folded_aag=if graph.source()==brep_aag::DihedralSource::Occt{
                                 Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
                             }else{None};
+                            if let Some(fold)=folded_aag.as_ref(){
+                                topo_features.extend(planar_recess::folded_candidates(brep,&graph,fold,unit_scale));
+                            }
                             topo_features.extend(recess_candidates.iter().cloned());
                             topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
@@ -2602,6 +2605,9 @@ impl MyCadApp {
                             let folded_aag=if graph.source()==brep_aag::DihedralSource::Occt{
                                 Some(Arc::new(aag_fold::FoldedAag::from_native_transitions(graph.clone(),&topo_features)))
                             }else{None};
+                            if let Some(fold)=folded_aag.as_ref(){
+                                topo_features.extend(planar_recess::folded_candidates(brep,&graph,fold,unit_scale));
+                            }
                             topo_features.extend(recess_candidates.iter().cloned());
                             let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
                             let native_evidence = Arc::new(native_evidence);
