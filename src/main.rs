@@ -2078,16 +2078,11 @@ impl MyCadApp {
                         ));
                         continue;
                     };
-                    let adjacency = match feature_recognition::classify_brep_adjacencies(brep, unit_scale) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            diagnostics.push(format!("Geometry {}：逐边二面角判定未完成：{error}", geometry_id.0));
-                            std::collections::BTreeMap::new()
-                        }
-                    };
-                    let mut topo_features = topology_features::recognize_topology_features(brep, &adjacency);
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
+                            let mut topo_features = topology_features::recognize_topology_features(
+                                brep, &recognition.edge_adjacencies,
+                            );
                             topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
@@ -2113,6 +2108,14 @@ impl MyCadApp {
                         }
                         Err(error) => {
                             diagnostics.push(format!("Geometry {}：{error}", geometry_id.0));
+                            let adjacency = match feature_recognition::classify_brep_adjacencies(brep, unit_scale) {
+                                Ok(value) => value,
+                                Err(adjacency_error) => {
+                                    diagnostics.push(format!("Geometry {}：逐边二面角判定未完成：{adjacency_error}", geometry_id.0));
+                                    std::collections::BTreeMap::new()
+                                }
+                            };
+                            let topo_features = topology_features::recognize_topology_features(brep, &adjacency);
                             let summary = feature_recognition::analyze_topology_only(brep);
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
