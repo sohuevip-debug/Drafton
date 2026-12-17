@@ -3330,7 +3330,11 @@ impl MyCadApp {
             if !transform.is_finite() {
                 continue;
             }
-            let tessellation = cadrum::Tessellation::default();
+            let tessellation = cadrum::Tessellation {
+                deflection_linear: 0.001,
+                deflection_angular: 0.12,
+                relative_linear: true,
+            };
             for solid in solids {
                 for edge in solid.iter_edge() {
                     if !edge_ids.contains(&edge.id()) {
