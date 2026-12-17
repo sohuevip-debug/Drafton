@@ -3304,7 +3304,6 @@ impl MyCadApp {
         &self,
         model_index: usize,
         lines: &mut Vec<GpuVertex>,
-        original_bounds: Option<(DVec3, DVec3)>,
     ) {
         for ((highlight_model, geometry_id), edge_ids) in &self.feature_highlight_edge_ids {
             if *highlight_model != model_index || edge_ids.is_empty() {
@@ -3323,7 +3322,6 @@ impl MyCadApp {
             if !transform.is_finite() {
                 continue;
             }
-            let explosion = self.explosion_offset(model_index, original_bounds);
             let tessellation = cadrum::Tessellation::default();
             for solid in solids {
                 for edge in solid.iter_edge() {
@@ -3332,8 +3330,8 @@ impl MyCadApp {
                     }
                     let points = edge.approximation_segments(tessellation);
                     for pair in points.windows(2) {
-                        let a = transform.transform_point3(pair[0]) + explosion;
-                        let b = transform.transform_point3(pair[1]) + explosion;
+                        let a = transform.transform_point3(pair[0]);
+                        let b = transform.transform_point3(pair[1]);
                         if !a.is_finite() || !b.is_finite() || a.distance_squared(b) <= 1.0e-24 {
                             continue;
                         }
@@ -3420,7 +3418,7 @@ impl MyCadApp {
                 (Vec::new(), Vec::new())
             };
             if visible && self.feature_highlight_edge_ids.keys().any(|(index, _)| *index == model_index) {
-                self.append_feature_edge_highlights(model_index, &mut lines, original_bounds);
+                self.append_feature_edge_highlights(model_index, &mut lines);
             }
             self.model_vertex_cache[model_index] = (triangles, lines);
             let offset = self.explosion_offset(model_index, original_bounds);
