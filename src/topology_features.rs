@@ -43,6 +43,10 @@ pub enum TopoGeomFeatureKind {
     CoplanarFaces,
     ParallelFaces,
     PerpendicularFaces,
+    ParallelAxes,
+    PerpendicularAxes,
+    AxisParallelToPlane,
+    AxisNormalToPlane,
     FilletTransitionFace,
     ChamferTransitionFace,
     VerifiedFilletFace,
@@ -86,6 +90,10 @@ impl TopoGeomFeatureKind {
             Self::CoplanarFaces => "共面",
             Self::ParallelFaces => "平行面",
             Self::PerpendicularFaces => "垂直面",
+            Self::ParallelAxes => "平行轴线",
+            Self::PerpendicularAxes => "垂直相交轴线",
+            Self::AxisParallelToPlane => "轴线平行于平面",
+            Self::AxisNormalToPlane => "轴线垂直于平面",
             Self::FilletTransitionFace => "圆角过渡面候选",
             Self::ChamferTransitionFace => "倒角过渡面候选",
             Self::VerifiedFilletFace => "已验证圆角面组",
@@ -107,7 +115,8 @@ impl TopoGeomFeatureKind {
             | Self::ConvexEdge | Self::ConcaveEdge | Self::SmoothEdge
             | Self::UnknownDihedralEdge => "面邻接与二面角",
             Self::CoaxialFaces | Self::CoplanarFaces | Self::ParallelFaces
-            | Self::PerpendicularFaces => "几何关系",
+            | Self::PerpendicularFaces | Self::ParallelAxes | Self::PerpendicularAxes
+            | Self::AxisParallelToPlane | Self::AxisNormalToPlane => "几何关系",
             Self::FilletTransitionFace | Self::ChamferTransitionFace
             | Self::VerifiedFilletFace | Self::VerifiedChamferFace => "过渡特征",
         }
@@ -185,6 +194,15 @@ fn axis_offset(a: AxisLine, b: AxisLine) -> f64 {
     length(cross(sub(b.origin, a.origin), a.direction))
 }
 
+fn axis_line_distance(a: AxisLine, b: AxisLine) -> Option<f64> {
+    let cross_direction = cross(a.direction, b.direction);
+    let denominator = length(cross_direction);
+    if !denominator.is_finite() || denominator <= 1.0e-12 {
+        return Some(axis_offset(a, b));
+    }
+    Some(dot(sub(b.origin, a.origin), cross_direction).abs() / denominator)
+}
+
 fn classify_face_relation(
     id_a: TopologyId,
     id_b: TopologyId,
@@ -198,15 +216,31 @@ fn classify_face_relation(
     let mut detail = String::new();
 
     if let (Some(axis_a), Some(axis_b)) = (surface_axis(&a.surface), surface_axis(&b.surface)) {
-        if parallel(axis_a.direction, axis_b.direction, angular_tol)
-            && axis_offset(axis_a, axis_b) <= linear_tol {
-            relation = Some(TopoGeomFeatureKind::CoaxialFaces);
-            detail = format!(
-                "Face {} 与 Face {} 的解析轴线重合；位置容差 {:.3e}",
-                id_a.0, id_b.0, linear_tol,
-            );
+        let alignment = dot(axis_a.direction, axis_b.direction).abs();
+        if parallel(axis_a.direction, axis_b.direction, angular_tol) {
+            let distance = axis_offset(axis_a, axis_b);
+            if distance <= linear_tol {
+                relation = Some(TopoGeomFeatureKind::CoaxialFaces);
+                detail = format!(
+                    "Face {} 与 Face {} 的解析轴线重合；线距 {:.3e} ≤ {:.3e}",
+                    id_a.0, id_b.0, distance, linear_tol,
+                );
+            } else {
+                relation = Some(TopoGeomFeatureKind::ParallelAxes);
+                detail = format!("两解析曲面轴线平行但不重合；线距 {:.6}", distance);
+            }
+        } else if alignment <= angular_tol {
+            let distance = axis_line_distance(axis_a, axis_b)?;
+            if distance <= linear_tol {
+                relation = Some(TopoGeomFeatureKind::PerpendicularAxes);
+                detail = format!(
+                    "两解析曲面轴线近似垂直且相交；最短距离 {:.3e} ≤ {:.3e}",
+                    distance, linear_tol,
+                );
+            }
         }
     }
+
     if relation.is_none() {
         if let (Some(plane_a), Some(plane_b)) = (surface_plane(&a.surface), surface_plane(&b.surface)) {
             if parallel(plane_a.normal, plane_b.normal, angular_tol) {
@@ -228,16 +262,11 @@ fn classify_face_relation(
         ) {
             let alignment = dot(plane.normal, axis.direction).abs();
             if alignment <= angular_tol {
-                relation = Some(TopoGeomFeatureKind::ParallelFaces);
-                detail = "平面与解析曲面轴线平行".into();
+                relation = Some(TopoGeomFeatureKind::AxisParallelToPlane);
+                detail = "解析曲面轴线平行于平面".into();
             } else if (alignment - 1.0).abs() <= angular_tol {
-                relation = Some(TopoGeomFeatureKind::PerpendicularFaces);
-                detail = "平面法向与解析曲面轴线平行".into();
-            }
-        } else if let (Some(axis_a), Some(axis_b)) = (surface_axis(&a.surface), surface_axis(&b.surface)) {
-            if parallel(axis_a.direction, axis_b.direction, angular_tol) {
-                relation = Some(TopoGeomFeatureKind::ParallelFaces);
-                detail = "两解析曲面的轴线平行".into();
+                relation = Some(TopoGeomFeatureKind::AxisNormalToPlane);
+                detail = "解析曲面轴线垂直于平面".into();
             }
         }
     }
@@ -786,6 +815,82 @@ mod tests {
             },
         ];
         assert!(recognize_topology_features_checked(&brep, &BTreeMap::new()).is_err());
+    }
+
+    fn analytic_face(id: u64, surface: SurfaceGeometry) -> cad_ir::topology::BRepFace {
+        cad_ir::topology::BRepFace {
+            id: TopologyId(id),
+            wires: Vec::new(),
+            wire_roles: Vec::new(),
+            edge_curves: Vec::new(),
+            uv_bounds: None,
+            u_periodic: false,
+            v_periodic: false,
+            surface,
+            orientation: cad_ir::topology::Orientation::Forward,
+            tolerance: 1.0e-7,
+            material_index: None,
+        }
+    }
+
+    #[test]
+    fn analytic_axis_and_plane_relations_use_geometrically_correct_labels() {
+        use cad_ir::topology::{Direction3, Point3};
+
+        let z_axis = SurfaceGeometry::Cylinder {
+            origin: Point3([0.0, 0.0, 0.0]),
+            axis: Direction3([0.0, 0.0, 1.0]),
+            radius: 5.0,
+        };
+        let parallel_axis = SurfaceGeometry::Cylinder {
+            origin: Point3([10.0, 0.0, 0.0]),
+            axis: Direction3([0.0, 0.0, 1.0]),
+            radius: 2.0,
+        };
+        let perpendicular_axis = SurfaceGeometry::Cylinder {
+            origin: Point3([0.0, 0.0, 0.0]),
+            axis: Direction3([1.0, 0.0, 0.0]),
+            radius: 2.0,
+        };
+        let parallel_relation = classify_face_relation(
+            TopologyId(1), TopologyId(2),
+            &analytic_face(1, z_axis.clone()),
+            &analytic_face(2, parallel_axis),
+            true,
+        ).unwrap();
+        assert_eq!(parallel_relation.kind, TopoGeomFeatureKind::ParallelAxes);
+
+        let perpendicular_relation = classify_face_relation(
+            TopologyId(1), TopologyId(3),
+            &analytic_face(1, z_axis.clone()),
+            &analytic_face(3, perpendicular_axis),
+            true,
+        ).unwrap();
+        assert_eq!(perpendicular_relation.kind, TopoGeomFeatureKind::PerpendicularAxes);
+
+        let plane_parallel_to_axis = SurfaceGeometry::Plane {
+            origin: Point3([0.0, 0.0, 0.0]),
+            normal: Direction3([1.0, 0.0, 0.0]),
+        };
+        let plane_normal_to_axis = SurfaceGeometry::Plane {
+            origin: Point3([0.0, 0.0, 0.0]),
+            normal: Direction3([0.0, 0.0, 1.0]),
+        };
+        let relation = classify_face_relation(
+            TopologyId(1), TopologyId(4),
+            &analytic_face(1, z_axis.clone()),
+            &analytic_face(4, plane_parallel_to_axis),
+            true,
+        ).unwrap();
+        assert_eq!(relation.kind, TopoGeomFeatureKind::AxisParallelToPlane);
+
+        let relation = classify_face_relation(
+            TopologyId(1), TopologyId(5),
+            &analytic_face(1, z_axis),
+            &analytic_face(5, plane_normal_to_axis),
+            true,
+        ).unwrap();
+        assert_eq!(relation.kind, TopoGeomFeatureKind::AxisNormalToPlane);
     }
 
     #[test]
