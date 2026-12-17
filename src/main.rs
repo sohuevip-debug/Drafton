@@ -2936,7 +2936,7 @@ impl MyCadApp {
                                         };
                                         if let Some(path) = rfd::FileDialog::new()
                                             .add_filter("SVG 工程图", &["svg"])
-                                            .set_file_name(format!("geometry_{}.svg", topology.geometry_id.map_or(0, |id| id.0)))
+                                            .set_file_name(&format!("geometry_{}.svg", topology.geometry_id.map_or(0, |id| id.0)))
                                             .save_file()
                                         {
                                             drawing_export_message = Some(match sheet.to_svg(1600, 1100)
