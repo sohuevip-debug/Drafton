@@ -35,6 +35,9 @@ cad-ir = { workspace = true }
 cad-ir-consumer = { path = "cad-ir-consumer" }
 # Draftwright's B-Rep manufacturing-feature recogniser; CLI/presentation features are not needed.
 quiddity = { version = "=0.7.3", default-features = false }
+# Use the same exact B-rep projection kernel as Draftwright; source origins are retained
+# so every projected curve can be mapped back to a CAD-IR Edge or Face.
+haecceity = { version = "=0.7.3" }
 serde_json = "1"
 
 [patch.crates-io]
