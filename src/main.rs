@@ -538,6 +538,7 @@ struct ModelGeometryTopology {
     model_index: usize,
     geometry_id: Option<cad_ir::GeometryId>,
     summary: feature_recognition::GeometryTopologySummary,
+    aag: Option<Arc<brep_aag::BrepAag>>,
     topo_features: Vec<topology_features::TopoGeomFeature>,
     supporting_evidence: Arc<Vec<feature_recognition::SupportingEvidenceRecord>>,
     projection_views: Arc<Vec<ModelProjectionView>>,
@@ -1549,6 +1550,7 @@ struct MyCadApp {
     ir_exact_geometries: Vec<ConsumedExactGeometry>,
     feature_results: Vec<ModelRecognizedFeature>,
     geometry_topology_results: Vec<ModelGeometryTopology>,
+    aag_document: Option<Arc<Document>>,
     feature_diagnostics: Vec<String>,
     feature_status: String,
     feature_running: bool,
@@ -1635,6 +1637,7 @@ impl MyCadApp {
             ir_exact_geometries: Vec::new(),
             feature_results: Vec::new(),
             geometry_topology_results: Vec::new(),
+            aag_document: None,
             feature_diagnostics: Vec::new(),
             feature_status: "尚未执行 B-Rep 特征识别".into(),
             feature_running: false,
@@ -2299,6 +2302,7 @@ impl MyCadApp {
 
 
     fn reset_feature_recognition(&mut self) {
+        self.aag_document=None;
         self.feature_receiver = None;
         self.feature_running = false;
         self.feature_results.clear();
@@ -2357,6 +2361,10 @@ impl MyCadApp {
             (geometry_id, models, scale)
         }).collect();
         jobs.sort_by_key(|(geometry_id, _, _)| geometry_id.0);
+        let cached_aags:std::collections::HashMap<_,_>=if self.aag_document.as_ref().is_some_and(|old|Arc::ptr_eq(old,&document)){
+            self.geometry_topology_results.iter().filter_map(|r|Some((r.geometry_id?,r.aag.clone()?))).collect()
+        }else{std::collections::HashMap::new()};
+        self.aag_document=Some(document.clone());
 
         self.feature_results.clear();
         self.geometry_topology_results.clear();
@@ -2400,24 +2408,22 @@ impl MyCadApp {
                             continue;
                         }
                     };
+                    let mut graph=if let Some(cached)=cached_aags.get(&geometry_id){cached.clone()}else{
+                        match brep_aag::BrepAag::build(brep){Ok(graph)=>Arc::new(graph),Err(error)=>{
+                            diagnostics.push(format!("Geometry {}：AAG 构建拒绝无效拓扑：{error}",geometry_id.0));continue;
+                        }}
+                    };
                     let Some(unit_scale) = unit_scale else {
-                        let summary = feature_recognition::analyze_topology_only(brep);
-                        let topo_features = match topology_features::recognize_topology_features_checked(
-                            brep, &std::collections::BTreeMap::new(),
-                        ) {
-                            Ok(features) => features,
-                            Err(error) => {
-                                diagnostics.push(format!(
-                                    "Geometry {}：拓扑几何识别拒绝无效 B-Rep：{error}",
-                                    geometry_id.0,
-                                ));
-                                Vec::new()
-                            }
-                        };
+                        if graph.source()!=brep_aag::DihedralSource::Unclassified{
+                            Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
+                        }
+                        let summary=feature_recognition::summarize_aag_topology(brep,&graph);
+                        let topo_features=topology_features::recognize_with_aag(brep,&graph);
                         for model_index in model_indices {
                             topology_results.push(ModelGeometryTopology {
                                 model_index,
                                 geometry_id: Some(geometry_id),
+                                    aag: Some(graph.clone()),
                                 summary: summary.clone(),
                                 topo_features: topo_features.clone(),
                                 supporting_evidence: Arc::new(Vec::new()),
@@ -2437,7 +2443,9 @@ impl MyCadApp {
                     let projection_views = project_geometry_views(
                         brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
                     );
-                    let native_adjacency = native_hlr.and_then(|native| {
+                    let native_adjacency = if graph.source()==brep_aag::DihedralSource::Occt && native_hlr.is_some() {
+                        Some(graph.dihedrals().clone())
+                    }else{native_hlr.and_then(|native| {
                         match drawing_engine::classify_occt_adjacencies(&native.solids, &native.shells, &native.occt_edge_ids) {
                             Ok(value) => Some(value),
                             Err(error) => {
@@ -2445,9 +2453,12 @@ impl MyCadApp {
                                 None
                             }
                         }
-                    });
+                    })};
+                    if let Some(edges)=native_adjacency.as_ref(){
+                        if graph.source()!=brep_aag::DihedralSource::Occt{Arc::make_mut(&mut graph).set_dihedrals(edges,brep_aag::DihedralSource::Occt);}
+                    }
                     let native_evidence = native_hlr.map(|native| {
-                        match native_machining::cylindrical_evidence(brep, &native.solids, &native.occt_face_ids, unit_scale) {
+                        match native_machining::cylindrical_evidence_with_aag(brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
                             Ok(records) => records,
                             Err(error) => {
                                 diagnostics.push(format!("Geometry {}：OCCT 圆柱段识别失败：{error}", geometry_id.0));
@@ -2455,7 +2466,7 @@ impl MyCadApp {
                             }
                         }
                     }).unwrap_or_default();
-                    match feature_recognition::recognize_brep_with_adjacencies(brep, unit_scale, native_adjacency.as_ref()) {
+                    match feature_recognition::recognize_brep_with_aag(brep,&graph,unit_scale,native_adjacency.as_ref()) {
                         Ok(mut recognition) => {
                             let native_faces = native_evidence.iter().flat_map(|record| record.defining_faces.iter().copied())
                                 .collect::<std::collections::BTreeSet<_>>();
@@ -2492,18 +2503,8 @@ impl MyCadApp {
                                     .cloned().collect();
                             }
                             let projection_views = Arc::new(projection_views);
-                            let mut topo_features = match topology_features::recognize_topology_features_checked(
-                                brep, &recognition.edge_adjacencies,
-                            ) {
-                                Ok(features) => features,
-                                Err(error) => {
-                                    diagnostics.push(format!(
-                                        "Geometry {}：拓扑几何识别拒绝无效 B-Rep：{error}",
-                                        geometry_id.0,
-                                    ));
-                                    Vec::new()
-                                }
-                            };
+                            if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);}
+                            let mut topo_features=topology_features::recognize_with_aag(brep,&graph);
                             topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
@@ -2512,7 +2513,8 @@ impl MyCadApp {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,
                                     geometry_id: Some(geometry_id),
-                                    summary: recognition.topology.clone(),
+                                    aag: Some(graph.clone()),
+                                    summary: feature_recognition::summarize_aag_topology(brep,&graph),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: Arc::new(recognition.supporting_evidence.clone()),
                                     projection_views: projection_views.clone(),
@@ -2539,30 +2541,22 @@ impl MyCadApp {
                         Err(error) => {
                             let projection_views = Arc::new(projection_views);
                             diagnostics.push(format!("Geometry {}：{error}", geometry_id.0));
-                            let adjacency = match native_adjacency.clone().map(Ok).unwrap_or_else(|| feature_recognition::classify_brep_adjacencies(brep, unit_scale)) {
+                            let adjacency = match native_adjacency.clone().map(Ok).unwrap_or_else(|| feature_recognition::classify_brep_adjacencies_with_aag(brep,&graph,unit_scale)) {
                                 Ok(value) => value,
                                 Err(adjacency_error) => {
                                     diagnostics.push(format!("Geometry {}：逐边二面角判定未完成：{adjacency_error}", geometry_id.0));
                                     std::collections::BTreeMap::new()
                                 }
                             };
-                            let topo_features = match topology_features::recognize_topology_features_checked(brep, &adjacency) {
-                                Ok(features) => features,
-                                Err(topology_error) => {
-                                    diagnostics.push(format!(
-                                        "Geometry {}：拓扑几何识别拒绝无效 B-Rep：{topology_error}",
-                                        geometry_id.0,
-                                    ));
-                                    Vec::new()
-                                }
-                            };
-                            let mut summary = feature_recognition::analyze_topology_only(brep);
-                            feature_recognition::apply_native_adjacencies(brep, &mut summary, &adjacency);
+                            if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&adjacency,brep_aag::DihedralSource::Legacy);}
+                            let topo_features=topology_features::recognize_with_aag(brep,&graph);
+                            let summary=feature_recognition::summarize_aag_topology(brep,&graph);
                             let native_evidence = Arc::new(native_evidence);
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,
                                     geometry_id: Some(geometry_id),
+                                    aag: Some(graph.clone()),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: native_evidence.clone(),
@@ -2654,6 +2648,7 @@ impl MyCadApp {
                         topology_results.push(ModelGeometryTopology {
                             model_index: 0,
                             geometry_id: None,
+                            aag: None,
                             summary: recognition.topology.clone(),
                             topo_features: Vec::new(),
                             supporting_evidence: Arc::new(recognition.supporting_evidence.clone()),

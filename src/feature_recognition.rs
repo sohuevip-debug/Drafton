@@ -441,9 +441,14 @@ pub fn classify_brep_adjacencies(
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
         return Err("单位未确认，不能运行依赖几何公差的凸凹/相切判定。".into());
     }
-    let built = build_haecceity_part(brep, unit_scale_to_mm)?;
     let graph=BrepAag::build(brep)?;
-    Ok(classify_brep_adjacencies_from_part(&graph, &built.part))
+    classify_brep_adjacencies_with_aag(brep,&graph,unit_scale_to_mm)
+}
+pub fn classify_brep_adjacencies_with_aag(brep:&BRepTopology,graph:&BrepAag,unit_scale_to_mm:f64)
+    ->Result<BTreeMap<TopologyId,EdgeAdjacencyKind>,String>{
+    if !unit_scale_to_mm.is_finite()||unit_scale_to_mm<=0.0{return Err("Invalid B-Rep units".into());}
+    let built=build_haecceity_part(brep,unit_scale_to_mm)?;
+    Ok(classify_brep_adjacencies_from_part(graph,&built.part))
 }
 
 fn classify_brep_adjacencies_from_part(
@@ -1197,7 +1202,7 @@ fn transition_boundary_chains_with_aag(brep:&BRepTopology,graph:&BrepAag,treatme
             let shared = [a0, a1].into_iter().find(|vertex| *vertex == b0 || *vertex == b1);
             let Some(vertex) = shared else { unknown += 1; continue };
             junctions.push(vertex);
-            let (Some(first_edge), Some(second_edge)) = (edge_by_id.get(&pair[0]), edge_by_id.get(&pair[1])) else {
+            let (Some(first_edge), Some(second_edge)) = (graph.edge(brep,pair[0]), graph.edge(brep,pair[1])) else {
                 unknown += 1; continue;
             };
             let (Some(first_tangent), Some(second_tangent)) = (
@@ -1218,8 +1223,8 @@ fn transition_boundary_chains_with_aag(brep:&BRepTopology,graph:&BrepAag,treatme
             if let Some(vertex) = [a0, a1].into_iter().find(|vertex| *vertex == b0 || *vertex == b1) {
                 junctions.push(vertex);
                 let tangents = (
-                    boundary_outward_tangent_at_vertex(brep, edge_by_id[&first], vertex),
-                    boundary_outward_tangent_at_vertex(brep, edge_by_id[&last], vertex),
+                    graph.edge(brep,first).and_then(|e|boundary_outward_tangent_at_vertex(brep,e,vertex)),
+                    graph.edge(brep,last).and_then(|e|boundary_outward_tangent_at_vertex(brep,e,vertex)),
                 );
                 match tangents {
                     (Some(a), Some(b)) if 1.0 + vector_dot(a, b) <= 1.0e-5 => {},
