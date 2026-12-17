@@ -1995,6 +1995,14 @@ pub struct ProjectionCurveId {
     pub segment_index: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectionCurveClass {
+    Sharp,
+    Smooth,
+    Outline,
+    Other,
+}
+
 #[derive(Clone, Debug)]
 pub struct BRepProjectedCurve {
     pub id: ProjectionCurveId,
@@ -2002,7 +2010,7 @@ pub struct BRepProjectedCurve {
     /// Deterministic segment ordinal within one source entity and camera.
     pub segment_index: usize,
     pub visible: bool,
-    pub class: haecceity::hlr::Class,
+    pub class: ProjectionCurveClass,
     pub points: Vec<[f64; 2]>,
     pub exact: Option<haecceity::hlr::Exact>,
 }
@@ -2041,7 +2049,18 @@ fn project_part_view_with_source(
             source,
             segment_index: *segment_index,
             visible: piece.visible,
-            class: piece.class,
+            class: {
+                let label = format!("{:?}", piece.class).to_ascii_lowercase();
+                if label.contains("smooth") || label.contains("tangent") || label.contains("rg1") {
+                    ProjectionCurveClass::Smooth
+                } else if label.contains("silhouette") || label.contains("outline") {
+                    ProjectionCurveClass::Outline
+                } else if label.contains("sharp") || label.contains("visible") {
+                    ProjectionCurveClass::Sharp
+                } else {
+                    ProjectionCurveClass::Other
+                }
+            },
             points: piece.points,
             exact: piece.exact,
         });
