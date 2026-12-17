@@ -2091,6 +2091,16 @@ impl MyCadApp {
 
 
     fn start_step_feature_recognition(&mut self) {
+        if self.step_receiver.is_some() {
+            self.feature_status = "模型仍在加载，请等待加载完成后再执行特征识别。".into();
+            self.status = self.feature_status.clone();
+            return;
+        }
+        if self.models.is_empty() {
+            self.feature_status = "当前没有已加载的模型。".into();
+            self.status = self.feature_status.clone();
+            return;
+        }
         let Some(path) = self.current_file.clone() else {
             self.feature_status = "请先打开一个 STEP B-Rep 文件，或通过“导入”载入 CAD-IR B-Rep。".into();
             self.status = self.feature_status.clone();
