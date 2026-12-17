@@ -167,10 +167,6 @@ fn surface_plane(surface: &SurfaceGeometry) -> Option<Plane> {
         _ => None,
     }
 }
-fn line_distance(a: AxisLine, b: AxisLine) -> Option<f64> {
-    let direction = normalized(cross(a.direction, b.direction))?;
-    Some(dot(sub(b.origin, a.origin), direction).abs())
-}
 fn axis_offset(a: AxisLine, b: AxisLine) -> f64 {
     length(cross(sub(b.origin, a.origin), a.direction))
 }
