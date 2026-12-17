@@ -3288,6 +3288,14 @@ impl MyCadApp {
                                     topology.rejected_candidate_count,
                                     topology.recognizer_failure_count,
                                 );
+                                if let Some(graph)=&topology.aag{
+                                    let source=match graph.source(){
+                                        brep_aag::DihedralSource::Occt=>"OCCT 原生",
+                                        brep_aag::DihedralSource::Legacy=>"旧识别适配",
+                                        brep_aag::DihedralSource::Unclassified=>"未分类",
+                                    };
+                                    ui.label(format!("共享 AAG：{} 个节点 / {} 条面间连接；二面角来源：{}",graph.nodes().len(),graph.pairs().len(),source));
+                                }
                                 if topology.summary.face_count > 2048 {
                                     ui.label(egui::RichText::new(
                                         "大模型性能保护：全局几何关系搜索已收敛为共享边邻接面搜索；未邻接的同轴/平行关系不在本轮枚举。",
@@ -5620,6 +5628,7 @@ impl eframe::App for MyCadApp {
                                         ]),
                                         ("面邻接与二面角", &[
                                             topology_features::TopoGeomFeatureKind::BoundaryEdge,
+                                            topology_features::TopoGeomFeatureKind::SeamEdge,
                                             topology_features::TopoGeomFeatureKind::ManifoldEdge,
                                             topology_features::TopoGeomFeatureKind::NonManifoldEdge,
                                             topology_features::TopoGeomFeatureKind::ConvexEdge,
@@ -6240,6 +6249,9 @@ fn draw_geometry_topology_summary(
                 summary.non_manifold_edges,
                 summary.unreferenced_edges,
             ));
+            ui.end_row();
+            ui.label("周期缝 / 歧义边");
+            ui.label(format!("{} / {}",summary.seam_edges,summary.ambiguous_edges));
             ui.end_row();
             ui.label("候选 / 拒绝 / 识别器失败");
             ui.label(format!("{} / {} / {}", candidate_count, rejected_candidate_count, recognizer_failure_count));

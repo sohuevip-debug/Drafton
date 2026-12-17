@@ -9,12 +9,21 @@ use crate::feature_recognition::EdgeAdjacencyKind;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum DihedralSource { Unclassified, Occt, Legacy }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum EdgeTopology { Unreferenced, Boundary, Seam, Manifold, NonManifold }
+pub enum EdgeTopology { Unreferenced, Boundary, Seam, Manifold, NonManifold, Ambiguous }
+#[derive(Clone,Debug)]
+pub struct FaceAttribute {
+    pub tolerance:f64,
+    pub periodic:[bool;2],
+    pub shells:Vec<TopologyId>,
+    pub solids:Vec<TopologyId>,
+}
 #[derive(Clone,Debug)]
 pub struct EdgeAttribute {
     pub faces:Vec<TopologyId>,
     pub topology:EdgeTopology,
     pub uses:BTreeMap<TopologyId,usize>,
+    pub tolerance:f64,
+    pub closed:bool,
 }
 #[derive(Clone,Debug)]
 pub struct BrepAag {
@@ -22,6 +31,7 @@ pub struct BrepAag {
     edge_indices:HashMap<TopologyId,usize>,
     vertex_indices:HashMap<TopologyId,usize>,
     wire_indices:HashMap<TopologyId,usize>,
+    nodes:BTreeMap<TopologyId,FaceAttribute>,
     edges:BTreeMap<TopologyId,EdgeAttribute>,
     face_edges:BTreeMap<TopologyId,Vec<TopologyId>>,
     neighbours:BTreeMap<TopologyId,BTreeMap<TopologyId,Vec<TopologyId>>>,
@@ -48,46 +58,83 @@ impl BrepAag {
             vertex_indices.len()!=brep.vertices.len()||wire_indices.len()!=brep.wires.len(){
             return Err("Duplicate source topology ID".into());
         }
-        let mut uses=BTreeMap::<TopologyId,BTreeMap<TopologyId,usize>>::new();
-        for face in &brep.faces{
-            for wire_id in &face.wires{
-                let wire=brep.wires.get(*wire_indices.get(wire_id).ok_or("Missing face wire")?)
-                    .ok_or("Wire index invalid")?;
-                if wire.edge_uses.is_empty(){
-                    for &edge in &wire.edges{*uses.entry(edge).or_default().entry(face.id).or_default()+=1;}
-                }else{
-                    for edge_use in &wire.edge_uses{*uses.entry(edge_use.edge).or_default().entry(face.id).or_default()+=1;}
-                }
+        let mut nodes:BTreeMap<_,_>=brep.faces.iter().map(|f|(f.id,FaceAttribute{
+            tolerance:f.tolerance,periodic:[f.u_periodic,f.v_periodic],shells:Vec::new(),solids:Vec::new()
+        })).collect();
+        let mut shell_solids=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
+        for solid in &brep.solids{
+            for &shell in &solid.shells{shell_solids.entry(shell).or_default().push(solid.id);}
+        }
+        for shell in &brep.shells{
+            for face in &shell.faces{
+                let node=nodes.get_mut(face).ok_or("Shell face missing")?;
+                node.shells.push(shell.id);
+                if let Some(solids)=shell_solids.get(&shell.id){node.solids.extend(solids.iter().copied());}
             }
-            if face.wires.is_empty(){
-                for ec in &face.edge_curves{*uses.entry(ec.edge).or_default().entry(face.id).or_default()+=1;}
+        }
+        for node in nodes.values_mut(){node.shells.sort_unstable();node.shells.dedup();node.solids.sort_unstable();node.solids.dedup();}
+        let coedges:HashMap<_,_>=brep.coedges.iter().map(|e|(e.id,e)).collect();
+        let mut loops=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
+        for boundary in &brep.loops{
+            if !nodes.contains_key(&boundary.face){return Err("Loop face missing".into());}
+            let ids=loops.entry(boundary.face).or_default();
+            for coedge_id in &boundary.coedges{
+                ids.push(coedges.get(coedge_id).ok_or("Loop coedge missing")?.edge);
             }
         }
         let mut edges:BTreeMap<_,_>=brep.edges.iter().map(|e|(e.id,EdgeAttribute{
-            faces:Vec::new(),topology:EdgeTopology::Unreferenced,uses:BTreeMap::new()
+            faces:Vec::new(),topology:EdgeTopology::Unreferenced,uses:BTreeMap::new(),tolerance:e.tolerance,closed:e.is_closed
         })).collect();
-        // CAD-IR is authoritative for incidence. Repeated oriented uses are
-        // retained separately to distinguish a periodic seam from an open edge.
-        for inc in brep.edge_incidence(){
-            let attr=edges.get_mut(&inc.edge).ok_or("Incidence edge missing")?;
-            attr.faces.extend(inc.faces);
+        // Match CAD-IR incidence's union of wires, loops and p-curves, but
+        // count actual uses only from the most authoritative representation.
+        // Indexed traversal avoids repeated linear searches of wires/coedges.
+        let mut ambiguous=BTreeSet::new();
+        for face in &brep.faces{
+            let mut wire_uses=Vec::new();
+            for wire_id in &face.wires{
+                let wire=brep.wires.get(*wire_indices.get(wire_id).ok_or("Missing face wire")?).ok_or("Wire index invalid")?;
+                if wire.edge_uses.is_empty(){wire_uses.extend(wire.edges.iter().copied());}
+                else{wire_uses.extend(wire.edge_uses.iter().map(|e|e.edge));}
+            }
+            let pcurves:Vec<_>=face.edge_curves.iter().map(|e|e.edge).collect();
+            let loop_uses=loops.get(&face.id).map_or(&[][..],Vec::as_slice);
+            let primary=if loops.contains_key(&face.id){loop_uses}
+                else if !face.wires.is_empty(){wire_uses.as_slice()}else{pcurves.as_slice()};
+            let distinct:BTreeSet<_>=wire_uses.iter().chain(loop_uses).chain(pcurves.iter()).copied().collect();
+            let mut counts=BTreeMap::<TopologyId,usize>::new();
+            for &edge in primary{*counts.entry(edge).or_default()+=1;}
+            for edge in distinct{
+                let attr=edges.get_mut(&edge).ok_or("Face references missing edge")?;
+                attr.faces.push(face.id);
+                if let Some(&count)=counts.get(&edge){attr.uses.insert(face.id,count);}
+                else{ambiguous.insert(edge);}
+            }
+            // If explicit loop and legacy wire disagree, neither is sufficient
+            // to certify the affected connections for machining recognition.
+            if loops.contains_key(&face.id)&&!face.wires.is_empty(){
+                let explicit:BTreeSet<_>=loop_uses.iter().copied().collect();
+                let legacy:BTreeSet<_>=wire_uses.iter().copied().collect();
+                ambiguous.extend(explicit.symmetric_difference(&legacy).copied());
+            }
         }
         let mut face_edges:BTreeMap<_,Vec<_>>=brep.faces.iter().map(|f|(f.id,Vec::new())).collect();
         let mut neighbours:BTreeMap<_,BTreeMap<_,Vec<_>>>=brep.faces.iter().map(|f|(f.id,BTreeMap::new())).collect();
         let mut pairs=BTreeMap::<(TopologyId,TopologyId),Vec<TopologyId>>::new();
         for (&edge,attr) in &mut edges{
             attr.faces.sort_unstable();attr.faces.dedup();
-            attr.uses=uses.remove(&edge).unwrap_or_default();
-            if attr.uses.keys().any(|f|!attr.faces.contains(f)){return Err("Edge-use incidence mismatch".into());}
             for face in &attr.faces{
                 face_edges.get_mut(face).ok_or("Incidence face missing")?.push(edge);
             }
             attr.topology=match attr.faces.as_slice(){
                 []=>EdgeTopology::Unreferenced,
-                [f] if attr.uses.get(f)==Some(&2)=>EdgeTopology::Seam,
-                [f] if attr.uses.get(f).copied().unwrap_or(0)>2=>EdgeTopology::NonManifold,
+                _ if attr.faces.len()>2||attr.uses.values().any(|&count|count>2)=>EdgeTopology::NonManifold,
+                _ if ambiguous.contains(&edge)||attr.uses.len()!=attr.faces.len()=>EdgeTopology::Ambiguous,
+                [f] if attr.uses.get(f)==Some(&2)&&nodes[f].periodic.iter().any(|&v|v)=>EdgeTopology::Seam,
+                [f] if attr.uses.get(f)!=Some(&1)=>EdgeTopology::Ambiguous,
                 [_]=>EdgeTopology::Boundary,
-                [_,_] if attr.uses.values().any(|&count|count>1)=>EdgeTopology::NonManifold,
+                [_,_] if attr.uses.values().any(|&count|count!=1)=>EdgeTopology::NonManifold,
+                [a,b] if !nodes[a].solids.is_empty()&&!nodes[b].solids.is_empty()&&
+                    (nodes[a].solids.len()!=1||nodes[b].solids.len()!=1||nodes[a].solids!=nodes[b].solids)=>EdgeTopology::Ambiguous,
                 [a,b]=>{
                     neighbours.get_mut(a).unwrap().entry(*b).or_default().push(edge);
                     neighbours.get_mut(b).unwrap().entry(*a).or_default().push(edge);
@@ -97,7 +144,6 @@ impl BrepAag {
                 _=>EdgeTopology::NonManifold,
             };
         }
-        if !uses.is_empty(){return Err("Edge uses refer to missing edges".into());}
         let mut components=BTreeMap::new();let mut component=0;
         for &face in neighbours.keys(){
             if components.contains_key(&face){continue;}
@@ -109,7 +155,7 @@ impl BrepAag {
             }
             component+=1;
         }
-        Ok(Self{face_indices,edge_indices,vertex_indices,wire_indices,edges,face_edges,neighbours,pairs,components,
+        Ok(Self{face_indices,edge_indices,vertex_indices,wire_indices,nodes,edges,face_edges,neighbours,pairs,components,
             dihedrals:BTreeMap::new(),source:DihedralSource::Unclassified})
     }
     pub fn face<'a>(&self,brep:&'a BRepTopology,id:TopologyId)->Option<&'a BRepFace>{
@@ -126,6 +172,7 @@ impl BrepAag {
     }
     pub fn face_index(&self,id:TopologyId)->Option<usize>{self.face_indices.get(&id).copied()}
     pub fn edge_index(&self,id:TopologyId)->Option<usize>{self.edge_indices.get(&id).copied()}
+    pub fn nodes(&self)->&BTreeMap<TopologyId,FaceAttribute>{&self.nodes}
     pub fn edges(&self)->&BTreeMap<TopologyId,EdgeAttribute>{&self.edges}
     pub fn edge_faces(&self,id:TopologyId)->&[TopologyId]{self.edges.get(&id).map_or(&[],|e|e.faces.as_slice())}
     pub fn face_edges(&self,id:TopologyId)->&[TopologyId]{self.face_edges.get(&id).map_or(&[],Vec::as_slice)}
@@ -161,5 +208,82 @@ impl BrepAag {
             group.sort_unstable();result.push(group);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use cad_ir::topology::{BRepCoedge,BRepLoop,CurveGeometry,Direction3,Orientation,ParameterRange,Point3,SurfaceGeometry,WireRole};
+    fn face(id:u64,wires:Vec<TopologyId>,periodic:bool)->BRepFace{
+        BRepFace{id:TopologyId(id),wire_roles:vec![WireRole::Outer;wires.len()],wires,
+            edge_curves:Vec::new(),uv_bounds:None,u_periodic:periodic,v_periodic:false,
+            surface:SurfaceGeometry::Plane{origin:Point3([0.0;3]),normal:Direction3([0.0,0.0,1.0])},
+            orientation:Orientation::Forward,tolerance:1.0e-7,material_index:None}
+    }
+    fn fixture()->BRepTopology{
+        let edge=|id:u64|BRepEdge{id:TopologyId(id),vertices:Vec::new(),
+            curve:CurveGeometry::Line{origin:Point3([0.0;3]),direction:Direction3([1.0,0.0,0.0])},
+            range:ParameterRange{start:0.0,end:1.0},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:false};
+        let wire=|id:u64,ids:Vec<u64>|BRepWire{id:TopologyId(id),edges:ids.into_iter().map(TopologyId).collect(),
+            edge_uses:Vec::new(),is_closed:false};
+        BRepTopology{vertices:Vec::new(),edges:(10..16).map(edge).collect(),
+            wires:vec![wire(20,vec![10,11,12,12,13,15]),wire(21,vec![10,11,15]),wire(22,vec![15])],
+            faces:vec![face(1,vec![TopologyId(20)],true),face(2,vec![TopologyId(21)],false),
+                face(3,vec![TopologyId(22)],false),face(4,Vec::new(),false)],
+            loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()}
+    }
+    #[test]
+    fn one_arc_preserves_multiple_edges_and_rejects_conflicting_dihedrals(){
+        use EdgeAdjacencyKind::*;
+        let mut graph=BrepAag::index(&fixture()).unwrap();
+        assert_eq!(graph.pairs().len(),1);
+        assert_eq!(graph.shared_edges(TopologyId(2),TopologyId(1)),&[TopologyId(10),TopologyId(11)]);
+        graph.set_dihedrals(&BTreeMap::from([(TopologyId(10),Convex),(TopologyId(11),Concave),
+            (TopologyId(12),Smooth),(TopologyId(999),Convex)]),DihedralSource::Occt);
+        assert_eq!(graph.pair_kind(TopologyId(1),TopologyId(2)),Unknown);
+        assert_eq!(graph.dihedrals().len(),2);
+        assert_eq!(graph.source(),DihedralSource::Occt);
+    }
+    #[test]
+    fn seam_open_nonmanifold_and_isolated_are_distinct(){
+        let graph=BrepAag::index(&fixture()).unwrap();
+        for (id,kind) in [(12,EdgeTopology::Seam),(13,EdgeTopology::Boundary),
+            (14,EdgeTopology::Unreferenced),(15,EdgeTopology::NonManifold)]{
+            assert_eq!(graph.edges()[&TopologyId(id)].topology,kind);
+        }
+        assert!(graph.neighbours()[&TopologyId(3)].is_empty());
+        let allowed=BTreeSet::from([TopologyId(2),TopologyId(3),TopologyId(4)]);
+        assert_eq!(graph.subgraph_components(&allowed),vec![vec![TopologyId(2)],vec![TopologyId(3)],vec![TopologyId(4)]]);
+        assert_eq!(graph.pairs().len(),1);
+    }
+    #[test]
+    fn explicit_coedges_take_precedence_over_compatibility_wire_counts(){
+        let mut brep=fixture();
+        // A loop and compatibility wire refer to the same boundary: do not
+        // add the two representations or classify duplicate uses as seams.
+        brep.coedges=vec![BRepCoedge{id:TopologyId(40),edge:TopologyId(10),orientation:Orientation::Forward,pcurve_indices:Vec::new()},
+            BRepCoedge{id:TopologyId(41),edge:TopologyId(11),orientation:Orientation::Forward,pcurve_indices:Vec::new()},
+            BRepCoedge{id:TopologyId(42),edge:TopologyId(15),orientation:Orientation::Forward,pcurve_indices:Vec::new()}];
+        brep.loops.push(BRepLoop{id:TopologyId(50),face:TopologyId(2),role:WireRole::Outer,
+            coedges:vec![TopologyId(40),TopologyId(41),TopologyId(42)],is_closed:false});
+        let graph=BrepAag::index(&brep).unwrap();
+        assert_eq!(graph.edges()[&TopologyId(10)].uses[&TopologyId(2)],1);
+        assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Manifold);
+        brep.loops[0].coedges.remove(0);
+        let graph=BrepAag::index(&brep).unwrap();
+        assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Ambiguous);
+        assert_eq!(graph.shared_edges(TopologyId(1),TopologyId(2)),&[TopologyId(11)]);
+    }
+    #[test]
+    fn different_solids_never_share_a_recognition_arc(){
+        let mut brep=fixture();
+        brep.shells=vec![cad_ir::topology::BRepShell{id:TopologyId(60),faces:vec![TopologyId(1)],is_closed:false},
+            cad_ir::topology::BRepShell{id:TopologyId(61),faces:vec![TopologyId(2)],is_closed:false}];
+        brep.solids=vec![cad_ir::topology::BRepSolid{id:TopologyId(70),shells:vec![TopologyId(60)]},
+            cad_ir::topology::BRepSolid{id:TopologyId(71),shells:vec![TopologyId(61)]}];
+        let graph=BrepAag::index(&brep).unwrap();
+        assert!(graph.shared_edges(TopologyId(1),TopologyId(2)).is_empty());
+        assert_eq!(graph.nodes()[&TopologyId(1)].solids,vec![TopologyId(70)]);
     }
 }

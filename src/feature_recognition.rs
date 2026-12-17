@@ -282,6 +282,8 @@ pub struct GeometryTopologySummary {
     pub smooth_adjacencies: usize,
     pub unknown_adjacencies: usize,
     pub boundary_edges: usize,
+    pub seam_edges: usize,
+    pub ambiguous_edges: usize,
     pub non_manifold_edges: usize,
     pub unreferenced_edges: usize,
     pub connected_face_regions: usize,
@@ -1852,6 +1854,8 @@ pub fn summarize_aag_topology(brep:&BRepTopology,graph:&BrepAag)->GeometryTopolo
         match attr.topology{
             EdgeTopology::Unreferenced=>summary.unreferenced_edges+=1,
             EdgeTopology::Boundary=>summary.boundary_edges+=1,
+            EdgeTopology::Seam=>summary.seam_edges+=1,
+            EdgeTopology::Ambiguous=>summary.ambiguous_edges+=1,
             EdgeTopology::NonManifold=>summary.non_manifold_edges+=1,
             _=>{}
         }

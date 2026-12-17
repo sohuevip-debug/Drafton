@@ -34,6 +34,7 @@ pub enum TopoGeomFeatureKind {
     ClosedWire,
     OpenWire,
     BoundaryEdge,
+    SeamEdge,
     ManifoldEdge,
     NonManifoldEdge,
     ConvexEdge,
@@ -83,6 +84,7 @@ impl TopoGeomFeatureKind {
             Self::ClosedWire => "闭合 Wire",
             Self::OpenWire => "开放 Wire",
             Self::BoundaryEdge => "边界边",
+            Self::SeamEdge => "周期缝边",
             Self::ManifoldEdge => "二流形邻接边",
             Self::NonManifoldEdge => "非流形边",
             Self::ConvexEdge => "凸边",
@@ -116,7 +118,7 @@ impl TopoGeomFeatureKind {
             | Self::OtherCurveEdge => "曲线类型",
             Self::OuterLoop | Self::InnerLoop | Self::OpenLoop
             | Self::ClosedWire | Self::OpenWire => "边界与轮廓",
-            Self::BoundaryEdge | Self::ManifoldEdge | Self::NonManifoldEdge
+            Self::BoundaryEdge | Self::SeamEdge | Self::ManifoldEdge | Self::NonManifoldEdge
             | Self::ConvexEdge | Self::ConcaveEdge | Self::SmoothEdge
             | Self::UnknownDihedralEdge => "面邻接与二面角",
             Self::CoaxialFaces | Self::CoplanarFaces | Self::ParallelFaces
@@ -596,7 +598,14 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         let incident = graph.edge_faces(edge.id).to_vec();
         let Some(attr)=graph.edges().get(&edge.id)else{continue;};
         match attr.topology {
-            EdgeTopology::Seam=>continue,
+            EdgeTopology::Seam=>features.push(TopoGeomFeature{
+                kind:TopoGeomFeatureKind::SeamEdge,entity_id:edge.id,entity_kind:"Edge",related_entity_ids:incident,
+                detail:"周期面重复使用同一边；不建立面间邻接".into(),
+            }),
+            EdgeTopology::Ambiguous=>features.push(TopoGeomFeature{
+                kind:TopoGeomFeatureKind::UnknownDihedralEdge,entity_id:edge.id,entity_kind:"Edge",related_entity_ids:incident,
+                detail:"边使用来源或实体归属存在歧义；不建立识别图连接".into(),
+            }),
             EdgeTopology::Boundary => features.push(TopoGeomFeature {
                 kind: TopoGeomFeatureKind::BoundaryEdge,
                 entity_id: edge.id, entity_kind: "Edge",
@@ -680,7 +689,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
     // conflicting dihedrals on different edges of the same two faces.
     let transition_boundaries=graph.neighbours();
     let ambiguous_transition_faces:BTreeSet<_>=graph.edges().values()
-        .filter(|e|e.topology==EdgeTopology::NonManifold).flat_map(|e|e.faces.iter().copied()).collect();
+        .filter(|e|matches!(e.topology,EdgeTopology::NonManifold|EdgeTopology::Ambiguous)).flat_map(|e|e.faces.iter().copied()).collect();
 
     // Keep analytic evidence separate from accepted manufacturing intent.
     let transition_edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
