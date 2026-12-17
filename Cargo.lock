@@ -1171,7 +1171,6 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_extras",
- "haecceity",
  "occt-hlr",
  "quiddity",
  "rfd",
