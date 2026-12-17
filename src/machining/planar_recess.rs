@@ -1453,6 +1453,111 @@ fn open_step_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<Sup
     out
 }
 
+// Full-span sharp rib: two concave shoulders, two convex crest
+// corners, and an eight-sided orthogonal source section. Verify every
+// strip and both caps rather than guessing a rib from aspect ratio.
+fn straight_rib_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
+    use EdgeAdjacencyKind::{Concave,Convex};
+    let mut out=Vec::new();
+    for &cap in g.nodes().keys(){
+        let inspect=||->Option<SupportingEvidenceRecord>{
+            let f=plane(g,cap)?;
+            if !clean(g,cap,cap)||g.face_edges(cap).len()!=8{return None;}
+            let face=g.face(b,cap)?;
+            if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+            let w=g.wire(b,face.wires[0])?;
+            if !w.is_closed||w.edges.len()!=8||w.edges.iter().copied().collect::<BTreeSet<_>>()!=
+                g.face_edges(cap).iter().copied().collect(){return None;}
+            let t=4.*g.nodes()[&cap].tolerance.max(1e-8);
+            let mut adj=BTreeMap::<TopologyId,Vec<(TopologyId,TopologyId)>>::new();
+            let mut points=BTreeMap::new();
+            for &edge in &w.edges{
+                let [(a,p),(c,q)]=edge_points(b,g,edge,t)?;
+                let e=g.edge(b,edge)?;
+                if !near(norm(sub(p,q)),e.range.end-e.range.start,t)||
+                    !near(dot(sub(p,f.origin),f.normal),0.,t)||!near(dot(sub(q,f.origin),f.normal),0.,t){return None;}
+                adj.entry(a).or_default().push((c,edge));adj.entry(c).or_default().push((a,edge));
+                points.insert(a,p);points.insert(c,q);
+            }
+            if adj.len()!=8||adj.values().any(|v|v.len()!=2){return None;}
+            let start=*adj.keys().next()?;let mut cur=start;let mut prev=None;let mut seen=BTreeSet::new();
+            let mut verts=Vec::new();let mut rim=Vec::new();
+            for _ in 0..8{
+                if !seen.insert(cur){return None;}
+                verts.push(points[&cur]);
+                let &(next,e)=adj[&cur].iter().find(|(id,_)|Some(*id)!=prev)?;
+                rim.push(e);prev=Some(cur);cur=next;
+            }
+            if cur!=start{return None;}
+            let dirs=(0..8).map(|i|unit(sub(verts[(i+1)%8],verts[i]))).collect::<Option<Vec<_>>>()?;
+            if (0..8).any(|i|dot(dirs[i],dirs[(i+1)%8]).abs()>1e-6){return None;}
+            let x=dirs[0];let y=cross(f.normal,x);
+            let chart:Vec<_>=verts.iter().map(|p|{let d=sub(*p,verts[0]);[dot(d,x),dot(d,y)]}).collect();
+            if !crate::topology::aag_fold::simple_polygon(&chart,t){return None;}
+            let area=(0..8).map(|i|chart[i][0]*chart[(i+1)%8][1]-chart[i][1]*chart[(i+1)%8][0]).sum::<f64>();
+            if !area.is_finite()||area.abs()<=200.*t*t{return None;}
+            let reflex:Vec<_>=(0..8).map(|i|dot(cross(dirs[(i+7)%8],dirs[i]),f.normal)*area.signum()<0.).collect();
+            if reflex.iter().filter(|&&v|v).count()!=2{return None;}
+            let c=(0..8).find(|&i|reflex[i]&&reflex[(i+3)%8])?;
+            let at=|i:usize|(c+i)%8;
+            let length=|i:usize|norm(sub(verts[(i+1)%8],verts[i]));
+            let height=length(c);let width=length(at(1));
+            // Both shoulders lie on the same level, flank the crest on
+            // opposite sides, and the base lies below them.
+            if !near(height,length(at(2)),t)||dot(dirs[c],dirs[at(2)])> -1.+1e-6||
+                dot(dirs[at(7)],dirs[at(1)])<1.-1e-6||dot(dirs[at(3)],dirs[at(1)])<1.-1e-6||
+                dot(sub(verts[at(5)],verts[c]),dirs[c])>= -200.*t{return None;}
+            let walls=rim.iter().map(|&id|neighbour(g,cap,id,Convex)).collect::<Option<Vec<_>>>()?;
+            if walls.iter().copied().collect::<BTreeSet<_>>().len()!=8{return None;}
+            let first=rectangle(b,g,walls[0],verts[0],[dirs[0],f.normal],t)?;
+            let z=if near(first.bounds[1][0],0.,t)&&first.bounds[1][1]>200.*t{f.normal}
+                else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]< -200.*t{f.normal.map(|v|-v)}else{return None;};
+            let span=first.bounds[1][1]-first.bounds[1][0];
+            let mut opposite=None;let mut far_edges=Vec::new();
+            for i in 0..8{
+                let wall=walls[i];if !clean(g,wall,cap){return None;}
+                let r=rectangle(b,g,wall,verts[i],[dirs[i],z],t)?;
+                let kind=|j:usize|if reflex[j]{Concave}else{Convex};
+                if !near(r.bounds[0][0],0.,t)||!near(r.bounds[0][1],length(i),t)||
+                    !near(r.bounds[1][0],0.,t)||!near(r.bounds[1][1],span,t)||r.edges[2]!=rim[i]||
+                    neighbour(g,wall,r.edges[0],kind(i))!=Some(walls[(i+7)%8])||
+                    neighbour(g,wall,r.edges[1],kind((i+1)%8))!=Some(walls[(i+1)%8]){return None;}
+                let other=neighbour(g,wall,r.edges[3],Convex)?;
+                if opposite.is_some_and(|old|old!=other)||walls.contains(&other)||other==cap{return None;}
+                opposite=Some(other);far_edges.push(r.edges[3]);
+            }
+            let other=opposite?;
+            if cap>=other||!clean(g,other,cap){return None;}
+            let op=plane(g,other)?;
+            if !parallel(op.normal,z)||!near(dot(sub(op.origin,f.origin),z),span,t){return None;}
+            let face=g.face(b,other)?;
+            if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+            let w=g.wire(b,face.wires[0])?;
+            if !w.is_closed||w.edges.len()!=8||far_edges.iter().copied().collect::<BTreeSet<_>>()!=
+                w.edges.iter().copied().collect()||!source_wire_cycle(b,g,&w.edges){return None;}
+            for &edge in &w.edges{
+                if edge_points(b,g,edge,t)?.iter().any(|v|!near(dot(sub(v.1,op.origin),op.normal),0.,t)){return None;}
+            }
+            let def=walls[at(1)];let parts=vec![walls[c],walls[at(2)]];
+            let hosts=vec![walls[at(7)],walls[at(3)],cap,other];
+            let dims=[width*scale,span*scale,height*scale];
+            if dims.iter().any(|v|!v.is_finite()||*v<=0.){return None;}
+            Some(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+                family:"native_straight_rib_candidate".into(),record:serde_json::json!({
+                    "width_mm":dims[0],"span_mm":dims[1],"height_mm":dims[2],
+                    "end_cap_ids":[cap.0,other.0],"automation_eligible":false,
+                    "scope":"full-span sharp raised strip; rib function and manufacturing intent not inferred"}),
+                defining_face_indices:vec![g.face_index(def)?],
+                constituent_face_indices:parts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
+                host_face_indices:hosts.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()?,
+                instance_face_group_indices:Vec::new(),defining_faces:vec![def],constituent_faces:parts,
+                host_faces:hosts,instance_face_groups:Vec::new()})
+        };
+        if let Some(r)=inspect(){out.push(r);}
+    }
+    out
+}
+
 pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
     if g.source()!=DihedralSource::Occt||!scale.is_finite()||scale<=0.0{return Vec::new();}
     let mut floors=BTreeMap::<TopologyId,Option<Verified>>::new();
@@ -1485,6 +1590,7 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
     out.extend(polygons);
     let keyseats=keyseat_candidates(b,g,candidates,scale,offset+out.len());out.extend(keyseats);
     out.extend(open_step_records(b,g,scale,offset+out.len()));
+    out.extend(straight_rib_records(b,g,scale,offset+out.len()));
     out
 }
 
