@@ -342,7 +342,10 @@ pub fn project_occt_views_with_source(
             let (visible, class) = match curve.class {
                 occt_hlr::CurveClass::VisibleSharp => (true, ProjectionCurveClass::Sharp),
                 occt_hlr::CurveClass::HiddenSharp => (false, ProjectionCurveClass::Sharp),
-                occt_hlr::CurveClass::VisibleSmooth => (true, ProjectionCurveClass::Smooth),
+                occt_hlr::CurveClass::VisibleSmooth
+                | occt_hlr::CurveClass::VisibleSewn => (true, ProjectionCurveClass::Smooth),
+                occt_hlr::CurveClass::HiddenSmooth
+                | occt_hlr::CurveClass::HiddenSewn => (false, ProjectionCurveClass::Smooth),
                 occt_hlr::CurveClass::VisibleOutline => (true, ProjectionCurveClass::Outline),
                 occt_hlr::CurveClass::HiddenOutline => (false, ProjectionCurveClass::Outline),
             };
