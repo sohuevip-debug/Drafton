@@ -173,7 +173,7 @@ pub enum FeatureRelationKind {
 impl FeatureRelationKind {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::PatternMember => "阵列成员",
+            Self::PatternMember => "组合成员",
             Self::CoaxialHoleAxis => "同轴孔组",
             Self::TurnedStepProfile => "同轴阶梯轮廓",
         }
