@@ -560,11 +560,16 @@ fn recognize_part(
     Ok(result)
 }
 
-fn map_edge_indices(indices: &[usize], edge_ids: &[TopologyId]) -> Vec<TopologyId> {
-    let mut ids = indices.iter().filter_map(|index| edge_ids.get(*index).copied()).collect::<Vec<_>>();
+fn map_edge_indices(indices: &[usize], edge_ids: &[TopologyId]) -> Result<Vec<TopologyId>, String> {
+    let mut ids = Vec::with_capacity(indices.len());
+    for index in indices {
+        let id = edge_ids.get(*index)
+            .ok_or_else(|| format!("Quiddity Edge 索引 {index} 超出源 B-Rep Edge 数量 {}。", edge_ids.len()))?;
+        ids.push(*id);
+    }
     ids.sort_unstable();
     ids.dedup();
-    ids
+    Ok(ids)
 }
 
 fn vector_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -1601,11 +1606,42 @@ struct BuiltPart {
     diagnostics: Vec<String>,
 }
 
-fn map_face_indices(indices: &[usize], face_ids: &[TopologyId]) -> Vec<TopologyId> {
-    let mut ids: Vec<_> = indices.iter().filter_map(|index| face_ids.get(*index).copied()).collect();
+fn map_face_indices(indices: &[usize], face_ids: &[TopologyId]) -> Result<Vec<TopologyId>, String> {
+    let mut ids = Vec::with_capacity(indices.len());
+    for index in indices {
+        let id = face_ids.get(*index)
+            .ok_or_else(|| format!("Quiddity Face 索引 {index} 超出源 B-Rep Face 数量 {}。", face_ids.len()))?;
+        ids.push(*id);
+    }
     ids.sort_unstable();
     ids.dedup();
-    ids
+    Ok(ids)
+}
+
+fn map_face_groups(
+    groups: &[Vec<usize>],
+    face_ids: &[TopologyId],
+) -> Result<Vec<Vec<TopologyId>>, String> {
+    groups.iter().map(|group| map_face_indices(group, face_ids)).collect()
+}
+
+fn feature_geometry_tolerance_mm(
+    source_brep: Option<&BRepTopology>,
+    face_indices: &[usize],
+    edge_indices: &[usize],
+    unit_scale_to_mm: f64,
+) -> f64 {
+    let Some(brep) = source_brep else { return 1.0e-3 };
+    let native_tolerance = face_indices.iter()
+        .filter_map(|index| brep.faces.get(*index).map(|face| face.tolerance))
+        .chain(edge_indices.iter().filter_map(|index| brep.edges.get(*index).map(|edge| edge.tolerance)))
+        .filter(|tolerance| tolerance.is_finite() && *tolerance > 0.0)
+        .fold(0.0_f64, f64::max);
+    if native_tolerance <= 0.0 {
+        1.0e-3
+    } else {
+        (native_tolerance * unit_scale_to_mm).clamp(1.0e-3, 5.0e-2)
+    }
 }
 
 fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, String> {
