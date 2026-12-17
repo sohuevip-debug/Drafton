@@ -98,17 +98,27 @@ fn draw_projection_preview(ui: &mut egui::Ui, projection: &ModelProjectionView) 
 }
 
 fn project_geometry_views(
-    brep: &cad_ir::topology::BRepTopology,
+    _brep: &cad_ir::topology::BRepTopology,
     unit_scale_to_mm: f64,
     geometry_id: cad_ir::GeometryId,
+    native: Option<&NativeHlrInput>,
     diagnostics: &mut Vec<String>,
 ) -> Vec<ModelProjectionView> {
-    // The drawing contract always produces front/top/right plus isometric.
-    // Large models may take longer, but silently omitting the isometric view
-    // would make the generated sheet incomplete. A later scheduler can parallelise
-    // these independent view jobs without changing the output contract.
+    let Some(native) = native else {
+        diagnostics.push(format!(
+            "Geometry {}：没有恢复出带 CAD-IR 拓扑映射的 OCCT 精确实体；为避免退回网格或近似投影，本轮不生成工程视图。",
+            geometry_id.0
+        ));
+        return Vec::new();
+    };
     let views = ProjectionView::ALL.to_vec();
-    match feature_recognition::project_brep_views_with_source(brep, unit_scale_to_mm, &views) {
+    match drawing_engine::project_occt_views_with_source(
+        &native.solids,
+        &native.occt_edge_ids,
+        &native.occt_face_ids,
+        unit_scale_to_mm,
+        &views,
+    ) {
         Ok(projected) => projected.into_iter()
             .map(|(view, curves)| {
                 let (cleaned, mut drawing_diagnostics) = match drawing_engine::clean_curves(
@@ -116,7 +126,7 @@ fn project_geometry_views(
                 ) {
                     Ok(result) => result,
                     Err(error) => {
-                        diagnostics.push(format!("Geometry {} / {}：出图曲线清理失败：{error}", geometry_id.0, view.label()));
+                        diagnostics.push(format!("Geometry {} / {}：OCCT 投影曲线清理失败：{error}", geometry_id.0, view.label()));
                         (Vec::new(), drawing_engine::DrawingDiagnostics::default())
                     }
                 };
@@ -144,7 +154,7 @@ fn project_geometry_views(
             })
             .collect(),
         Err(error) => {
-            diagnostics.push(format!("Geometry {}：投影溯源未完成：{error}", geometry_id.0));
+            diagnostics.push(format!("Geometry {}：OCCT 原生 HLR 失败：{error}", geometry_id.0));
             Vec::new()
         }
     }
@@ -497,6 +507,13 @@ struct ModelRecognizedFeature {
     model_index: usize,
     geometry_id: Option<cad_ir::GeometryId>,
     feature: RecognizedFeature,
+}
+
+#[derive(Clone)]
+struct NativeHlrInput {
+    solids: Vec<Solid>,
+    occt_face_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
+    occt_edge_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -1887,6 +1904,7 @@ impl MyCadApp {
         thread::Builder::new()
             .name("mycad-interchange-loader".into())
             .spawn(move || {
+                let native_hlr_inputs = native_hlr_inputs;
                 let started = Instant::now();
                 let result = (|| -> Result<(Document, ConsumedScene), String> {
                     // Single uniform cad-IR entry point: auto-detects the format
@@ -2160,6 +2178,17 @@ impl MyCadApp {
         let unit_scales: std::collections::HashMap<_, _> = self.ir_exact_geometries.iter()
             .map(|exact| (exact.geometry_id, exact.unit_scale_to_mm))
             .collect();
+        let mut native_hlr_inputs = std::collections::HashMap::<cad_ir::GeometryId, NativeHlrInput>::new();
+        for exact in &self.ir_exact_geometries {
+            if exact.occt_solids.is_empty() || exact.occt_edge_ids.is_empty() || exact.occt_face_ids.is_empty() {
+                continue;
+            }
+            native_hlr_inputs.entry(exact.geometry_id).or_insert_with(|| NativeHlrInput {
+                solids: exact.occt_solids.iter().map(Solid::shallow).collect(),
+                occt_edge_ids: exact.occt_edge_ids.clone(),
+                occt_face_ids: exact.occt_face_ids.clone(),
+            });
+        }
         let document_scale = document.units.convert_length(1.0, UnitSystem::Millimeter);
         let mut jobs: Vec<_> = models_by_geometry.into_iter().map(|(geometry_id, models)| {
             let scale = unit_scales.get(&geometry_id).copied().flatten().or(document_scale);
@@ -2242,8 +2271,9 @@ impl MyCadApp {
                         ));
                         continue;
                     };
+                    let native_hlr = native_hlr_inputs.get(&geometry_id);
                     let projection_views = project_geometry_views(
-                        brep, unit_scale, geometry_id, &mut diagnostics,
+                        brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
                     );
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
