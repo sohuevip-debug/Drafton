@@ -2963,7 +2963,20 @@ impl MyCadApp {
             }
             let mesh = &self.meshes[model_index];
             self.model_vertex_cache[model_index] = if self.models.get(model_index).is_some_and(|model| model.visible) {
-                Self::build_model_vertices(mesh, model_index, self.selected_model, self.selected_face, self.selected_edge, &[], (self.display_mode == DisplayMode::FreeShaded).then(|| Self::automatic_part_color(model_index)))
+                Self::build_model_vertices(
+                    mesh,
+                    model_index,
+                    self.selected_model,
+                    self.selected_face,
+                    self.selected_edge,
+                    &[],
+                    if self.feature_highlight_models.contains(&model_index) {
+                        Some([1.0, 0.58, 0.12])
+                    } else {
+                        (self.display_mode == DisplayMode::FreeShaded)
+                            .then(|| Self::automatic_part_color(model_index))
+                    },
+                )
             } else {
                 (Vec::new(), Vec::new())
             };
@@ -3879,6 +3892,7 @@ fn ribbon_button(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
 impl eframe::App for MyCadApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_step_load(ui.ctx());
+        self.poll_feature_recognition(ui.ctx());
         self.capture_regression(ui.ctx());
         egui::Panel::top("ribbon").resizable(false).show(ui, |ui| {
             egui::Frame::new()
@@ -3886,7 +3900,7 @@ impl eframe::App for MyCadApp {
                 .inner_margin(egui::Margin { left: 10, right: 10, top: 3, bottom: 0 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (index, label) in ["文件", "视图", "帮助"].iter().enumerate() {
+                        for (index, label) in ["文件", "视图", "特征识别", "帮助"].iter().enumerate() {
                             let selected = self.ribbon_tab == index;
                             let color = if selected { Color32::from_rgb(112, 177, 235) } else { ui.visuals().text_color() };
                             if ui.add_sized([104.0, 29.0],
@@ -4020,6 +4034,33 @@ impl eframe::App for MyCadApp {
                                     ui.separator();
                                 }
                                 2 => {
+                                    ribbon_group(ui, "识别", |ui| {
+                                        ui.horizontal(|ui| {
+                                            let label = if self.feature_running { "识别中…" } else { "识别 B-Rep" };
+                                            if ribbon_button(ui, &format!("🔎\\n{label}"), "识别当前文档中可用的精确 B-Rep；Mesh-only 几何会跳过") {
+                                                self.start_feature_recognition();
+                                            }
+                                            if ribbon_button(ui, "✕\\n清除高亮", "清除特征识别产生的构件高亮") {
+                                                self.clear_feature_highlights();
+                                            }
+                                        });
+                                    });
+                                    ui.separator();
+                                    for category in FeatureCategory::ALL {
+                                        let count = self.feature_results.iter()
+                                            .filter(|item| item.feature.category == category).count();
+                                        let active = self.active_feature_category == Some(category);
+                                        ribbon_group(ui, category.label(), |ui| {
+                                            let marker = if active { "✓" } else { "◉" };
+                                            let label = format!("{marker}\\n{} ({count})", category.label());
+                                            if ribbon_button(ui, &label, &format!("高亮识别出的{}构件", category.label())) {
+                                                self.set_feature_category_highlight(category);
+                                            }
+                                        });
+                                        ui.separator();
+                                    }
+                                }
+                                3 => {
                                     ribbon_group(ui, "关于", |ui| {
                                         ui.horizontal(|ui| {
                                             if ribbon_button(ui, "❓\n帮助", "帮助文档") {
@@ -4250,6 +4291,7 @@ impl eframe::App for MyCadApp {
                         });
                         ui.separator();
                         self.draw_properties(ui);
+                        self.draw_feature_recognition_results(ui);
                         egui::CollapsingHeader::new("IR 精确几何 / OCCT").default_open(true).show(ui, |ui| {
                             let exact = self.selected_model.and_then(|model_index| {
                                 self.ir_exact_geometries.iter().find(|item| {
@@ -4478,6 +4520,31 @@ impl eframe::App for MyCadApp {
 
         egui::CentralPanel::default().show(ui, |ui| self.draw_viewport(ui));
     }
+}
+
+
+fn feature_parameter_summary(value: &serde_json::Value) -> String {
+    let mut summary = if let Some(object) = value.as_object() {
+        object.iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "faces" | "members" | "id" | "record_id"))
+            .take(5)
+            .map(|(key, value)| {
+                let rendered = match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    _ => value.to_string(),
+                };
+                let compact: String = rendered.chars().take(42).collect();
+                format!("{key}: {compact}")
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    } else {
+        value.to_string()
+    };
+    if summary.chars().count() > 180 {
+        summary = summary.chars().take(177).collect::<String>() + "…";
+    }
+    summary
 }
 
 fn nice_grid_step(raw: f64) -> f64 {
