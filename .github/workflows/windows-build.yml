@@ -1,11 +1,7 @@
 name: Navifuse Windows x64 Build
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/windows-build.yml'
-      # Rebuild with non-deprecated ColorImage resolution API
+  # Manual validation only; do not launch a build when this workflow changes.
   workflow_dispatch:
     inputs:
       build_reason:
@@ -115,6 +111,23 @@ jobs:
           cargo --version
           rustup show
 
+      # Resolve the combined workspace before expensive native tests. The
+      # restored lockfile is a seed from before the incompatible lock merge.
+      - name: Resolve combined Cargo workspace dependencies
+        shell: pwsh
+        run: |
+          cargo metadata --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Drafton workspace dependency resolution failed." }
+          cargo metadata --locked --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Resolved workspace lockfile is inconsistent." }
+
+      - name: Upload resolved workspace lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: Drafton-resolved-Cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+
       - name: Run CAD-IR geometry and adapter regression tests
         id: cad-ir-regression
         continue-on-error: true
@@ -123,10 +136,10 @@ jobs:
       - name: Run Drafton viewport regression tests
         id: drafton-regression
         continue-on-error: true
-        run: cargo test --release --target x86_64-pc-windows-msvc --bin drafton
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin drafton
 
       - name: Build release executable
-        run: cargo build --workspace --release --target x86_64-pc-windows-msvc --bin drafton
+        run: cargo build --locked --workspace --release --target x86_64-pc-windows-msvc --bin drafton
 
       - name: Capture native wgpu smoke-test screenshots
         id: render-smoke
