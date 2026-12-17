@@ -1497,8 +1497,8 @@ impl MyCadApp {
                         use std::io::Write as _;
                         let temp = path.with_extension("tmp");
                         let mut file = std::io::BufWriter::new(std::fs::File::create(&temp).expect("create screenshot"));
-                        write!(file, "P6\n{} {}\n255\n", image.size[0], image.size[1]).expect("write screenshot header");
-                        let rgb: Vec<u8> = image.pixels.iter().flat_map(|p| [p.r(),p.g(),p.b()]).collect();
+                        write!(file, "P6\n{} {}\n255\n", image.size()[0], image.size()[1]).expect("write screenshot header");
+                        let rgb: Vec<u8> = image.pixels().iter().flat_map(|p| [p.r(),p.g(),p.b()]).collect();
                         file.write_all(&rgb).expect("write screenshot pixels");
                         file.flush().expect("flush screenshot");
                         drop(file);
