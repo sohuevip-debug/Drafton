@@ -1020,6 +1020,97 @@ fn curve_label(curve: &CurveGeometry) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ProjectionView {
+    Front,
+    Top,
+    Right,
+    Isometric,
+}
+
+impl ProjectionView {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Front => "主视图",
+            Self::Top => "俯视图",
+            Self::Right => "右视图",
+            Self::Isometric => "等轴测",
+        }
+    }
+
+    pub const fn camera(self) -> ([f64; 3], [f64; 3]) {
+        match self {
+            Self::Front => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            Self::Top => ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            Self::Right => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            Self::Isometric => ([1.0, 1.0, 1.0], [0.0, 0.0, 1.0]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ProjectionSource {
+    Edge(TopologyId),
+    Face(TopologyId),
+}
+
+#[derive(Clone, Debug)]
+pub struct BRepProjectedCurve {
+    pub source: ProjectionSource,
+    /// Deterministic segment ordinal within one source entity and camera.
+    pub segment_index: usize,
+    pub visible: bool,
+    pub class: haecceity::hlr::Class,
+    pub points: Vec<[f64; 2]>,
+    pub exact: Option<haecceity::hlr::Exact>,
+}
+
+/// Draftwright's HLR kernel projection with the source edge/face identity preserved.
+/// Part-local HLR indices are mapped back through the exact CAD-IR traversal order.
+pub fn project_brep_view_with_source(
+    brep: &BRepTopology,
+    unit_scale_to_mm: f64,
+    view: ProjectionView,
+) -> Result<Vec<BRepProjectedCurve>, String> {
+    if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
+        return Err("投影要求已确认的源长度单位，拒绝猜测比例。".into());
+    }
+    let built = build_haecceity_part(brep, unit_scale_to_mm)?;
+    let (toward, up) = view.camera();
+    let camera = haecceity::hlr::View::new(toward, up)
+        .ok_or_else(|| format!("{} 相机方向无效。", view.label()))?;
+    let projected = haecceity::hlr::project_with_origin(&built.part, &camera)
+        .map_err(|error| format!("{} HLR 投影失败：{error}", view.label()))?;
+    let mut segment_counts = BTreeMap::<ProjectionSource, usize>::new();
+    let mut curves = Vec::with_capacity(projected.len());
+    for (piece, origin) in projected {
+        let source = match origin {
+            haecceity::hlr::ProjectionOrigin::Edge(index) => {
+                let edge = brep.edges.get(index)
+                    .ok_or_else(|| format!("HLR 返回越界 Edge 源索引 {index}。"))?;
+                ProjectionSource::Edge(edge.id)
+            }
+            haecceity::hlr::ProjectionOrigin::Face(index) => {
+                let face = brep.faces.get(index)
+                    .ok_or_else(|| format!("HLR 返回越界 Face 源索引 {index}。"))?;
+                ProjectionSource::Face(face.id)
+            }
+            _ => continue,
+        };
+        let segment_index = segment_counts.entry(source).or_default();
+        curves.push(BRepProjectedCurve {
+            source,
+            segment_index: *segment_index,
+            visible: piece.visible,
+            class: piece.class,
+            points: piece.points,
+            exact: piece.exact,
+        });
+        *segment_index += 1;
+    }
+    Ok(curves)
+}
+
 struct BuiltPart {
     part: Part,
     diagnostics: Vec<String>,
