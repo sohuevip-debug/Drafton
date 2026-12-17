@@ -2921,10 +2921,9 @@ impl MyCadApp {
                                                     ui.separator();
                                                     ui.label(egui::RichText::new(format!("自动标注候选：{} 项", projection.annotations.len())).small().strong());
                                                     for annotation in projection.annotations.iter().take(12) {
-                                                        let source_label = match annotation.source {
-                                                            ProjectionSource::Edge(id) => format!("Edge #{}", id.0),
-                                                            ProjectionSource::Face(id) => format!("Face #{}", id.0),
-                                                        };
+                                                        let sources = std::iter::once(annotation.source)
+                                                            .chain(annotation.related_sources.iter().copied())
+                                                            .collect::<Vec<_>>();
                                                         ui.horizontal_wrapped(|ui| {
                                                             ui.label(format!(
                                                                 "{} · {} · ({:.2}, {:.2}) mm",
@@ -2933,8 +2932,14 @@ impl MyCadApp {
                                                                 annotation.anchor[0],
                                                                 annotation.anchor[1],
                                                             ));
-                                                            if ui.small_button(format!("定位 {source_label}")).clicked() {
-                                                                selected_projection_source = Some((topology_index, annotation.source));
+                                                            for source in sources {
+                                                                let source_label = match source {
+                                                                    ProjectionSource::Edge(id) => format!("Edge #{}", id.0),
+                                                                    ProjectionSource::Face(id) => format!("Face #{}", id.0),
+                                                                };
+                                                                if ui.small_button(format!("定位 {source_label}")).clicked() {
+                                                                    selected_projection_source = Some((topology_index, source));
+                                                                }
                                                             }
                                                         });
                                                     }
