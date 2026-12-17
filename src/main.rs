@@ -2406,7 +2406,7 @@ impl MyCadApp {
                                             .map(|face| face.to_string()).collect::<Vec<_>>()
                                     };
                                     if !face_refs.is_empty() {
-                                        ui.label(egui::RichText::new(format!("定义面 ID：{}", face_refs.join(", "))).small().weak());
+                                        ui.label(egui::RichText::new(format!("定义面引用：{}", face_refs.join(", "))).small().weak());
                                     }
                                     let summary = feature_parameter_summary(&item.feature.parameters);
                                     if !summary.is_empty() {
