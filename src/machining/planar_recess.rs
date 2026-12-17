@@ -411,6 +411,7 @@ struct MouthSide{
     host:TopologyId,
     transitions:Vec<TopologyId>,
     depth:f64,
+    host_ends:ContactEnds,
 }
 // Verify the local straight upper boundary only, not a closed mouth loop.
 // Distinct floor and mouth transition groups may share the visible wall,
@@ -448,9 +449,74 @@ fn folded_mouth_side(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
             else{depth>maximum+t&&q.iter().all(|v|(dot(sub(v.1,f.origin),x)-wall_x)*outward>t)};
         if !good{continue;}
         if result.is_some(){return None;} // Ambiguous competing upper hosts.
-        result=Some(MouthSide{host,transitions:ids,depth});
+        result=Some(MouthSide{host,transitions:ids,depth,host_ends:q});
     }
     result
+}
+
+// An open terminal is supported by a single real external planar face.
+// The notch must run through the ordered cross-section roles on its outer
+// wire, joining the two verified mouth contacts by source vertex identity.
+// Initially accept straight terminal edges only (e.g. chamfers), not arcs.
+fn folded_open_end(b:&BRepTopology,g:&BrepAag,floor:TopologyId,roles:&[Vec<TopologyId>],
+    a:&MouthSide,c:&MouthSide,origin:[f64;3],axis:[f64;3],end:usize,station:f64,t:f64)->Option<TopologyId>{
+    use EdgeAdjacencyKind::Convex;
+    let on_end=|p:&ContactEnds|p.iter().all(|v|near(dot(sub(v.1,origin),axis),station,t));
+    let mut candidates=Vec::new();
+    for &edge in g.face_edges(floor){
+        let Some(p)=edge_points(b,g,edge,t)else{continue;};
+        if !on_end(&p){continue;}
+        let Some(face)=neighbour(g,floor,edge,Convex)else{continue;};
+        if clean(g,face,floor)&&g.nodes()[&face].tolerance<=t&&
+            plane(g,face).is_some_and(|p|parallel(p.normal,axis)&&near(dot(sub(p.origin,origin),axis),station,t))&&
+            wire_contains(b,g,face,edge,WireRole::Outer){candidates.push(face);}
+    }
+    if candidates.len()!=1{return None;}
+    let host=candidates[0];
+    if roles.iter().flatten().any(|&id|id==host)||host==a.host||host==c.host{return None;}
+    let face=g.face(b,host)?;
+    // Exactly one outer wire; a closed inner loop is not an open notch.
+    let outer:Vec<_>=face.wires.iter().enumerate().filter(|(i,_)|face.wire_roles.get(*i)==Some(&WireRole::Outer)).collect();
+    if outer.len()!=1{return None;}
+    let w=g.wire(b,*outer[0].1)?;
+    if !w.is_closed||w.edges.iter().copied().collect::<BTreeSet<_>>().len()!=w.edges.len(){return None;}
+    let outer_edges:BTreeSet<_>=w.edges.iter().copied().collect();
+    let terminal=|id:TopologyId,vertex:TopologyId|->Option<TopologyId>{
+        let mut found=None;
+        for &e in g.shared_edges(id,host){
+            if !outer_edges.contains(&e)||neighbour(g,id,e,Convex)!=Some(host){continue;}
+            let Some(p)=edge_points(b,g,e,t)else{continue;};
+            if on_end(&p)&&p.iter().any(|v|v.0==vertex){
+                if found.replace(e).is_some(){return None;}
+            }
+        }
+        found
+    };
+    let start=a.host_ends[end].0;let finish=c.host_ends[end].0;
+    if start==finish{return None;}
+    let first=terminal(a.host,start)?;let last=terminal(c.host,finish)?;
+    if first==last{return None;}
+    let mut used=BTreeSet::from([first,last]);let mut vertices=BTreeSet::from([start]);
+    let mut current=start;
+    for group in roles{
+        if group.is_empty(){continue;}
+        let mut selected=None;
+        for &id in group{
+            for &e in g.shared_edges(id,host){
+                if !outer_edges.contains(&e)||neighbour(g,id,e,Convex)!=Some(host){continue;}
+                let Some(p)=edge_points(b,g,e,t)else{continue;};
+                if !on_end(&p){continue;}
+                // A split group must have exactly one physical terminal edge.
+                if selected.replace((e,p)).is_some(){return None;}
+            }
+        }
+        let (e,p)=selected?;
+        if !used.insert(e){return None;}
+        current=if p[0].0==current{p[1].0}else if p[1].0==current{p[0].0}else{return None;};
+        if !vertices.insert(current){return None;}
+    }
+    if current!=finish{return None;}
+    Some(host)
 }
 
 // The folded graph supplies adjacency only. Physical contact edges on both
@@ -507,12 +573,12 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                     if !near(bottom,dot(sub(q[1].1,f.origin),f.normal)*sign,t){return None;}
                     Some((span,ids,sign,fx,bottom))
                 };
-                let Some((sa,mut ta,za,fa,ba))=support(a,x0)else{continue;};
+                let Some((sa,ta_side,za,fa,ba))=support(a,x0)else{continue;};
                 let Some((sc,tc,zc,fc,bc))=support(c,x1)else{continue;};
                 // The two floor contacts must preserve the ordering of the
                 // theoretical walls and leave a nondegenerate physical floor.
                 if (fa-fc)*(x0-x1)<=0.||(fa-fc).abs()<=200.*t||za!=zc||!near(sa[0],sc[0],t)||!near(sa[1],sc[1],t)||ta.is_empty()&&tc.is_empty(){continue;}
-                ta.extend(tc);ta.sort_unstable();ta.dedup();
+                let mut ta=ta_side.clone();ta.extend(tc.iter().copied());ta.sort_unstable();ta.dedup();
                 let w=width*scale;let len=(sa[1]-sa[0])*scale;
                 if !w.is_finite()||!len.is_finite()||w<=0.||len<=0.{continue;}
                 let mut related=vec![a,c];related.extend(ta.iter().copied());
@@ -528,11 +594,22 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                             .chain(mc.transitions.iter().copied()).collect();
                         related.extend(extra.into_iter().filter(|id|*id!=floor&&*id!=a&&*id!=c&&!ta.contains(id)));
                         mouth_detail=format!("双侧直段槽口共面，局部支撑深度 {:.6} mm，槽口过渡面 {} 个",depth,ma.transitions.len()+mc.transitions.len());
+                        let roles=[ma.transitions.clone(),vec![a],ta_side.clone(),vec![floor],tc.clone(),vec![c],mc.transitions.clone()];
+                        let mut ends=[None;2];
+                        for end in 0..2{
+                            ends[end]=folded_open_end(b,g,floor,&roles,&ma,&mc,f.origin,y,end,sa[end],t);
+                        }
+                        // Keep an individual verified end as evidence, but
+                        // never infer a closed opposite end from its absence.
+                        if ends[0].is_some()&&ends[0]==ends[1]{ends=[None;2];}
+                        let end_faces:BTreeSet<_>=ends.into_iter().flatten().collect();
+                        mouth_detail.push_str(&format!("；真实开放端外环接触链验证 {}/2",end_faces.len()));
+                        for id in end_faces{if !related.contains(&id){related.push(id);}}
                     }
                 }
                 out.push(TopoGeomFeature{kind:TopoGeomFeatureKind::ParallelWallRecessCandidate,entity_id:floor,
                     entity_kind:"Face",related_entity_ids:related,
-                    detail:format!("虚拟折叠 AAG 凹区边界候选：底部过渡面 {} 个；理论壁间距 {:.6} mm，实际接触公共直段 {:.6} mm；{}；圆角凹凸、槽端及完整入口未验证，不用于自动标注",ta.len(),w,len,mouth_detail)});
+                    detail:format!("虚拟折叠 AAG 凹区边界候选：底部过渡面 {} 个；理论壁间距 {:.6} mm，实际接触公共直段 {:.6} mm；{}；圆角凹凸、未验证端部及完整入口不作推断，不用于自动标注",ta.len(),w,len,mouth_detail)});
                 if out.len()>20_000{return Vec::new();}
             }
         }
@@ -864,7 +941,7 @@ mod tests{
         assert_eq!(fold.hidden().len(),4);
         let result=folded_candidates(&b,&g,&fold,1.);
         let hit=result.iter().find(|f|f.entity_id==TopologyId(15)).expect("missing split-chamfer floor candidate");
-        let expected:BTreeSet<_>=[13,17,14,24,16,26,12,18].into_iter().map(TopologyId).collect();
+        let expected:BTreeSet<_>=[13,17,14,24,16,26,12,18,30,31].into_iter().map(TopologyId).collect();
         assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),expected);
         assert!(hit.detail.contains("局部支撑深度 3.000000 mm"));
         let seam=g.shared_edges(TopologyId(14),TopologyId(24))[0];
@@ -928,9 +1005,19 @@ mod tests{
         assert_eq!(fold.hidden().len(),8);
         let result=folded_candidates(&b,&g,&fold,1.);
         let hit=result.iter().find(|f|f.entity_id==TopologyId(16)).expect("missing four-group recess");
-        let expected:BTreeSet<_>=[12,13,113,14,15,115,17,117,18,19,119,20].into_iter().map(TopologyId).collect();
+        let expected:BTreeSet<_>=[12,13,113,14,15,115,17,117,18,19,119,20,200,201].into_iter().map(TopologyId).collect();
         assert_eq!(hit.related_entity_ids.iter().copied().collect::<BTreeSet<_>>(),expected);
         assert!(hit.detail.contains("局部支撑深度 5.000000 mm"));
+        assert!(hit.detail.contains("真实开放端外环接触链验证 2/2"));
+        let end_edge=g.shared_edges(TopologyId(16),TopologyId(200))[0];
+        let mut wrong_end=labels.clone();wrong_end.insert(end_edge,Concave);
+        let mut end_graph=g.clone();end_graph.set_dihedrals(&wrong_end,DihedralSource::Occt);
+        let end_fold=FoldedAag::from_native_transitions(Arc::new(end_graph.clone()),&features);
+        let partial=folded_candidates(&b,&end_graph,&end_fold,1.);
+        let hit=partial.iter().find(|f|f.entity_id==TopologyId(16)).unwrap();
+        assert!(hit.detail.contains("真实开放端外环接触链验证 1/2"));
+        assert!(!hit.related_entity_ids.contains(&TopologyId(200)));
+        assert!(hit.related_entity_ids.contains(&TopologyId(201)));
         let edge=g.shared_edges(TopologyId(13),TopologyId(14))[0];
         let mut wrong=labels;wrong.insert(edge,Concave);g.set_dihedrals(&wrong,DihedralSource::Occt);
         let fold=FoldedAag::from_native_transitions(Arc::new(g.clone()),&features);
