@@ -752,7 +752,7 @@ mod tests {
             cadrum::DVec3::ZERO,
             cadrum::DVec3::splat(10.0),
         );
-        let shell = cadrum::Shell::sew(source_solid.iter_face(), 1.0e-7).unwrap();
+        let shell = cadrum::Shell::sew(source_solid.iter_face().take(5), 1.0e-7).unwrap();
         let mut edge_ids = HashMap::new();
         let mut face_ids = HashMap::new();
         let mut seen_edges = std::collections::HashSet::new();
