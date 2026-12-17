@@ -2057,10 +2057,11 @@ impl MyCadApp {
                     };
                     let Some(unit_scale) = unit_scale else {
                         let summary = feature_recognition::analyze_topology_only(brep);
-                        let topo_features = topology_features::recognize_topology_features(brep);
+                        let topo_features = topology_features::recognize_topology_features(brep, &std::collections::BTreeMap::new());
                         for model_index in model_indices {
                             topology_results.push(ModelGeometryTopology {
                                 model_index,
+                                geometry_id: Some(geometry_id),
                                 summary: summary.clone(),
                                 topo_features: topo_features.clone(),
                                 candidate_count: 0,
@@ -2069,12 +2070,19 @@ impl MyCadApp {
                             });
                         }
                         diagnostics.push(format!(
-                            "Geometry {}：长度单位未知；已完成无量纲几何/拓扑分析，但拒绝猜测单位并跳过加工特征识别。",
+                            "Geometry {}：长度单位未知；已完成拓扑图和解析几何关系分析；凸/凹/相切及加工尺寸判定需要可信单位与公差，已保留为未定。",
                             geometry_id.0
                         ));
                         continue;
                     };
-                    let topo_features = topology_features::recognize_topology_features(brep);
+                    let adjacency = match feature_recognition::classify_brep_adjacencies(brep, unit_scale) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            diagnostics.push(format!("Geometry {}：逐边二面角判定未完成：{error}", geometry_id.0));
+                            std::collections::BTreeMap::new()
+                        }
+                    };
+                    let topo_features = topology_features::recognize_topology_features(brep, &adjacency);
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
@@ -2083,6 +2091,7 @@ impl MyCadApp {
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,
+                                    geometry_id: Some(geometry_id),
                                     summary: recognition.topology.clone(),
                                     topo_features: topo_features.clone(),
                                     candidate_count: recognition.candidate_count,
@@ -2092,12 +2101,27 @@ impl MyCadApp {
                                 for feature in &recognition.features {
                                     results.push(ModelRecognizedFeature {
                                         model_index,
+                                        geometry_id: Some(geometry_id),
                                         feature: feature.clone(),
                                     });
                                 }
                             }
                         }
-                        Err(error) => diagnostics.push(format!("Geometry {}：{error}", geometry_id.0)),
+                        Err(error) => {
+                            diagnostics.push(format!("Geometry {}：{error}", geometry_id.0));
+                            let summary = feature_recognition::analyze_topology_only(brep);
+                            for model_index in model_indices {
+                                topology_results.push(ModelGeometryTopology {
+                                    model_index,
+                                    geometry_id: Some(geometry_id),
+                                    summary: summary.clone(),
+                                    topo_features: topo_features.clone(),
+                                    candidate_count: 0,
+                                    rejected_candidate_count: 0,
+                                    recognizer_failure_count: 1,
+                                });
+                            }
+                        }
                     }
                 }
                 let _ = sender.send(FeatureRecognitionMessage::Completed {
