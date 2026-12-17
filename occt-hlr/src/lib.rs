@@ -174,6 +174,29 @@ mod tests {
     }
 
     #[test]
+    fn native_hlr_handles_curved_analytic_surfaces() {
+        let fixtures = [
+            cadrum::Solid::cylinder(5.0, cadrum::DVec3::new(0.0, 0.0, 20.0)),
+            cadrum::Solid::sphere(8.0),
+            cadrum::Solid::torus(12.0, 3.0, cadrum::DVec3::Z),
+        ];
+        for (index, solid) in fixtures.iter().enumerate() {
+            let mut payload = Vec::new();
+            cadrum::Solid::write_brep([solid], &mut payload).unwrap();
+            let projection = project(
+                &payload,
+                [1.0, 1.0, 1.0],
+                [0.0, 0.0, 1.0],
+                0.01,
+                0.05,
+            ).unwrap_or_else(|error| panic!("analytic fixture {index} HLR failed: {error}"));
+            assert!(projection.source_face_count > 0);
+            assert!(!projection.curves.is_empty(), "analytic fixture {index} returned no HLR curves");
+            assert!(projection.curves.iter().all(|curve| curve.points.len() >= 2));
+        }
+    }
+
+    #[test]
     fn rejects_invalid_camera_and_tolerances_before_ffi() {
         assert!(project(&[1], [0.0; 3], [0.0; 3], 0.01, 0.1).is_err());
         assert!(project(&[1], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.0, 0.1).is_err());
