@@ -2295,7 +2295,7 @@ impl MyCadApp {
         egui::CollapsingHeader::new("B-Rep 特征识别")
             .default_open(true)
             .show(ui, |ui| {
-                ui.label(egui::RichText::new("仅识别精确 B-Rep（CAD-IR BRep/Hybrid、STEP）；Mesh-only / Faceted-only 几何不会参与识别。").weak().small());
+                ui.label(egui::RichText::new("仅识别精确 B-Rep（CAD-IR BRep/Hybrid、STEP）；Mesh-only / Faceted-only 几何跳过；加工参数统一为 mm。").weak().small());
                 ui.horizontal(|ui| {
                     if self.feature_running {
                         ui.spinner();
