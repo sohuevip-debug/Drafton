@@ -902,12 +902,12 @@ fn format_mm(value: f64) -> String {
 /// the responsibility of the drawing layout engine.
 pub fn build_drawing_annotation_candidates(
     features: &[RecognizedFeature],
-    views: &[(ProjectionView, Vec<BRepProjectedCurve>)],
+    views: &[ProjectionView],
 ) -> Vec<DrawingAnnotationCandidate> {
     let mut candidates = Vec::new();
     for (feature_index, feature) in features.iter().enumerate() {
         let Some(source) = annotation_source(feature) else { continue };
-        for (view, _) in views {
+        for view in views {
             let (toward, up) = view.camera();
             let Some(camera) = haecceity::hlr::View::new(toward, up) else { continue };
             match feature.family.as_str() {
@@ -1074,7 +1074,7 @@ pub fn build_drawing_annotation_candidates(
 pub fn build_overall_dimension_candidates(
     brep: &BRepTopology,
     unit_scale_to_mm: f64,
-    views: &[(ProjectionView, Vec<BRepProjectedCurve>)],
+    views: &[ProjectionView],
 ) -> Vec<DrawingAnnotationCandidate> {
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 || brep.vertices.len() < 2 {
         return Vec::new();
@@ -1088,7 +1088,7 @@ pub fn build_overall_dimension_candidates(
         vertex.point.0[2] * unit_scale_to_mm,
     ]).collect::<Vec<_>>();
     let mut candidates = Vec::new();
-    for (view, _) in views {
+    for view in views {
         if *view == ProjectionView::Isometric { continue; }
         let (toward, up) = view.camera();
         let Some(camera) = haecceity::hlr::View::new(toward, up) else { continue };
@@ -1947,10 +1947,7 @@ mod tests {
             "depth": 20.0
         }));
         hole.defining_faces.push(TopologyId(501));
-        let views = vec![
-            (ProjectionView::Front, Vec::new()),
-            (ProjectionView::Top, Vec::new()),
-        ];
+        let views = vec![ProjectionView::Front, ProjectionView::Top];
         let annotations = build_drawing_annotation_candidates(&[hole], &views);
         let front_centerline = annotations.iter().find(|item| {
             item.view == ProjectionView::Front && item.kind == DrawingAnnotationKind::HoleCenterline
@@ -2100,10 +2097,7 @@ mod tests {
     #[test]
     fn overall_dimensions_are_measured_in_orthographic_views_and_source_linked() {
         let brep = square_projection_brep();
-        let views = vec![
-            (ProjectionView::Top, Vec::new()),
-            (ProjectionView::Isometric, Vec::new()),
-        ];
+        let views = vec![ProjectionView::Top, ProjectionView::Isometric];
         let dimensions = build_overall_dimension_candidates(&brep, 2.0, &views);
         assert_eq!(dimensions.len(), 2);
         assert!(dimensions.iter().all(|item| item.kind == DrawingAnnotationKind::OverallDimension));
