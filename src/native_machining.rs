@@ -22,7 +22,7 @@ pub fn cylindrical_evidence(
     let mut records = Vec::new();
     let mut family_counts = [0usize;2];
     let mut profile_counts=[0usize;2];
-    let mut cone_counts=[0usize;2];
+    let mut cone_counts=[0usize;3];
     for solid in solids {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
@@ -121,6 +121,48 @@ pub fn cylindrical_evidence(
                     }
                 }
             }
+            // Both cone ends can be present on one drilling: a widening mouth
+            // and a pointed bottom. Verify both source carriers before publishing.
+            if let Some((entry,tip))=dual_conical_combination(&segment) {
+                let mouth=segment.cones[entry].unwrap();
+                let bottom=segment.cones[tip].unwrap();
+                let mut resolved=Vec::new();
+                for (end,cone) in [(entry,mouth),(tip,bottom)] {
+                    let Some(native)=faces.get(cone.face_index) else {continue;};
+                    let Some(&cone_id)=reverse.get(&native.id()) else {continue;};
+                    let Some(&(cone_index,source))=source_faces.get(&cone_id) else {continue;};
+                    if cone_id!=id && conical_identity_matches(brep,id,cone_id,&segment,end,&cone,source.tolerance,tolerance) {
+                        resolved.push((cone_id,cone_index));
+                    }
+                }
+                if resolved.len()==2 && resolved[0].0!=resolved[1].0 {
+                    let total=(segment.length+mouth.length+bottom.length)*scale;
+                    let mouth_diameter=2.0*mouth.far_radius*scale;
+                    let mouth_depth=mouth.length*scale;
+                    let bottom_depth=bottom.length*scale;
+                    let axis=segment.axis.map(|v|if entry==0 {v}else{-v});
+                    let entry_point=endpoint(&segment,entry);
+                    let location=std::array::from_fn::<_,3,_>(|i|(entry_point[i]-axis[i]*mouth.length)*scale);
+                    if [total,mouth_diameter,mouth_depth,bottom_depth].iter().all(|v|v.is_finite()&&*v>0.0)
+                        && location.iter().all(|v|v.is_finite()) {
+                        records.push(SupportingEvidenceRecord {
+                            evidence_index:records.len(),family_record_index:cone_counts[2],
+                            family:"native_countersunk_drill_blind".into(),
+                            record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"countersunk_drill_blind",
+                                "diameter_mm":diameter,"axial_span_mm":total,"cylindrical_depth_mm":length,
+                                "cone_depth_mm":mouth_depth,"included_angle_deg":mouth.included_angle.to_degrees(),
+                                "mouth_diameter_mm":mouth_diameter,"bottom_depth_mm":bottom_depth,
+                                "bottom_angle_deg":bottom.included_angle.to_degrees(),"axis":axis,"entry_mm":location,
+                                "scope":"widening mouth and pointed bottom; sampled clearance; machining intent not inferred"}),
+                            defining_face_indices:vec![index,resolved[0].1,resolved[1].1],
+                            constituent_face_indices:Vec::new(),host_face_indices:Vec::new(),instance_face_group_indices:Vec::new(),
+                            defining_faces:vec![id,resolved[0].0,resolved[1].0],constituent_faces:Vec::new(),
+                            host_faces:Vec::new(),instance_face_groups:Vec::new(),
+                        });
+                        cone_counts[2]+=1;
+                    }
+                }
+            }
             if segment.kind==CylindricalKind::BoreWall && segment.interior_clear {
                 mapped.push(MappedBore { id, index, segment, tolerance });
             }
@@ -173,9 +215,21 @@ fn simple_conical_combination(s:&CylindricalSegment)->Option<(usize,occt_hlr::Co
     }
 }
 
+fn dual_conical_combination(s:&CylindricalSegment)->Option<(usize,usize)> {
+    use occt_hlr::ConicalEndKind::*;
+    if s.kind!=CylindricalKind::BoreWall || !s.interior_clear || s.ends!=[CylinderEnd::Unknown;2] {return None;}
+    let [Some(a),Some(b)]=s.cones else {return None;};
+    if a.face_index==b.face_index {return None;}
+    match (a.kind,b.kind) {
+        (WideningEntry,PointedBottom)=>Some((0,1)),
+        (PointedBottom,WideningEntry)=>Some((1,0)),
+        _=>None,
+    }
+}
+
 fn conical_identity_matches(brep:&BRepTopology,cylinder:TopologyId,cone_id:TopologyId,
     s:&CylindricalSegment,end:usize,cone:&occt_hlr::ConicalEnd,cone_tol:f64,tol:f64)->bool {
-    if !cone_tol.is_finite()||cone_tol<0.0{return false;}
+    if end>1 || cylinder==cone_id || !cone_tol.is_finite()||cone_tol<0.0 || !tol.is_finite() || tol<=0.0 {return false;}
     let tol=tol.max(cone_tol)*4.0;
     if !tol.is_finite()||tol>=s.radius*0.02{return false;}
     let Some(face)=brep.faces.iter().find(|f|f.id==cone_id) else{return false;};
@@ -192,7 +246,8 @@ fn conical_identity_matches(brep:&BRepTopology,cylinder:TopologyId,cone_id:Topol
     if shared.len()!=1{return false;}
     let Some(edge)=brep.edges.iter().find(|e|e.id==shared[0].edge) else{return false;};
     let CurveGeometry::Circle{center:rim,axis:rim_axis,radius}=&edge.curve else{return false;};
-    edge.is_closed&&edge.range.start.is_finite()&&edge.range.end.is_finite()&&
+    edge.is_closed&&edge.tolerance.is_finite()&&edge.tolerance>=0.0&&edge.tolerance<=tol&&
+        edge.range.start.is_finite()&&edge.range.end.is_finite()&&
         ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()<=1.0e-6&&
         radius.is_finite()&&(*radius-s.radius).abs()<=tol&&parallel(rim_axis.0,s.axis)&&
         norm(sub(rim.0,center))<=tol
@@ -483,6 +538,25 @@ mod tests {
         b.segment.ends[0]=Unknown;
         b.segment.cones[0]=Some(tip);
         assert!(simple_conical_combination(&b.segment).is_none(),"complex dual-cone profile not yet supported");
+    }
+
+    #[test]
+    fn dual_cone_profile_requires_one_mouth_and_one_pointed_bottom() {
+        use occt_hlr::{ConicalEnd,ConicalEndKind::*};
+        let mut b=bore(1,3.0,2.5,1.0,[CylinderEnd::Unknown;2]);
+        let mouth=ConicalEnd{kind:WideningEntry,face_index:2,length:2.0,far_radius:5.0,included_angle:std::f64::consts::FRAC_PI_2};
+        let tip=ConicalEnd{kind:PointedBottom,face_index:3,length:3.0,far_radius:0.0,included_angle:std::f64::consts::FRAC_PI_2};
+        b.segment.cones=[Some(mouth),Some(tip)];
+        assert_eq!(dual_conical_combination(&b.segment),Some((0,1)));
+        b.segment.cones.reverse();
+        assert_eq!(dual_conical_combination(&b.segment),Some((1,0)));
+        b.segment.cones=[Some(tip),Some(tip)];
+        assert_eq!(dual_conical_combination(&b.segment),None);
+        b.segment.cones=[Some(mouth),Some(ConicalEnd{face_index:2,..tip})];
+        assert_eq!(dual_conical_combination(&b.segment),None);
+        b.segment.cones=[Some(mouth),Some(tip)];
+        b.segment.interior_clear=false;
+        assert_eq!(dual_conical_combination(&b.segment),None);
     }
 
     #[test]
