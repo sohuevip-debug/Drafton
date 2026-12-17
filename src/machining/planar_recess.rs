@@ -211,6 +211,119 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
     Some(Verified{kind,floor,walls:wall_ids,hosts:hosts.into_iter().collect(),opening_faces,
         floor_rims,top_rims,width,length,depth})
 }
+
+// Convex polygon pocket, independent of the opposing-wall seed. The cyclic
+// floor loop is reconstructed from actual vertex IDs, never wire list order.
+fn polygon(b:&BRepTopology,g:&BrepAag,floor:TopologyId)->Option<(Vec<TopologyId>,TopologyId,Vec<TopologyId>,Vec<TopologyId>,f64,f64)>{
+    use EdgeAdjacencyKind::{Concave,Convex};
+    let f=plane(g,floor)?;
+    if !clean(g,floor,floor){return None;}
+    let n=g.nodes().get(&floor)?;
+    let face=g.face(b,floor)?;
+    if !n.trim.has_one_closed_outer()||n.trim.inner!=0||face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+    let wire=g.wire(b,face.wires[0])?;
+    let count=wire.edges.len();
+    if !wire.is_closed||!(3..=64).contains(&count)||g.face_edges(floor).len()!=count||
+        wire.edges.iter().copied().collect::<BTreeSet<_>>()!=g.face_edges(floor).iter().copied().collect(){return None;}
+    let mut t=n.tolerance.max(1e-8);
+    for &id in &wire.edges{
+        let e=g.edge(b,id)?;
+        if !e.tolerance.is_finite()||e.tolerance<0.{return None;}t=t.max(e.tolerance);
+        for &v in &e.vertices{let x=g.vertex(b,v)?.tolerance;if !x.is_finite()||x<0.{return None;}t=t.max(x);}
+    }
+    t*=4.;
+    if !t.is_finite(){return None;}
+    let mut adjacent=BTreeMap::<TopologyId,Vec<(TopologyId,TopologyId)>>::new();
+    let mut points=BTreeMap::new();
+    for &id in &wire.edges{
+        let [(a,p),(c,q)]=edge_points(b,g,id,t)?;
+        if dot(sub(p,f.origin),f.normal).abs()>t||dot(sub(q,f.origin),f.normal).abs()>t{return None;}
+        points.insert(a,p);points.insert(c,q);
+        adjacent.entry(a).or_default().push((c,id));adjacent.entry(c).or_default().push((a,id));
+    }
+    if adjacent.len()!=count||adjacent.values().any(|v|v.len()!=2){return None;}
+    let start=*adjacent.keys().next()?;
+    let mut current=start;let mut previous=None;let mut used=BTreeSet::new();
+    let mut verts=Vec::new();let mut rims=Vec::new();
+    for _ in 0..count{
+        if !used.insert(current){return None;}
+        verts.push(points[&current]);
+        let &(next,edge)=adjacent.get(&current)?.iter().find(|(v,_)|Some(*v)!=previous)?;
+        rims.push(edge);previous=Some(current);current=next;
+    }
+    if current!=start{return None;}
+    let dirs=(0..count).map(|i|unit(sub(verts[(i+1)%count],verts[i]))).collect::<Option<Vec<_>>>()?;
+    let turn=dot(cross(dirs[0],dirs[1]),f.normal);
+    if turn.abs()<=1e-6{return None;}
+    // Every other vertex must be strictly inside each supporting half-plane.
+    // This also excludes self-intersecting star polygons and collinear splits.
+    for i in 0..count{
+        for j in 0..count{
+            if j==i||j==(i+1)%count{continue;}
+            if dot(cross(dirs[i],sub(verts[j],verts[i])),f.normal)*turn.signum()<=t{return None;}
+        }
+    }
+    // Rectangles are owned by the existing rectangular recognizer.
+    if count==4&&(0..4).all(|i|dot(dirs[i],dirs[(i+1)%4]).abs()<=1e-6){return None;}
+    let mut walls=Vec::new();
+    for i in 0..count{
+        let wall=neighbour(g,floor,rims[i],Concave)?;
+        let p=plane(g,wall)?;
+        if !clean(g,wall,floor)||g.nodes()[&wall].tolerance>t||dot(p.normal,f.normal).abs()>1e-6||
+            dot(p.normal,dirs[i]).abs()>1e-6{return None;}
+        walls.push(wall);
+    }
+    if walls.iter().copied().collect::<BTreeSet<_>>().len()!=count{return None;}
+    let first=rectangle(b,g,walls[0],verts[0],[dirs[0],f.normal],t)?;
+    let z=if near(first.bounds[1][0],0.,t)&&first.bounds[1][1]>100.*t{f.normal}
+        else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]<-100.*t{f.normal.map(|x|-x)}else{return None;};
+    let depth=first.bounds[1][1]-first.bounds[1][0];
+    if !depth.is_finite()||depth<=200.*t{return None;}
+    let mut top=Vec::new();let mut host=None;
+    for i in 0..count{
+        let wall=walls[i];let r=rectangle(b,g,wall,verts[i],[dirs[i],z],t)?;
+        let length=norm(sub(verts[(i+1)%count],verts[i]));
+        if !near(r.bounds[0][0],0.,t)||!near(r.bounds[0][1],length,t)||
+            !near(r.bounds[1][0],0.,t)||!near(r.bounds[1][1],depth,t)||r.edges[2]!=rims[i]||
+            neighbour(g,wall,r.edges[0],Concave)!=Some(walls[(i+count-1)%count])||
+            neighbour(g,wall,r.edges[1],Concave)!=Some(walls[(i+1)%count]){return None;}
+        let h=neighbour(g,wall,r.edges[3],Convex)?;
+        if h==floor||walls.contains(&h)||host.is_some_and(|old|old!=h)||!clean(g,h,floor)||
+            g.nodes()[&h].tolerance>t{return None;}
+        let hp=plane(g,h)?;
+        if !parallel(hp.normal,z)||!near(dot(sub(hp.origin,f.origin),z),depth,t){return None;}
+        host=Some(h);top.push(r.edges[3]);
+    }
+    let host=host?;
+    if !g.nodes()[&host].trim.has_one_closed_outer()||top.iter().copied().collect::<BTreeSet<_>>().len()!=count||
+        !exact_inner(b,g,host,&top){return None;}
+    let area=(1..count-1).map(|i|dot(cross(sub(verts[i],verts[0]),sub(verts[i+1],verts[0])),f.normal)).sum::<f64>().abs()*0.5;
+    if !area.is_finite()||area<=0.{return None;}
+    walls.sort_unstable();rims.sort_unstable();top.sort_unstable();
+    Some((walls,host,rims,top,depth,area))
+}
+fn polygon_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<SupportingEvidenceRecord>{
+    let mut out=Vec::new();
+    for &floor in g.nodes().keys(){
+        let Some((walls,host,rims,top,depth,area))=polygon(b,g,floor)else{continue;};
+        let depth=depth*scale;let area=area*scale*scale;
+        if !depth.is_finite()||depth<=0.||!area.is_finite()||area<=0.{continue;}
+        let Some(d)=g.face_index(floor)else{continue;};
+        let Some(h)=g.face_index(host)else{continue;};
+        let Some(p)=walls.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()else{continue;};
+        out.push(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
+            family:"native_convex_polygon_pocket".into(),record:serde_json::json!({
+                "backend":"OCCT/CAD-IR","side_count":walls.len(),"depth_mm":depth,"floor_area_mm2":area,
+                "open_end_count":0,"floor_rim_ids":rims.iter().map(|id|id.0).collect::<Vec<_>>(),
+                "top_rim_ids":top.iter().map(|id|id.0).collect::<Vec<_>>(),
+                "scope":"closed convex polygonal flat-floor pocket; actual vertical wall trims; no tool accessibility inference"}),
+            defining_face_indices:vec![d],constituent_face_indices:p,host_face_indices:vec![h],
+            instance_face_group_indices:Vec::new(),defining_faces:vec![floor],constituent_faces:walls,
+            host_faces:vec![host],instance_face_groups:Vec::new()});
+    }
+    out
+}
+
 fn same(a:&Verified,b:&Verified)->bool{
     a.kind==b.kind&&a.floor==b.floor&&a.walls==b.walls&&a.hosts==b.hosts&&
         a.floor_rims==b.floor_rims&&a.top_rims==b.top_rims&&
@@ -244,6 +357,8 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
             defining_faces:vec![v.floor],constituent_faces:v.walls,host_faces:v.hosts,instance_face_groups:Vec::new()});
         *count+=1;
     }
+    let polygons=polygon_records(b,g,scale,offset+out.len());
+    out.extend(polygons);
     out
 }
 
@@ -283,6 +398,33 @@ mod tests{
         let c=RecessFloorCandidate{floor:TopologyId(1),walls:[TopologyId(2),TopologyId(3)],
             rims:[g.shared_edges(TopologyId(1),TopologyId(2))[0],g.shared_edges(TopologyId(1),TopologyId(3))[0]],width:4.,common_length:8.};
         (brep,g,c)
+    }
+    #[test]
+    fn triangle_pocket_uses_real_cycle_and_rejects_wrong_corner(){
+        let mut b=Builder::new();let n=[0.,0.,1.];
+        let tri=|z|vec![[0,0,z],[4,0,z],[0,3,z]];
+        b.face(1,n,&[tri(0)]);
+        b.face(2,[0.,1.,0.],&[vec![[0,0,0],[4,0,0],[4,0,2],[0,0,2]]]);
+        b.face(3,[0.6,0.8,0.],&[vec![[4,0,0],[0,3,0],[0,3,2],[4,0,2]]]);
+        b.face(4,[1.,0.,0.],&[vec![[0,3,0],[0,0,0],[0,0,2],[0,3,2]]]);
+        b.face(6,n,&[xy(-2,6,-2,6,2),tri(2)]);
+        b.face(10,[1.,0.,0.],&[yz(-2,-2,6,-2,2)]);
+        b.face(11,[1.,0.,0.],&[yz(6,-2,6,-2,2)]);
+        b.face(12,[0.,1.,0.],&[xz(-2,-2,6,-2,2)]);
+        b.face(13,[0.,1.,0.],&[xz(6,-2,6,-2,2)]);
+        b.face(14,n,&[xy(-2,6,-2,6,-2)]);
+        let b=b.finish();let mut g=BrepAag::index(&b).unwrap();
+        let mut labels=g.edges().iter().map(|(&id,e)|(id,
+            if e.faces.iter().all(|f|f.0<=4){EdgeAdjacencyKind::Concave}else{EdgeAdjacencyKind::Convex})).collect::<BTreeMap<_,_>>();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let r=records(&b,&g,&[],2.,7);
+        assert_eq!(r.len(),1);assert_eq!(r[0].family,"native_convex_polygon_pocket");
+        assert_eq!(r[0].evidence_index,7);
+        assert_eq!(r[0].record["depth_mm"].as_f64(),Some(4.));
+        assert_eq!(r[0].record["floor_area_mm2"].as_f64(),Some(24.));
+        labels.insert(g.shared_edges(TopologyId(2),TopologyId(3))[0],EdgeAdjacencyKind::Convex);
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        assert!(records(&b,&g,&[],1.,0).is_empty());
     }
     #[test]
     fn three_rectangular_recess_types_preserve_actual_open_ends_and_depth(){
