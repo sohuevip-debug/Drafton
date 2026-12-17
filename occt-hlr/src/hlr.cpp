@@ -20,6 +20,7 @@
 #include <gp_Circ.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Cone.hxx>
+#include <gp_Torus.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <Geom2d_Curve.hxx>
 #include <TopAbs_Orientation.hxx>
@@ -697,6 +698,128 @@ rust::Vec<double> recognize_external_frusta(rust::Slice<const uint8_t> payload) 
         return out;
     } catch(const Standard_Failure& failure) {
         throw std::runtime_error(std::string("OCCT external frustum recognition failed: ")+failure.GetMessageString());
+    }
+}
+
+// A round-bottom external recess is the inner branch of a ring torus,
+// trimmed symmetrically about its equatorial plane. Do not confuse the
+// outer (convex) branch, a quarter-round shoulder, or an isolated torus.
+static bool append_round_recess(rust::Vec<double>& out,const TopoDS_Face& face,
+    size_t index,BRepClass3d_SolidClassifier& classifier) {
+    try {
+        BRepAdaptor_Surface surface(face);
+        if(surface.GetType()!=GeomAbs_Torus)return false;
+        const gp_Torus torus=surface.Torus();
+        const double major=torus.MajorRadius(),minor=torus.MinorRadius();
+        const gp_Pnt center=torus.Location();
+        const gp_Vec axis(torus.Axis().Direction());
+        const double pi=std::acos(-1.0),tau=2.0*pi;
+        double u0,u1,v0,v1;
+        BRepTools::UVBounds(face,u0,u1,v0,v1);
+        if(!std::isfinite(major)||!std::isfinite(minor)||major<=minor||minor<=0.0||
+            !std::isfinite(u0)||!std::isfinite(u1)||!std::isfinite(v0)||!std::isfinite(v1)||
+            std::abs(u1-u0-tau)>1.0e-6||v1<=v0||v1-v0>pi+1.0e-6)return false;
+        int wires=0;
+        for(TopExp_Explorer wx(face,TopAbs_WIRE);wx.More();wx.Next())++wires;
+        if(wires!=1)return false;
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
+        TopExp::MapShapes(face,TopAbs_EDGE,edges);
+        double tol=std::max(BRep_Tool::Tolerance(face),Precision::Confusion());
+        for(int j=1;j<=edges.Extent();++j){
+            const double t=BRep_Tool::Tolerance(TopoDS::Edge(edges(j)));
+            if(!std::isfinite(t)||t<0.0)return false;
+            tol=std::max(tol,t);
+        }
+        if(!std::isfinite(tol)||tol<=0.0||minor<=tol*100.0||major-minor<=tol*100.0)return false;
+        double z[2],r[2];int count=0,seams=0;
+        for(int j=1;j<=edges.Extent();++j){
+            const TopoDS_Edge edge=TopoDS::Edge(edges(j));
+            if(BRep_Tool::Degenerated(edge))return false;
+            if(BRep_Tool::IsClosed(edge,face)){if(++seams>1)return false;continue;}
+            if(count>=2)return false;
+            BRepAdaptor_Curve curve(edge);
+            if(curve.GetType()!=GeomAbs_Circle)return false;
+            const gp_Circ circ=curve.Circle();
+            const gp_Vec d(center,circ.Location());
+            const double t=d.Dot(axis),radius=circ.Radius();
+            if(!std::isfinite(t)||!std::isfinite(radius)||radius<=0.0||
+                (d-axis*t).Magnitude()>tol*4.0||
+                std::abs(gp_Vec(circ.Axis().Direction()).Dot(axis))<1.0-1.0e-8||
+                !std::isfinite(curve.FirstParameter())||!std::isfinite(curve.LastParameter())||
+                std::abs(curve.LastParameter()-curve.FirstParameter()-tau)>1.0e-6)return false;
+            z[count]=t;r[count]=radius;++count;
+        }
+        if(count!=2)return false;
+        if(z[0]>z[1]){std::swap(z[0],z[1]);std::swap(r[0],r[1]);}
+        const double half=(z[1]-z[0])*0.5,flank=(r[0]+r[1])*0.5,root=major-minor;
+        if(!std::isfinite(half)||half<=tol*100.0||half>minor+tol*4.0||
+            std::abs(z[0]+z[1])>tol*4.0||std::abs(r[0]-r[1])>tol*4.0||
+            flank>major+tol*4.0||flank-root<=tol*100.0)return false;
+        if(std::abs(std::hypot(flank-major,half)-minor)>tol*4.0)return false;
+        // Both parameter ends must be the actual rims. The middle must be
+        // the minimum radius, not the outer branch of the same analytic torus.
+        auto axial_radial=[&](double v,double& t,double& rho){
+            const gp_Vec d(center,surface.Value(u0,v));t=d.Dot(axis);rho=(d-axis*t).Magnitude();
+        };
+        double a,b,ra,rb,mid,rm;
+        axial_radial(v0,a,ra);axial_radial(v1,b,rb);axial_radial((v0+v1)*0.5,mid,rm);
+        if(!std::isfinite(a)||!std::isfinite(b)||!std::isfinite(ra)||!std::isfinite(rb)||
+            !std::isfinite(mid)||!std::isfinite(rm)||
+            std::abs(std::min(a,b)-z[0])>tol*4.0||std::abs(std::max(a,b)-z[1])>tol*4.0||
+            std::abs(ra-flank)>tol*4.0||std::abs(rb-flank)>tol*4.0||
+            std::abs(mid)>tol*4.0||std::abs(rm-root)>tol*4.0)return false;
+        const double probe=std::max(tol*16.0,minor*1.0e-5);
+        if(probe>=std::min({root,half,flank-root})*0.02)return false;
+        // Verify trimmed points and material on both radial sides at 40 sites.
+        for(double vf:{0.1,0.25,0.5,0.75,0.9}){
+            const double v=v0+(v1-v0)*vf;
+            for(int j=0;j<8;++j){
+                const gp_Pnt p=surface.Value(u0+(u1-u0)*(j+0.5)/8.0,v);
+                const gp_Vec d(center,p);const double t=d.Dot(axis);
+                gp_Vec radial=d-axis*t;const double rho=radial.Magnitude();
+                if(!std::isfinite(t)||!std::isfinite(rho)||std::abs(t)>half+tol*4.0||
+                    rho<root-tol*4.0||rho>flank+tol*4.0||rho>major+tol*4.0||
+                    std::abs(std::hypot(rho-major,t)-minor)>tol*4.0||rho<=probe)return false;
+                radial.Normalize();
+                classifier.Perform(p.Translated(radial*(-probe)),tol);
+                if(classifier.State()!=TopAbs_IN)return false;
+                classifier.Perform(p.Translated(radial*probe),tol);
+                if(classifier.State()!=TopAbs_OUT)return false;
+            }
+        }
+        const double row[]={static_cast<double>(index),major,minor,flank,root,2.0*half,
+            axis.X(),axis.Y(),axis.Z(),center.X(),center.Y(),center.Z(),tol};
+        for(double v:row)if(!std::isfinite(v))return false;
+        for(double v:row)out.push_back(v);
+        return true;
+    } catch(const Standard_Failure&){return false;}
+}
+
+rust::Vec<double> recognize_round_recesses(rust::Slice<const uint8_t> payload){
+    if(payload.size()==0)throw std::runtime_error("Empty native round recess B-Rep payload");
+    try{
+        TopoDS_Shape root;
+        std::istringstream input{std::string(reinterpret_cast<const char*>(payload.data()),payload.size())};
+        BinTools::Read(root,input);
+        if(root.IsNull())throw std::runtime_error("Null native round recess B-Rep payload");
+        rust::Vec<double> records;size_t count=0,solid_count=0;
+        for(TopExp_Explorer sx(root,TopAbs_SOLID);sx.More();sx.Next()){
+            ++solid_count;const TopoDS_Solid solid=TopoDS::Solid(sx.Current());
+            if(!BRepCheck_Analyzer(solid).IsValid()){
+                for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next())++count;
+                continue;
+            }
+            BRepClass3d_SolidClassifier classifier(solid);
+            for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next()){
+                append_round_recess(records,TopoDS::Face(fx.Current()),count,classifier);++count;
+            }
+        }
+        if(solid_count==0)throw std::runtime_error("Round recess recognition requires a solid");
+        rust::Vec<double> out;out.push_back(static_cast<double>(count));
+        for(double v:records)out.push_back(v);
+        return out;
+    }catch(const Standard_Failure& failure){
+        throw std::runtime_error(std::string("OCCT round recess recognition failed: ")+failure.GetMessageString());
     }
 }
 

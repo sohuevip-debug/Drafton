@@ -6,6 +6,7 @@ mod ffi {
         fn classify_shell_edges(payload: &[u8]) -> Result<Vec<u8>>;
         fn recognize_cylindrical_segments(payload: &[u8]) -> Result<Vec<f64>>;
         fn recognize_external_frusta(payload: &[u8]) -> Result<Vec<f64>>;
+        fn recognize_round_recesses(payload: &[u8]) -> Result<Vec<f64>>;
         fn project_brep(
             solids_brep: &[u8],
             shells_brep: &[u8],
@@ -182,6 +183,52 @@ pub fn recognize_external_frusta(payload:&[u8])->Result<(usize,Vec<ExternalFrust
         }
         out.push(ExternalFrustum{face_index:r[0] as usize,radii:[r[1],r[2]],length:r[3],
             axis:[r[4],r[5],r[6]],start:[r[7],r[8],r[9]],tolerance:r[10],included_angle:r[11]});
+    }
+    Ok((count,out))
+}
+
+#[derive(Clone,Debug)]
+pub struct RoundRecess {
+    pub face_index:usize,
+    pub major_radius:f64,
+    pub minor_radius:f64,
+    pub flank_radius:f64,
+    pub root_radius:f64,
+    pub width:f64,
+    pub axis:[f64;3],
+    pub center:[f64;3],
+    pub tolerance:f64,
+}
+impl RoundRecess {
+    pub fn endpoint(&self,end:usize)->[f64;3]{
+        let sign=if end==0{-0.5}else{0.5};
+        std::array::from_fn(|i|self.center[i]+sign*self.width*self.axis[i])
+    }
+}
+pub fn recognize_round_recesses(payload:&[u8])->Result<(usize,Vec<RoundRecess>),String>{
+    let raw=ffi::recognize_round_recesses(payload).map_err(|e|e.to_string())?;
+    decode_round_recesses(&raw)
+}
+fn decode_round_recesses(raw:&[f64])->Result<(usize,Vec<RoundRecess>),String>{
+    let Some((&count,body))=raw.split_first()else{return Err("Missing round recess face count".into());};
+    if !count.is_finite()||count<0.0||count.fract()!=0.0||count>=usize::MAX as f64||body.len()%13!=0{
+        return Err("Invalid round recess header".into());
+    }
+    let count=count as usize;
+    let mut seen=std::collections::BTreeSet::new();let mut out=Vec::new();
+    for r in body.chunks_exact(13){
+        let tol=r[12];
+        if r.iter().any(|v|!v.is_finite())||r[0]<0.0||r[0].fract()!=0.0||r[0]>=count as f64||
+            !seen.insert(r[0] as usize)||tol<=0.0||r[1]<=r[2]||r[2]<=0.0||r[4]<=0.0||
+            r[3]-r[4]<=tol*100.0||r[5]<=tol*200.0||r[3]>r[1]+tol*4.0||
+            (r[1]-r[2]-r[4]).abs()>tol*4.0||
+            ((r[3]-r[1]).hypot(r[5]*0.5)-r[2]).abs()>tol*4.0||
+            (r[6]*r[6]+r[7]*r[7]+r[8]*r[8]-1.0).abs()>1.0e-6{
+            return Err("Invalid round recess geometry or source".into());
+        }
+        out.push(RoundRecess{face_index:r[0] as usize,major_radius:r[1],minor_radius:r[2],
+            flank_radius:r[3],root_radius:r[4],width:r[5],axis:[r[6],r[7],r[8]],
+            center:[r[9],r[10],r[11]],tolerance:tol});
     }
     Ok((count,out))
 }

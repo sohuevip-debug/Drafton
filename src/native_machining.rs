@@ -27,6 +27,7 @@ pub fn cylindrical_evidence(
     let mut groove_count=0usize;
     let mut taper_count=0usize;
     let mut v_groove_count=0usize;
+    let mut round_groove_count=0usize;
     for solid in solids {
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
@@ -267,6 +268,33 @@ pub fn cylindrical_evidence(
                 v_groove_count+=1;
             }
         }
+        if !shafts.is_empty() && brep.faces.iter().any(|f|solid_faces.contains(&f.id)&&matches!(&f.surface,SurfaceGeometry::Torus{..})){
+            let (count,rounds)=occt_hlr::recognize_round_recesses(&payload)?;
+            if count!=faces.len(){return Err("Native round recess Face traversal mismatch".into());}
+            for groove in rounds{
+                let Some(native)=faces.get(groove.face_index)else{continue;};
+                let Some(&id)=reverse.get(&native.id())else{continue;};
+                let Some(&(index,source))=source_faces.get(&id)else{continue;};
+                let Some(hosts)=verify_round_recess(brep,id,index,source.tolerance,&groove,&shafts,&solid_faces)else{continue;};
+                let diameter=2.0*groove.root_radius*scale;
+                let flank=2.0*groove.flank_radius*scale;
+                let width=groove.width*scale;
+                let depth=(groove.flank_radius-groove.root_radius)*scale;
+                let radius=groove.minor_radius*scale;
+                if [diameter,flank,width,depth,radius].iter().any(|v|!v.is_finite()||*v<=0.0){continue;}
+                records.push(SupportingEvidenceRecord{
+                    evidence_index:records.len(),family_record_index:round_groove_count,family:"native_round_annular_recess".into(),
+                    record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":"round_annular_recess",
+                        "diameter_mm":diameter,"axial_span_mm":width,"flank_diameter_mm":flank,
+                        "radial_depth_mm":depth,"groove_radius_mm":radius,"axis":groove.axis,
+                        "scope":"symmetric concave torus trim with two full shared cylindrical rims; sampled material-side evidence"}),
+                    defining_face_indices:vec![index],constituent_face_indices:Vec::new(),
+                    host_face_indices:hosts.iter().map(|&i|shafts[i].index).collect(),instance_face_group_indices:Vec::new(),
+                    defining_faces:vec![id],constituent_faces:Vec::new(),host_faces:hosts.iter().map(|&i|shafts[i].id).collect(),instance_face_groups:Vec::new(),
+                });
+                round_groove_count+=1;
+            }
+        }
         let links=annular_links(brep,&shafts).into_iter()
             .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>();
         let caps=shaft_caps(brep,&shafts,&solid_faces);
@@ -375,6 +403,62 @@ fn conical_identity_matches(brep:&BRepTopology,cylinder:TopologyId,cone_id:Topol
         ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()<=1.0e-6&&
         radius.is_finite()&&(*radius-s.radius).abs()<=tol&&parallel(rim_axis.0,s.axis)&&
         norm(sub(rim.0,center))<=tol
+}
+
+fn verify_round_recess(brep:&BRepTopology,id:TopologyId,index:usize,source_tol:f64,
+    groove:&occt_hlr::RoundRecess,shafts:&[MappedBore],solid_faces:&HashSet<TopologyId>)->Option<[usize;2]>{
+    if !source_tol.is_finite()||source_tol<0.0||!solid_faces.contains(&id){return None;}
+    let tol=source_tol.max(groove.tolerance)*4.0;
+    if !tol.is_finite()||tol>=groove.root_radius.min(groove.width).min(groove.flank_radius-groove.root_radius)*0.02{return None;}
+    let face=brep.faces.get(index)?;
+    if face.id!=id{return None;}
+    let SurfaceGeometry::Torus{center,axis,major_radius,minor_radius}=&face.surface else{return None;};
+    if !major_radius.is_finite()||!minor_radius.is_finite()||
+        (*major_radius-groove.major_radius).abs()>tol||(*minor_radius-groove.minor_radius).abs()>tol||
+        !parallel(axis.0,groove.axis)||center.0.iter().any(|v|!v.is_finite())||
+        norm(sub(center.0,groove.center))>tol{return None;}
+    let edges:HashMap<_,_>=brep.edges.iter().map(|e|(e.id,e)).collect();
+    let mut hosts=[None;2];let mut seams=0;
+    for inc in brep.edge_incidence(){
+        if !inc.faces.contains(&id){continue;}
+        let edge=edges.get(&inc.edge)?;
+        if inc.faces.len()==1{
+            // A torus seam is normally a meridian circle, not an axial rim.
+            // It must not be mistaken for an unshared groove boundary.
+            seams+=1;
+            if seams>1{return None;}
+            if let CurveGeometry::Circle{axis,..}=&edge.curve{
+                if parallel(axis.0,groove.axis){return None;}
+            }else{return None;}
+            continue;
+        }
+        if inc.faces.len()!=2{return None;}
+        let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{return None;};
+        if !edge.is_closed||!edge.tolerance.is_finite()||edge.tolerance<0.0||edge.tolerance>tol||
+            !edge.range.start.is_finite()||!edge.range.end.is_finite()||
+            ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()>1.0e-6||
+            !radius.is_finite()||(*radius-groove.flank_radius).abs()>tol||
+            !parallel(axis.0,groove.axis)||center.0.iter().any(|v|!v.is_finite()){return None;}
+        let ends:Vec<_>=(0..2).filter(|&e|norm(sub(center.0,groove.endpoint(e)))<=tol).collect();
+        if ends.len()!=1{return None;}
+        let e=ends[0];let other=*inc.faces.iter().find(|&&f|f!=id)?;
+        if !solid_faces.contains(&other)||hosts[e].is_some(){return None;}
+        let (i,s)=shafts.iter().enumerate().find(|(_,s)|s.id==other)?;
+        let t=tol.max(s.tolerance*4.0);
+        if !t.is_finite()||t>=s.segment.radius.min(s.segment.length)*0.02||
+            s.segment.kind!=CylindricalKind::ShaftWall||!parallel(s.segment.axis,groove.axis)||
+            (s.segment.radius-groove.flank_radius).abs()>t{return None;}
+        let outward=groove.axis.map(|v|if e==0{-v}else{v});
+        let matching:Vec<_>=(0..2).filter(|&j|{
+            let shaft_out=s.segment.axis.map(|v|if j==0{-v}else{v});
+            norm(sub(endpoint(&s.segment,j),groove.endpoint(e)))<=t&&dot(outward,shaft_out)<-1.0+1.0e-8
+        }).collect();
+        if matching.len()!=1{return None;}
+        hosts[e]=Some(i);
+    }
+    let a=hosts[0]?;let b=hosts[1]?;
+    if a==b{return None;}
+    Some([a,b])
 }
 
 struct VerifiedFrustum {
