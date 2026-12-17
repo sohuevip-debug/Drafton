@@ -6,14 +6,21 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <TopoDS_Wire.hxx>
+#include <TopAbs_State.hxx>
+#include <gp_Pln.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Cylinder.hxx>
 #include <Geom2d_Curve.hxx>
 #include <TopAbs_Orientation.hxx>
-#include <TopAbs_State.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
@@ -143,12 +150,95 @@ rust::Vec<uint8_t> classify_shell_edges(rust::Slice<const uint8_t> payload) {
     return classify_shape_edges(payload,false);
 }
 
+// End evidence: 0 unresolved, 1 external opening, 2 flat material cap.
+// A planar inner wire is necessary but not sufficient for an external opening:
+// a bounded cavity can have the same local material pattern. Verify an axial
+// escape ray with the exact solid's face intersection classifier (see below).
+static int cylindrical_end_kind(
+    const TopoDS_Edge& rim, const TopoDS_Face& wall,
+    const std::vector<TopoDS_Face>& faces,
+    const gp_Pnt& center, const gp_Vec& outward, double radius, double tol,
+    BRepClass3d_SolidClassifier& classifier)
+{
+    if(rim.IsNull()) return 0;
+    TopoDS_Face neighbor;
+    int uses=0;
+    for(const auto& face:faces) {
+        if(face.IsSame(wall)) continue;
+        for(TopExp_Explorer ex(face,TopAbs_EDGE);ex.More();ex.Next()) {
+            if(ex.Current().IsSame(rim)) { neighbor=face; ++uses; }
+        }
+    }
+    if(uses!=1) return 0;
+    BRepAdaptor_Surface surface(neighbor);
+    if(surface.GetType()!=GeomAbs_Plane) return 0;
+    const gp_Pln plane=surface.Plane();
+    if(plane.Distance(center)>tol*4.0 ||
+        std::abs(gp_Vec(plane.Axis().Direction()).Dot(outward))<1.0-1.0e-8) return 0;
+    // Locate the rim in a unique wire; require that wire to contain exactly
+    // this one full circle. This excludes intersected or polygonal ends.
+    TopoDS_Wire rim_wire;
+    int wire_uses=0;
+    for(TopExp_Explorer wx(neighbor,TopAbs_WIRE);wx.More();wx.Next()) {
+        const TopoDS_Wire wire=TopoDS::Wire(wx.Current());
+        int count=0, matches=0;
+        for(TopExp_Explorer ex(wire,TopAbs_EDGE);ex.More();ex.Next()) {
+            ++count;
+            if(ex.Current().IsSame(rim)) ++matches;
+        }
+        if(matches!=0) {
+            if(matches!=1||count!=1) return 0;
+            rim_wire=wire; ++wire_uses;
+        }
+    }
+    if(wire_uses!=1||rim_wire.IsNull()) return 0;
+    const TopoDS_Wire outer=BRepTools::OuterWire(neighbor);
+    if(outer.IsNull()) return 0;
+    const bool is_outer=rim_wire.IsSame(outer);
+    const double probe=std::max(tol*16.0,radius*1.0e-5);
+    if(probe>=radius*0.02) return 0;
+    // A center point on the cap must belong to the trimmed planar face,
+    // not merely to its unbounded supporting plane.
+    BRepClass_FaceClassifier cap(neighbor,center,tol);
+    if(is_outer && cap.State()==TopAbs_IN) {
+        int wires=0;
+        for(TopExp_Explorer wx(neighbor,TopAbs_WIRE);wx.More();wx.Next()) ++wires;
+        if(wires!=1) return 0; // annular shoulder or island is not a full cap
+        classifier.Perform(center.Translated(outward*probe),tol);
+        if(classifier.State()!=TopAbs_IN) return 0;
+        classifier.Perform(center.Translated(outward*(-probe)),tol);
+        return classifier.State()==TopAbs_OUT ? 2 : 0;
+    }
+    if(!is_outer && cap.State()==TopAbs_OUT) {
+        classifier.Perform(center.Translated(outward*probe),tol);
+        if(classifier.State()!=TopAbs_OUT) return 0;
+        classifier.Perform(center.Translated(outward*(-probe)),tol);
+        if(classifier.State()!=TopAbs_OUT) return 0;
+        // This is only a local mouth. The caller separately checks that the
+        // complete forward ray is free of other boundaries before promotion.
+        return 1;
+    }
+    return 0;
+}
+
 // Strict first-stage recognizer: one complete cylindrical wall bounded by two
 // full circles and (optionally) a periodic seam. Partial/intersecting walls,
 // trimmed slots, split cylinders and complicated end conditions are not promoted.
+static bool axial_escape(
+    IntCurvesFace_ShapeIntersector& intersector, const gp_Pnt& center,
+    const gp_Vec& direction, double radius, double tol, double length)
+{
+    const double start=std::max(tol*16.0,radius*1.0e-5);
+    if(!std::isfinite(length)||length<=start) return false;
+    intersector.Perform(gp_Lin(center,gp_Dir(direction)),start,length);
+    return intersector.IsDone() && intersector.NbPnt()==0;
+}
+
 static bool append_cylindrical_segment(
     rust::Vec<double>& out, const TopoDS_Face& face, size_t source_index,
-    BRepClass3d_SolidClassifier& classifier)
+    BRepClass3d_SolidClassifier& classifier,
+    const std::vector<TopoDS_Face>& faces,
+    IntCurvesFace_ShapeIntersector& intersector, double escape_length)
 {
     try {
         BRepAdaptor_Surface surface(face);
@@ -172,6 +262,7 @@ static bool append_cylindrical_segment(
         NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
         TopExp::MapShapes(face,TopAbs_EDGE,edges);
         int low=0,high=0,seams=0;
+        TopoDS_Edge low_rim,high_rim;
         double local_tol=tol;
         for(int j=1;j<=edges.Extent();++j) {
             const TopoDS_Edge edge=TopoDS::Edge(edges(j));
@@ -187,8 +278,8 @@ static bool append_cylindrical_segment(
             const gp_Vec offset(origin,circle.Location());
             const double z=offset.Dot(axis);
             if((offset-axis*z).Magnitude()>local_tol*4.0) return false;
-            if(std::abs(z-v0)<=local_tol*4.0) ++low;
-            else if(std::abs(z-v1)<=local_tol*4.0) ++high;
+            if(std::abs(z-v0)<=local_tol*4.0) { ++low; low_rim=edge; }
+            else if(std::abs(z-v1)<=local_tol*4.0) { ++high; high_rim=edge; }
             else return false;
         }
         if(low!=1||high!=1) return false;
@@ -216,10 +307,18 @@ static bool append_cylindrical_segment(
             }
         }
         const gp_Pnt center=origin.Translated(axis*((v0+v1)*0.5));
-        // Record = face ordinal, kind, radius, axial span, axis, center, tolerance.
+        int end_low=0,end_high=0;
+        if(consensus==1) {
+            const gp_Pnt a=origin.Translated(axis*v0), b=origin.Translated(axis*v1);
+            end_low=cylindrical_end_kind(low_rim,face,faces,a,axis*(-1.0),radius,local_tol,classifier);
+            end_high=cylindrical_end_kind(high_rim,face,faces,b,axis,radius,local_tol,classifier);
+            if(end_low==1 && !axial_escape(intersector,a,axis*(-1.0),radius,local_tol,escape_length)) end_low=0;
+            if(end_high==1 && !axial_escape(intersector,b,axis,radius,local_tol,escape_length)) end_high=0;
+        }
+        // Record = face ordinal, kind, radius, axial span, axis, center, tolerance, end codes.
         const double record[]={static_cast<double>(source_index),static_cast<double>(consensus),
             radius,axial_length,axis.X(),axis.Y(),axis.Z(),
-            center.X(),center.Y(),center.Z(),local_tol};
+            center.X(),center.Y(),center.Z(),local_tol,static_cast<double>(end_low),static_cast<double>(end_high)};
         for(double value:record) if(!std::isfinite(value)) return false;
         for(double value:record) out.push_back(value);
         return true;
@@ -244,8 +343,21 @@ rust::Vec<double> recognize_cylindrical_segments(rust::Slice<const uint8_t> payl
                 continue;
             }
             BRepClass3d_SolidClassifier classifier(solid);
-            for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next()) {
-                append_cylindrical_segment(records,TopoDS::Face(fx.Current()),face_count,classifier);
+            std::vector<TopoDS_Face> faces;
+            for(TopExp_Explorer fx(solid,TopAbs_FACE);fx.More();fx.Next())
+                faces.push_back(TopoDS::Face(fx.Current()));
+            Bnd_Box bounds;
+            BRepBndLib::Add(solid,bounds,false);
+            double escape_length=0.0;
+            if(!bounds.IsVoid()&&!bounds.IsOpen()) {
+                double x0,y0,z0,x1,y1,z1;
+                bounds.Get(x0,y0,z0,x1,y1,z1);
+                escape_length=2.0*gp_Pnt(x0,y0,z0).Distance(gp_Pnt(x1,y1,z1));
+            }
+            IntCurvesFace_ShapeIntersector intersector;
+            intersector.Load(solid,Precision::Confusion());
+            for(const auto& face:faces) {
+                append_cylindrical_segment(records,face,face_count,classifier,faces,intersector,escape_length);
                 ++face_count;
             }
         }

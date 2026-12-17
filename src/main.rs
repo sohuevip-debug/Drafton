@@ -3446,7 +3446,12 @@ impl MyCadApp {
                                                 });
                                                 if let (Some(d), Some(l)) = (evidence.record.get("diameter_mm").and_then(|v| v.as_f64()),
                                                     evidence.record.get("axial_span_mm").and_then(|v| v.as_f64())) {
-                                                    ui.label(format!("⌀{d:.4} mm，轴向长度 {l:.4} mm（未判定完整孔/轴）"));
+                                                    let kind = match evidence.record.get("bore_kind").and_then(|v|v.as_str()) {
+                                                        Some("through") => "简单通孔证据",
+                                                        Some("flat_blind") => "平底盲孔证据",
+                                                        _ => "端部未定/轴壁",
+                                                    };
+                                                    ui.label(format!("⌀{d:.4} mm，轴向长度 {l:.4} mm（{kind}）"));
                                                 }
                                             }
                                             if native_count > 128 { ui.label(format!("另有 {} 项原生证据未展开。",native_count-128)); }

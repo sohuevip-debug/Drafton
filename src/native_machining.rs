@@ -1,5 +1,5 @@
 //! Independent OCCT machining evidence. No Quiddity or Haecceity types here.
-//! A cylindrical wall is not yet a complete hole or turned profile.
+//! End evidence promotes only simple through/flat-bottom blind bore candidates.
 use std::collections::{HashMap, HashSet};
 use cad_ir::topology::{BRepTopology, SurfaceGeometry, TopologyId};
 use crate::feature_recognition::SupportingEvidenceRecord;
@@ -53,6 +53,16 @@ pub fn cylindrical_evidence(
                 || center.iter().any(|v|!v.is_finite()) {
                 return Err("Native cylinder unit conversion overflow".into());
             }
+            let end_label = |end| match end {
+                occt_hlr::CylinderEnd::Unknown => "unknown",
+                occt_hlr::CylinderEnd::Open => "open",
+                occt_hlr::CylinderEnd::FlatCap => "flat_cap",
+            };
+            let bore_kind = match segment.bore_kind() {
+                occt_hlr::BoreKind::Through => "through",
+                occt_hlr::BoreKind::FlatBlind => "flat_blind",
+                occt_hlr::BoreKind::Unresolved => "unresolved",
+            };
             let record = serde_json::json!({
                 "backend": "OCCT",
                 "diameter_mm": diameter,
@@ -60,7 +70,9 @@ pub fn cylindrical_evidence(
                 "axis": segment.axis,
                 "center_mm": center,
                 "tolerance_mm": tolerance_mm,
-                "scope": "full cylindrical wall; end conditions not classified"
+                "end_conditions": segment.ends.map(end_label),
+                "bore_kind": bore_kind,
+                "scope": "independent OCCT wall and conservative bore end evidence"
             });
             records.push(SupportingEvidenceRecord {
                 evidence_index: records.len(), family_record_index: family_counts[family_slot],
@@ -104,6 +116,7 @@ mod tests {
         let segment=occt_hlr::CylindricalSegment {
             face_index:0,kind:occt_hlr::CylindricalKind::BoreWall,radius:3.0,
             length:10.0,axis:[0.0,0.0,1.0],center:[5.0,6.0,7.0],tolerance:1.0e-7,
+            ends:[occt_hlr::CylinderEnd::Unknown;2],
         };
         assert!(cylinder_carrier_matches([5.0,6.0,100.0],[0.0,0.0,-1.0],3.0,&segment,1.0e-7));
         assert!(!cylinder_carrier_matches([5.1,6.0,7.0],[0.0,0.0,1.0],3.0,&segment,1.0e-7));
