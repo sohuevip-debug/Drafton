@@ -437,10 +437,17 @@ fn folded_mouth_side(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
         if !depth.is_finite()||depth<=bottom_height+200.*t{continue;}
         let Some((p,q,ids))=folded_contact_pair(b,g,fold,wall,host,f.origin,y,t,EdgeAdjacencyKind::Convex)else{continue;};
         if ids.iter().any(|id|bottom_ids.contains(id)){continue;}
-        if (0..2).any(|i|!near(dot(sub(p[i].1,f.origin),y),span[i],t)||
-            !near(dot(sub(q[i].1,f.origin),y),span[i],t)||
+        // A direct upper rim may extend past a bottom station when an
+        // independent end-wall mouth blend is present. These extensions
+        // must subsequently be certified by the end-wall verifier.
+        let along=|v:[f64;3]|dot(sub(v,f.origin),y);
+        if (0..2).any(|i|{
+            let u=along(p[i].1);let v=along(q[i].1);
+            !near(u,v,t)||(!near(u,span[i],t)&&
+                (!ids.is_empty()||if i==0{u>=span[i]-t}else{u<=span[i]+t}))||
             !near(dot(sub(p[i].1,f.origin),x),wall_x,t)||
-            !near(height(p[i].1),maximum,t)||!near(height(q[i].1),depth,t)){continue;}
+            !near(height(p[i].1),maximum,t)||!near(height(q[i].1),depth,t)
+        }){continue;}
         if maximum<=bottom_height+200.*t{continue;}
         // A mouth blend must move outward from the channel and upward from
         // the wall contact; a direct sharp edge has neither offset.
@@ -575,15 +582,67 @@ fn folded_open_end(b:&BRepTopology,g:&BrepAag,floor:TopologyId,roles:&[Vec<Topol
     Some(host)
 }
 
+// Narrow end-wall mouth blend: one verified planar chamfer, direct
+// side-mouth rims, and four real boundary edges. Corner patches, multiple
+// interacting blends and unsupported curve trims are not reconstructed.
+fn end_mouth_chamfer(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
+    end_wall:TopologyId,walls:[TopologyId;2],a:&MouthSide,c:&MouthSide,
+    f:Plane,axis:[f64;3],sign:f64,end:usize,station:f64,t:f64)
+    ->Option<([TopologyId;2],TopologyId,TopologyId,TopologyId)>{
+    use crate::topology::aag_fold::{Connection,TransitionKind};
+    use EdgeAdjacencyKind::{Concave,Convex};
+    if !a.transitions.is_empty()||!c.transitions.is_empty()||a.host!=c.host{return None;}
+    let mouth=[a.host_ends[end],c.host_ends[end]];
+    let cross_axis=unit(sub(mouth[1].1,mouth[0].1))?;
+    if dot(cross_axis,axis).abs()>1e-6||dot(cross_axis,f.normal).abs()>1e-6{return None;}
+    let Connection::Inferred(bridges)=fold.connection(end_wall,a.host)? else{return None;};
+    if bridges.len()!=1||bridges[0].kind!=TransitionKind::Chamfer||bridges[0].suppressed.len()!=1{return None;}
+    let blend=bridges[0].suppressed[0];
+    if !clean(g,blend,end_wall)||g.nodes()[&blend].tolerance>t{return None;}
+    let (lower,upper,ids)=folded_contact_pair(b,g,fold,end_wall,a.host,f.origin,cross_axis,t,Convex)?;
+    if ids.as_slice()!=[blend]||upper[0].0!=mouth[0].0||upper[1].0!=mouth[1].0{return None;}
+    let height=|p:[f64;3]|dot(sub(p,f.origin),f.normal)*sign;
+    let outward=if end==0{-1.}else{1.};
+    let low_height=height(lower[0].1);
+    if low_height<=200.*t||low_height>=a.depth-200.*t{return None;}
+    for i in 0..2{
+        if !near(dot(sub(lower[i].1,f.origin),axis),station,t)||
+            (dot(sub(upper[i].1,f.origin),axis)-station)*outward<=t||
+            !near(height(lower[i].1),low_height,t)||!near(height(upper[i].1),a.depth,t){return None;}
+        let p=plane(g,walls[i])?;
+        if [lower[i].1,upper[i].1].iter().any(|v|dot(sub(*v,p.origin),p.normal).abs()>t){return None;}
+    }
+    let face=g.face(b,blend)?;
+    if face.wires.len()!=1||face.wire_roles.as_slice()!=[WireRole::Outer]{return None;}
+    let w=g.wire(b,face.wires[0])?;
+    if !w.is_closed||w.edges.len()!=4||!source_wire_cycle(b,g,&w.edges){return None;}
+    let one_edge=|other:TopologyId,vertices:[TopologyId;2],kind:EdgeAdjacencyKind|->Option<TopologyId>{
+        let es=g.shared_edges(blend,other);
+        if es.len()!=1||neighbour(g,blend,es[0],kind)!=Some(other){return None;}
+        let p=edge_points(b,g,es[0],t)?;
+        if !p.iter().any(|v|v.0==vertices[0])||!p.iter().any(|v|v.0==vertices[1]){return None;}
+        Some(es[0])
+    };
+    let bottom=one_edge(end_wall,[lower[0].0,lower[1].0],Convex)?;
+    let top=one_edge(a.host,[upper[0].0,upper[1].0],Convex)?;
+    let side0=one_edge(walls[0],[lower[0].0,upper[0].0],Concave)?;
+    let side1=one_edge(walls[1],[lower[1].0,upper[1].0],Concave)?;
+    let expected=BTreeSet::from([bottom,top,side0,side1]);
+    if expected.len()!=4||expected!=w.edges.iter().copied().collect()||
+        expected!=g.face_edges(blend).iter().copied().collect(){return None;}
+    Some(([lower[0].0,lower[1].0],bottom,top,blend))
+}
+
 // A closed terminal is a real inner wall, not the absence of an open
 // terminal. Side mouth and bottom blends may terminate against a planar
 // end wall; a blend across the end wall itself needs separate evidence.
 #[derive(Clone,Copy,Debug)]
-struct ClosedEnd{face:TopologyId,rim:TopologyId}
+struct ClosedEnd{face:TopologyId,rim:TopologyId,transition:Option<TopologyId>}
 fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,
     floor:TopologyId,roles:&[Vec<TopologyId>],a:&MouthSide,c:&MouthSide,
-    origin:[f64;3],axis:[f64;3],end:usize,station:f64,t:f64)->Option<ClosedEnd>{
+    f:Plane,axis:[f64;3],sign:f64,end:usize,station:f64,t:f64)->Option<ClosedEnd>{
     use EdgeAdjacencyKind::{Concave,Convex};
+    let origin=f.origin;
     if a.host!=c.host{return None;}
     let on_end=|p:&ContactEnds|p.iter().all(|v|near(dot(sub(v.1,origin),axis),station,t));
     let mut candidates=BTreeSet::new();
@@ -605,7 +664,15 @@ fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     if !w.is_closed||!source_wire_cycle(b,g,&w.edges){return None;}
     let outer:BTreeSet<_>=w.edges.iter().copied().collect();
     if outer!=g.face_edges(host).iter().copied().collect(){return None;}
-    let start=a.host_ends[end].0;let finish=c.host_ends[end].0;
+    let direct=[a.host_ends[end],c.host_ends[end]].iter()
+        .all(|v|near(dot(sub(v.1,origin),axis),station,t));
+    let (start,finish,blend)=if direct{
+        (a.host_ends[end].0,c.host_ends[end].0,None)
+    }else{
+        let walls=[*roles.get(1)?.first()?,*roles.get(5)?.first()?];
+        let (vs,lower,upper,id)=end_mouth_chamfer(b,g,fold,host,walls,a,c,f,axis,sign,end,station,t)?;
+        (vs[0],vs[1],Some((lower,upper,id)))
+    };
     if start==finish{return None;}
     let mut current=start;let mut visited=BTreeSet::from([start]);let mut used=BTreeSet::new();
     for group in roles{
@@ -625,6 +692,10 @@ fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
         if !visited.insert(current){return None;}
     }
     if current!=finish{return None;}
+    if let Some((lower,upper,id))=blend{
+        if !used.insert(lower)||used!=outer{return None;}
+        return Some(ClosedEnd{face:host,rim:upper,transition:Some(id)});
+    }
     let mut rim=None;
     for &edge in g.shared_edges(host,a.host){
         if !outer.contains(&edge)||neighbour(g,host,edge,Convex)!=Some(a.host){continue;}
@@ -634,7 +705,7 @@ fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
     }
     let rim=rim?;
     if !used.insert(rim)||used!=outer{return None;}
-    Some(ClosedEnd{face:host,rim})
+    Some(ClosedEnd{face:host,rim,transition:None})
 }
 
 // Recover every physical mouth-side rim edge from its actual carrier.
@@ -731,7 +802,7 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 // Avoid emitting a second hypothesis for ordinary sharp
                 // recesses. Mouth-only folds are considered when one of
                 // the walls has a certified virtual neighbour.
-                if !bottom_blend&&![a,c].into_iter().any(|wall|
+                if !bottom_blend&&!fold.neighbours(floor,false).into_iter().chain([a,c]).any(|wall|
                     fold.neighbours(wall,true).into_iter().any(|id|
                         matches!(fold.connection(wall,id),Some(crate::topology::aag_fold::Connection::Inferred(_)))){continue;}
                 let mut ta=ta_side.clone();ta.extend(tc.iter().copied());ta.sort_unstable();ta.dedup();
@@ -747,37 +818,48 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                     let depth=ma.depth*scale;
                     if depth.is_finite()&&depth>0.&&near(ma.depth,mc.depth,t)&&
                         !ma.transitions.iter().any(|id|mc.transitions.contains(id)){
-                        mouth_blend=!ma.transitions.is_empty()||!mc.transitions.is_empty();
-                        let extra:BTreeSet<_>=[ma.host,mc.host].into_iter().chain(ma.transitions.iter().copied())
-                            .chain(mc.transitions.iter().copied()).collect();
-                        related.extend(extra.into_iter().filter(|id|*id!=floor&&*id!=a&&*id!=c&&!ta.contains(id)));
-                        mouth_detail=format!("双侧直段槽口共面，局部支撑深度 {:.6} mm，槽口过渡面 {} 个",depth,ma.transitions.len()+mc.transitions.len());
                         let roles=[ma.transitions.clone(),vec![a],ta_side.clone(),vec![floor],tc.clone(),vec![c],mc.transitions.clone()];
-                        let mut ends=[None;2];
+                        let mut ends=[None;2];let mut closed=[None;2];
+                        let mut extended=[false;2];
                         for end in 0..2{
-                            ends[end]=folded_open_end(b,g,floor,&roles,&ma,&mc,f.origin,y,end,sa[end],t);
-                        }
-                        // Keep an individual verified end as evidence, but
-                        // never infer a closed opposite end from its absence.
-                        if ends[0].is_some()&&ends[0]==ends[1]{ends=[None;2];}
-                        let mut closed=[None;2];
-                        for end in 0..2{
+                            extended[end]=[ma.host_ends[end],mc.host_ends[end]].iter()
+                                .any(|v|!near(dot(sub(v.1,f.origin),y),sa[end],t));
+                            if !extended[end]{
+                                ends[end]=folded_open_end(b,g,floor,&roles,&ma,&mc,f.origin,y,end,sa[end],t);
+                            }
                             if ends[end].is_none(){
-                                closed[end]=folded_closed_end(b,g,fold,floor,&roles,&ma,&mc,f.origin,y,end,sa[end],t);
+                                closed[end]=folded_closed_end(b,g,fold,floor,&roles,&ma,&mc,f,y,za,end,sa[end],t);
                             }
                         }
-                        if matches!((closed[0],closed[1]),(Some(a),Some(c)) if a.face==c.face){closed=[None;2];}
-                        let end_faces:BTreeSet<_>=ends.into_iter().flatten().collect();
-                        mouth_detail.push_str(&format!("；真实开放端外环接触链验证 {}/2",end_faces.len()));
-                        for id in end_faces{if !related.contains(&id){related.push(id);}}
-                        let closed_count=closed.iter().flatten().count();
-                        if closed_count>0{
-                            mouth_detail.push_str(&format!("；真实封闭端壁验证 {}/2",closed_count));
-                            for v in closed.iter().flatten(){if !related.contains(&v.face){related.push(v.face);}}
-                        }
-                        if let [Some(e0),Some(e1)]=closed{
-                            if folded_closed_mouth(b,g,a,c,&ma,&mc,[e0,e1]){
-                                mouth_detail.push_str("；同一入口面完整真实内环已验证");
+                        if ends[0].is_some()&&ends[0]==ends[1]{ends=[None;2];}
+                        if matches!((closed[0],closed[1]),(Some(a),Some(c)) if a.face==c.face||
+                            a.transition.is_some()&&a.transition==c.transition){closed=[None;2];}
+                        // A widened longitudinal rim is not a verified
+                        // mouth unless each extension has its own end blend.
+                        if (0..2).all(|i|!extended[i]||closed[i].is_some_and(|e|e.transition.is_some())){
+                            mouth_blend=!ma.transitions.is_empty()||!mc.transitions.is_empty()||
+                                closed.iter().flatten().any(|e|e.transition.is_some());
+                            let extra:BTreeSet<_>=[ma.host,mc.host].into_iter().chain(ma.transitions.iter().copied())
+                                .chain(mc.transitions.iter().copied()).collect();
+                            related.extend(extra.into_iter().filter(|id|*id!=floor&&*id!=a&&*id!=c&&!ta.contains(id)));
+                            mouth_detail=format!("双侧直段槽口共面，局部支撑深度 {:.6} mm，槽口过渡面 {} 个",depth,ma.transitions.len()+mc.transitions.len());
+                            let end_faces:BTreeSet<_>=ends.into_iter().flatten().collect();
+                            mouth_detail.push_str(&format!("；真实开放端外环接触链验证 {}/2",end_faces.len()));
+                            for id in end_faces{if !related.contains(&id){related.push(id);}}
+                            let closed_count=closed.iter().flatten().count();
+                            if closed_count>0{
+                                mouth_detail.push_str(&format!("；真实封闭端壁验证 {}/2",closed_count));
+                                for v in closed.iter().flatten(){
+                                    if !related.contains(&v.face){related.push(v.face);}
+                                    if let Some(id)=v.transition{if !related.contains(&id){related.push(id);}}
+                                }
+                            }
+                            let end_blends=closed.iter().flatten().filter(|e|e.transition.is_some()).count();
+                            if end_blends>0{mouth_detail.push_str(&format!("；端壁槽口倒角验证 {}/2",end_blends));}
+                            if let [Some(e0),Some(e1)]=closed{
+                                if folded_closed_mouth(b,g,a,c,&ma,&mc,[e0,e1]){
+                                    mouth_detail.push_str("；同一入口面完整真实内环已验证");
+                                }
                             }
                         }
                     }
