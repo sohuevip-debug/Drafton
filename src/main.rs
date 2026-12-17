@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use cad_ir::{Document, PropertyValue, UnitSystem};
 mod feature_recognition;
 mod topology_features;
-use feature_recognition::{FeatureCategory, RecognizedFeature};
+use feature_recognition::{
+    BRepProjectedCurve, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
+};
 use cad_ir_consumer::{
     consume as consume_ir_document, ConsumedExactGeometry, ConsumedModelRef, ConsumedScene,
 };
@@ -20,6 +22,28 @@ use cad_ir_consumer::{
 /// Apply an IR placed-instance transform to a local OCCT solid for STEP export.
 /// STEP output is millimetre-based here; unsupported affine transforms are rejected
 /// instead of silently exporting local-space or distorted geometry.
+fn project_geometry_views(
+    brep: &cad_ir::topology::BRepTopology,
+    unit_scale_to_mm: f64,
+    geometry_id: cad_ir::GeometryId,
+    diagnostics: &mut Vec<String>,
+) -> Arc<Vec<ModelProjectionView>> {
+    let views = if brep.faces.len() > 2048 {
+        ProjectionView::ORTHOGRAPHIC.to_vec()
+    } else {
+        ProjectionView::ALL.to_vec()
+    };
+    match feature_recognition::project_brep_views_with_source(brep, unit_scale_to_mm, &views) {
+        Ok(projected) => Arc::new(projected.into_iter()
+            .map(|(view, curves)| ModelProjectionView { view, curves })
+            .collect()),
+        Err(error) => {
+            diagnostics.push(format!("Geometry {}：投影溯源未完成：{error}", geometry_id.0));
+            Arc::new(Vec::new())
+        }
+    }
+}
+
 fn place_ir_solid_for_step(solid: &Solid, exact: &ConsumedExactGeometry) -> Result<Solid, String> {
     let unit_scale = exact.unit_scale_to_mm
         .filter(|value| value.is_finite() && *value > 0.0)
@@ -370,11 +394,18 @@ struct ModelRecognizedFeature {
 }
 
 #[derive(Clone, Debug)]
+struct ModelProjectionView {
+    view: ProjectionView,
+    curves: Vec<BRepProjectedCurve>,
+}
+
+#[derive(Clone, Debug)]
 struct ModelGeometryTopology {
     model_index: usize,
     geometry_id: Option<cad_ir::GeometryId>,
     summary: feature_recognition::GeometryTopologySummary,
     topo_features: Vec<topology_features::TopoGeomFeature>,
+    projection_views: Arc<Vec<ModelProjectionView>>,
     candidate_count: usize,
     rejected_candidate_count: usize,
     recognizer_failure_count: usize,
@@ -2078,6 +2109,7 @@ impl MyCadApp {
                                 topo_features: topo_features.clone(),
                                 candidate_count: 0,
                                 rejected_candidate_count: 0,
+                                projection_views: Arc::new(Vec::new()),
                                 recognizer_failure_count: 0,
                             });
                         }
@@ -2087,6 +2119,9 @@ impl MyCadApp {
                         ));
                         continue;
                     };
+                    let projection_views = project_geometry_views(
+                        brep, unit_scale, geometry_id, &mut diagnostics,
+                    );
                     match feature_recognition::recognize_brep(brep, unit_scale) {
                         Ok(recognition) => {
                             let mut topo_features = topology_features::recognize_topology_features(
@@ -2102,6 +2137,7 @@ impl MyCadApp {
                                     geometry_id: Some(geometry_id),
                                     summary: recognition.topology.clone(),
                                     topo_features: topo_features.clone(),
+                                    projection_views: projection_views.clone(),
                                     candidate_count: recognition.candidate_count,
                                     rejected_candidate_count: recognition.rejected_candidate_count,
                                     recognizer_failure_count: recognition.recognizer_failure_count,
@@ -2139,6 +2175,7 @@ impl MyCadApp {
                                     geometry_id: Some(geometry_id),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
+                                    projection_views: projection_views.clone(),
                                     candidate_count: 0,
                                     rejected_candidate_count: 0,
                                     recognizer_failure_count: 1,
@@ -2225,6 +2262,7 @@ impl MyCadApp {
                             geometry_id: None,
                             summary: recognition.topology.clone(),
                             topo_features: Vec::new(),
+                            projection_views: Arc::new(Vec::new()),
                             candidate_count: recognition.candidate_count,
                             rejected_candidate_count: recognition.rejected_candidate_count,
                             recognizer_failure_count: recognition.recognizer_failure_count,
