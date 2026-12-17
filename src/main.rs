@@ -3236,7 +3236,6 @@ impl MyCadApp {
                             }
                         }
                     });
-                    let mut drawing_export_message: Option<String> = None;
                     if let Some(selected_model) = self.selected_model {
                         let topology_items: Vec<_> = self.geometry_topology_results.iter().enumerate()
                             .filter(|(_, item)| item.model_index == selected_model)
@@ -3263,26 +3262,6 @@ impl MyCadApp {
                                 }
                                 if !topology.projection_views.is_empty() {
                                     ui.separator();
-                                    if ui.button("导出当前构件四视图 SVG 图纸").clicked() {
-                                        let sheet = DrawingSheet {
-                                            views: topology.projection_views.iter()
-                                                .map(|projection| projection.drawing.clone())
-                                                .collect(),
-                                        };
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .add_filter("SVG 工程图", &["svg"])
-                                            .set_file_name(&format!("geometry_{}.svg", topology.geometry_id.map_or(0, |id| id.0)))
-                                            .save_file()
-                                        {
-                                            drawing_export_message = Some(match sheet.to_svg(1600, 1100)
-                                                .and_then(|svg| std::fs::write(&path, svg)
-                                                    .map_err(|error| format!("写入 SVG 失败：{error}")))
-                                            {
-                                                Ok(()) => format!("四视图图纸已导出：{}", path.display()),
-                                                Err(error) => error,
-                                            });
-                                        }
-                                    }
                                     ui.collapsing(format!("OCCT 原生 HLR · Drawing Engine · {} 个视图", topology.projection_views.len()), |ui| {
                                         for projection in topology.projection_views.iter() {
                                             let edge_count = projection.curves.iter()
@@ -3582,9 +3561,6 @@ impl MyCadApp {
                                     }
                                 }
                             });
-                    }
-                    if let Some(message) = drawing_export_message {
-                        ui.label(egui::RichText::new(message).small().strong());
                     }
                     if selected_model.is_some() && !self.feature_results.iter()
                         .any(|item| Some(item.model_index) == selected_model)
