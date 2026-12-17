@@ -648,7 +648,11 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
                 solid_face_sets.push(members.into_iter().collect());
             }
         }
-    } else if !brep.regions.is_empty() {
+    }
+
+    // Some adapters preserve Regions before they can emit complete Solid records.
+    // Use the Region shell membership only when no Solid membership was usable.
+    if solid_face_sets.is_empty() && !brep.regions.is_empty() {
         for region in &brep.regions {
             let mut members = BTreeSet::new();
             for shell_id in std::iter::once(&region.outer_shell).chain(region.void_shells.iter()) {
@@ -664,7 +668,9 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
                 solid_face_sets.push(members.into_iter().collect());
             }
         }
-    } else if brep.shells.len() == 1 && brep.shells[0].is_closed {
+    }
+
+    if solid_face_sets.is_empty() && brep.shells.len() == 1 && brep.shells[0].is_closed {
         let members = brep.shells[0].faces.iter()
             .filter_map(|id| face_indices.get(id).copied()).collect::<Vec<_>>();
         if !members.is_empty() {
