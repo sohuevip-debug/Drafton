@@ -323,13 +323,16 @@ fn polygon_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<Suppo
         let Some(h)=g.face_index(host)else{continue;};
         let Some(p)=walls.iter().map(|id|g.face_index(*id)).collect::<Option<Vec<_>>>()else{continue;};
         out.push(SupportingEvidenceRecord{evidence_index:offset+out.len(),family_record_index:out.len(),
-            family:if raised{"native_polygon_boss_candidate"}else if reflex>0{"native_nonconvex_polygon_pocket"}else{"native_convex_polygon_pocket"}.into(),record:serde_json::json!({
+            family:(if raised{"native_polygon_boss_candidate"}else if reflex>0{"native_nonconvex_polygon_pocket"}else{"native_convex_polygon_pocket"}).into(),record:serde_json::json!({
                 "backend":"OCCT/CAD-IR","side_count":walls.len(),"reflex_corner_count":reflex,
                 "depth_mm":if raised{None}else{Some(depth)},"floor_area_mm2":if raised{None}else{Some(area)},
                 "height_mm":if raised{Some(depth)}else{None},"cap_area_mm2":if raised{Some(area)}else{None},
                 "automation_eligible":false,
-                "open_end_count":0,"floor_rim_ids":rims.iter().map(|id|id.0).collect::<Vec<_>>(),
-                "top_rim_ids":top.iter().map(|id|id.0).collect::<Vec<_>>(),
+                "open_end_count":0,
+                "floor_rim_ids":if raised{None}else{Some(rims.iter().map(|id|id.0).collect::<Vec<_>>())},
+                "top_rim_ids":if raised{None}else{Some(top.iter().map(|id|id.0).collect::<Vec<_>>())},
+                "cap_rim_ids":if raised{Some(rims.iter().map(|id|id.0).collect::<Vec<_>>())}else{None},
+                "base_rim_ids":if raised{Some(top.iter().map(|id|id.0).collect::<Vec<_>>())}else{None},
                 "scope":if raised{"closed polygonal raised island candidate; no manufacturing intent inferred"}else{"closed polygonal flat-floor pocket; actual vertical wall trims; no tool accessibility inference"}}),
             defining_face_indices:vec![d],constituent_face_indices:p,host_face_indices:vec![h],
             instance_face_group_indices:Vec::new(),defining_faces:vec![floor],constituent_faces:walls,
@@ -2173,6 +2176,77 @@ mod tests{
         labels.insert(g.shared_edges(TopologyId(2),TopologyId(3))[0],EdgeAdjacencyKind::Convex);
         g.set_dihedrals(&labels,DihedralSource::Occt);
         assert!(records(&b,&g,&[],1.,0).is_empty());
+    }
+    #[test]
+    fn nonconvex_pockets_and_bosses_preserve_signed_corner_and_source_roles(){
+        use crate::machining::feature_instances::{build,Family};
+        use EdgeAdjacencyKind::{Concave,Convex};
+        let profiles=[
+            (vec![[0,0],[6,0],[6,2],[2,2],[2,6],[0,6]],vec![[2,2]],20.),
+            (vec![[0,0],[6,0],[6,6],[4,6],[4,2],[2,2],[2,6],[0,6]],vec![[4,2],[2,2]],28.),
+            (vec![[0,0],[6,0],[6,4],[0,4]],Vec::new(),24.),
+        ];
+        for (profile,reflex_points,area) in profiles{
+            for raised in [false,true]{
+                if reflex_points.is_empty()&&!raised{continue;} // rectangle has its own recess rule
+                for reverse in [false,true]{
+                    let mut ring=profile.clone();if reverse{ring.reverse();}
+                    let count=ring.len();let cap_z=if raised{3}else{0};let host_z=if raised{0}else{3};
+                    let points=|z|ring.iter().map(|p|[p[0],p[1],z]).collect::<Vec<_>>();
+                    let mut b=Builder::new();
+                    let normal=if reverse{[0.,0.,-1.]}else{[0.,0.,1.]};
+                    b.face(1,normal,&[points(cap_z)]);
+                    for i in 0..count{
+                        let p=ring[i];let q=ring[(i+1)%count];
+                        let n=unit([f64::from(q[1]-p[1]),f64::from(p[0]-q[0]),0.]).unwrap();
+                        b.face(2+i as u64,n,&[vec![[p[0],p[1],cap_z],[q[0],q[1],cap_z],
+                            [q[0],q[1],host_z],[p[0],p[1],host_z]]]);
+                    }
+                    b.face(80,[0.,0.,1.],&[xy(-2,8,-2,8,host_z),points(host_z)]);
+                    b.face(81,[1.,0.,0.],&[yz(-2,-2,8,-2,host_z)]);
+                    b.face(82,[1.,0.,0.],&[yz(8,-2,8,-2,host_z)]);
+                    b.face(83,[0.,1.,0.],&[xz(-2,-2,8,-2,host_z)]);
+                    b.face(84,[0.,1.,0.],&[xz(8,-2,8,-2,host_z)]);
+                    b.face(85,[0.,0.,1.],&[xy(-2,8,-2,8,-2)]);
+                    let b=b.finish();let mut g=BrepAag::index(&b).unwrap();
+                    assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+                    let cap_kind=if raised{Convex}else{Concave};
+                    let host_kind=if raised{Concave}else{Convex};
+                    let mut labels:BTreeMap<_,_>=g.edges().keys().map(|&id|(id,Convex)).collect();
+                    for i in 0..count{
+                        let wall=TopologyId(2+i as u64);
+                        let prev=TopologyId(2+((i+count-1)%count) as u64);
+                        labels.insert(g.shared_edges(wall,TopologyId(1))[0],cap_kind);
+                        labels.insert(g.shared_edges(wall,TopologyId(80))[0],host_kind);
+                        labels.insert(g.shared_edges(wall,prev)[0],if reflex_points.contains(&ring[i]){host_kind}else{cap_kind});
+                    }
+                    g.set_dihedrals(&labels,DihedralSource::Occt);
+                    let family=if raised{"native_polygon_boss_candidate"}else{"native_nonconvex_polygon_pocket"};
+                    let rr=records(&b,&g,&[],2.,11);
+                    let hits:Vec<_>=rr.iter().filter(|r|r.defining_faces==[TopologyId(1)]).collect();
+                    assert_eq!(hits.len(),1);
+                    let hit=hits[0];
+                    assert_eq!(hit.family,family);
+                    assert_eq!(hit.record["reflex_corner_count"].as_u64(),Some(reflex_points.len() as u64));
+                    assert_eq!(hit.record[if raised{"height_mm"}else{"depth_mm"}].as_f64(),Some(6.));
+                    assert_eq!(hit.record[if raised{"cap_area_mm2"}else{"floor_area_mm2"}].as_f64(),Some(area*4.));
+                    let inv=build(&g,&[hit.clone()],&[],2.,100);
+                    assert_eq!(inv.instances.len(),1);
+                    assert_eq!(inv.instances[0].key.family,if raised{Family::PolygonBossCandidate}else{Family::NonconvexPolygonPocket});
+                    assert_eq!(inv.instances[0].key.bottom,if raised{vec![]}else{vec![TopologyId(1)]});
+                    let mut forged=hit.clone();
+                    forged.record["reflex_corner_count"]=serde_json::json!(reflex_points.len()+1);
+                    assert!(build(&g,&[forged],&[],2.,100).instances.is_empty());
+                    let corner=reflex_points.first().and_then(|p|ring.iter().position(|q|q==p)).unwrap_or(0);
+                    let a=TopologyId(2+corner as u64);let c=TopologyId(2+((corner+count-1)%count) as u64);
+                    let edge=g.shared_edges(a,c)[0];
+                    let bad=if labels[&edge]==Concave{Convex}else{Concave};
+                    labels.insert(edge,bad);g.set_dihedrals(&labels,DihedralSource::Occt);
+                    assert!(polygon(&b,&g,TopologyId(1),raised).is_none());
+                    assert!(build(&g,&[hit.clone()],&[],2.,100).instances.is_empty());
+                }
+            }
+        }
     }
     #[test]
     fn three_rectangular_recess_types_preserve_actual_open_ends_and_depth(){

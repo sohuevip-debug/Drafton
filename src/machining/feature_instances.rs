@@ -159,7 +159,8 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
             };
             if g.source()!=DihedralSource::Occt||d.len()!=1||h.len()!=1||!(3..=64).contains(&p.len())||
                 !types(d,SurfaceKind::Plane)||!types(p,SurfaceKind::Plane)||!types(h,SurfaceKind::Plane){return None;}
-            let lower=ids("floor_rim_ids")?;let upper=ids("top_rim_ids")?;
+            let lower=ids(if raised{"cap_rim_ids"}else{"floor_rim_ids"})?;
+            let upper=ids(if raised{"base_rim_ids"}else{"top_rim_ids"})?;
             let lower_set:BTreeSet<_>=lower.iter().copied().collect();
             let upper_set:BTreeSet<_>=upper.iter().copied().collect();
             let owned:BTreeSet<_>=d.iter().chain(p).copied().collect();
