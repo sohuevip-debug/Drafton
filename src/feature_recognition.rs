@@ -989,6 +989,34 @@ pub fn build_drawing_annotation_candidates(
                             text.push_str(&format!("；沉孔 ⌀{} 深{}", format_mm(d), format_mm(h)));
                         }
                     }
+                    if let Some(spotface) = feature.parameters.get("spotface") {
+                        if let (Some(d), Some(h)) = (
+                            json_f64(spotface.get("diameter")),
+                            json_f64(spotface.get("depth")),
+                        ) {
+                            text.push_str(&format!("；锪平 ⌀{} 深{}", format_mm(d), format_mm(h)));
+                        }
+                    }
+                    if let Some(csink) = feature.parameters.get("csink") {
+                        if let (Some(d), Some(angle)) = (
+                            json_f64(csink.get("major_diameter")),
+                            json_f64(csink.get("included_angle")),
+                        ) {
+                            text.push_str(&format!("；锥沉孔 ⌀{}×{}°", format_mm(d), format_mm(angle)));
+                        }
+                    }
+                    for step_key in ["outer_steps", "far_steps"] {
+                        if let Some(steps) = feature.parameters.get(step_key).and_then(Value::as_array) {
+                            for step in steps {
+                                if let (Some(d), Some(h)) = (
+                                    json_f64(step.get("diameter")),
+                                    json_f64(step.get("depth")),
+                                ) {
+                                    text.push_str(&format!("；{} ⌀{} 深{}", step_key, format_mm(d), format_mm(h)));
+                                }
+                            }
+                        }
+                    }
                     let offset = (diameter * 1.5).max(3.0);
                     let callout = [anchor[0] + offset, anchor[1] + offset];
                     candidates.push(DrawingAnnotationCandidate {
