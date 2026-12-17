@@ -115,6 +115,7 @@ fn project_geometry_views(
     let views = ProjectionView::ALL.to_vec();
     match drawing_engine::project_occt_views_with_source(
         &native.solids,
+        &native.shells,
         &native.occt_edge_ids,
         &native.occt_face_ids,
         unit_scale_to_mm,
@@ -512,6 +513,7 @@ struct ModelRecognizedFeature {
 
 struct NativeHlrInput {
     solids: Vec<Solid>,
+    shells: Vec<cadrum::Shell>,
     occt_face_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
     occt_edge_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
 }
@@ -2179,11 +2181,12 @@ impl MyCadApp {
             .collect();
         let mut native_hlr_inputs = std::collections::HashMap::<cad_ir::GeometryId, NativeHlrInput>::new();
         for exact in &self.ir_exact_geometries {
-            if exact.occt_solids.is_empty() || exact.occt_face_ids.is_empty() {
+            if (exact.occt_solids.is_empty() && exact.occt_shells.is_empty()) || exact.occt_face_ids.is_empty() {
                 continue;
             }
             native_hlr_inputs.entry(exact.geometry_id).or_insert_with(|| NativeHlrInput {
                 solids: exact.occt_solids.iter().map(Solid::shallow).collect(),
+                shells: exact.occt_shells.clone(),
                 occt_edge_ids: exact.occt_edge_ids.clone(),
                 occt_face_ids: exact.occt_face_ids.clone(),
             });
