@@ -232,7 +232,34 @@ pub fn append_verified_transitions(
     features.sort_by_key(|feature| (feature.kind, feature.entity_id, feature.related_entity_ids.clone()));
 }
 
+/// Checked entry point used by the application. Invalid IDs or broken topology references
+/// must not be turned into apparently authoritative adjacency/relationship results.
+pub fn recognize_topology_features_checked(
+    brep: &BRepTopology,
+    edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
+) -> Result<Vec<TopoGeomFeature>, String> {
+    if let Err(errors) = brep.validate() {
+        let examples = errors.iter().take(8).map(|error| format!("{error:?}"))
+            .collect::<Vec<_>>().join("；");
+        return Err(format!(
+            "CAD-IR B-Rep 拓扑校验失败：{} 项错误。{}{}",
+            errors.len(),
+            examples,
+            if errors.len() > 8 { "；其余错误已省略" } else { "" },
+        ));
+    }
+    Ok(recognize_topology_features_unchecked(brep, edge_adjacencies))
+}
+
+/// Best-effort compatibility wrapper. New application paths should use the checked API.
 pub fn recognize_topology_features(
+    brep: &BRepTopology,
+    edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
+) -> Vec<TopoGeomFeature> {
+    recognize_topology_features_checked(brep, edge_adjacencies).unwrap_or_default()
+}
+
+fn recognize_topology_features_unchecked(
     brep: &BRepTopology,
     edge_adjacencies: &BTreeMap<TopologyId, crate::feature_recognition::EdgeAdjacencyKind>,
 ) -> Vec<TopoGeomFeature> {
@@ -514,6 +541,33 @@ mod tests {
     fn empty_brep_has_no_topology_features() {
         let brep = empty_brep();
         assert!(recognize_topology_features(&brep, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn checked_topology_recognition_rejects_duplicate_entity_ids() {
+        use cad_ir::topology::{BRepEdge, BRepVertex, CurveGeometry, Direction3, ParameterRange};
+        let mut brep = empty_brep();
+        let vertex_a = TopologyId(1);
+        let vertex_b = TopologyId(2);
+        brep.vertices = vec![
+            BRepVertex { id: vertex_a, point: Point3([0.0, 0.0, 0.0]), tolerance: 1.0e-7 },
+            BRepVertex { id: vertex_b, point: Point3([1.0, 0.0, 0.0]), tolerance: 1.0e-7 },
+        ];
+        brep.edges = vec![
+            BRepEdge {
+                id: TopologyId(3), vertices: vec![vertex_a, vertex_b],
+                curve: CurveGeometry::Line { origin: Point3([0.0, 0.0, 0.0]), direction: Direction3([1.0, 0.0, 0.0]) },
+                range: cad_ir::topology::ParameterRange { start: 0.0, end: 1.0 },
+                orientation: cad_ir::topology::Orientation::Forward, tolerance: 1.0e-7, is_closed: false,
+            },
+            BRepEdge {
+                id: TopologyId(3), vertices: vec![vertex_a, vertex_b],
+                curve: CurveGeometry::Line { origin: Point3([0.0, 0.0, 0.0]), direction: Direction3([1.0, 0.0, 0.0]) },
+                range: ParameterRange { start: 0.0, end: 1.0 },
+                orientation: cad_ir::topology::Orientation::Forward, tolerance: 1.0e-7, is_closed: false,
+            },
+        ];
+        assert!(recognize_topology_features_checked(&brep, &BTreeMap::new()).is_err());
     }
 
     #[test]
