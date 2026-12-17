@@ -145,12 +145,12 @@ pub fn recognize_topology_features(brep: &BRepTopology) -> Vec<TopoGeomFeature> 
         });
     }
 
-    let mut edge_face_count = std::collections::BTreeMap::<TopologyId, usize>::new();
-    for incidence in brep.edge_incidence() {
-        edge_face_count.insert(incidence.edge, incidence.faces.iter().copied().collect::<std::collections::BTreeSet<_>>().len());
-    }
+    let edge_faces: std::collections::BTreeMap<TopologyId, Vec<TopologyId>> = brep.edge_incidence()
+        .into_iter()
+        .map(|incidence| (incidence.edge, incidence.faces))
+        .collect();
     for edge in &brep.edges {
-        match edge_face_count.get(&edge.id).copied().unwrap_or(0) {
+        match edge_faces.get(&edge.id).map_or(0, Vec::len) {
             1 => features.push(TopoGeomFeature {
                 kind: TopoGeomFeatureKind::BoundaryEdge,
                 entity_id: edge.id,
@@ -158,10 +158,9 @@ pub fn recognize_topology_features(brep: &BRepTopology) -> Vec<TopoGeomFeature> 
                 detail: "仅关联一个 Face，是开放壳边界候选".into(),
             }),
             2 => {
-                let adjacent_faces = brep.edge_incidence().into_iter()
-                    .find(|incidence| incidence.edge == edge.id)
-                    .map(|incidence| incidence.faces.into_iter().map(|face| face.0.to_string()).collect::<Vec<_>>())
-                    .unwrap_or_default();
+                let adjacent_faces = edge_faces.get(&edge.id)
+                    .into_iter().flatten()
+                    .map(|face| face.0.to_string()).collect::<Vec<_>>();
                 features.push(TopoGeomFeature {
                     kind: TopoGeomFeatureKind::ManifoldEdge,
                     entity_id: edge.id,
