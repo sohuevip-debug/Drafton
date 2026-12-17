@@ -666,6 +666,28 @@ mod tests{
         (brep,g,c)
     }
     #[test]
+    fn keyseat_flat_end_requires_physical_arc_and_concave_corner(){
+        let (mut b,g,c)=fixture(Kind::Pocket);
+        let radius=20_f64.sqrt();
+        b.faces.iter_mut().find(|f|f.id==TopologyId(6)).unwrap().surface=
+            SurfaceGeometry::Cylinder{origin:Point3([2.,0.,-1.]),axis:Direction3([0.,1.,0.]),radius};
+        let mut native=BrepAag::index(&b).unwrap();native.set_dihedrals(g.dihedrals(),DihedralSource::Occt);
+        let (host,top,_,_)=keyseat(&b,&native,&c).unwrap();
+        assert!(keyseat_flat_ends(&b,&native,&c,host,top).is_empty());
+        for (end,y) in [(4,0.),(5,8.)]{
+            let id=native.shared_edges(TopologyId(end),host)[0];
+            let edge=b.edges.iter_mut().find(|e|e.id==id).unwrap();
+            edge.curve=CurveGeometry::Circle{center:Point3([2.,y,-1.]),axis:Direction3([0.,1.,0.]),radius};
+            edge.range.start=0.;edge.range.end=2.*(2./radius).asin();
+        }
+        let mut native=BrepAag::index(&b).unwrap();native.set_dihedrals(g.dihedrals(),DihedralSource::Occt);
+        assert_eq!(keyseat_flat_ends(&b,&native,&c,host,top),vec![TopologyId(4),TopologyId(5)]);
+        let mut labels=native.dihedrals().clone();
+        labels.insert(native.shared_edges(TopologyId(2),TopologyId(4))[0],EdgeAdjacencyKind::Convex);
+        native.set_dihedrals(&labels,DihedralSource::Occt);
+        assert_eq!(keyseat_flat_ends(&b,&native,&c,host,top),vec![TopologyId(5)]);
+    }
+    #[test]
     fn centered_axial_keyseat_checks_cylinder_and_radial_symmetry(){
         let (mut b,g,c)=fixture(Kind::Pocket);
         assert!(keyseat(&b,&g,&c).is_none());
