@@ -2011,6 +2011,9 @@ impl MyCadApp {
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
         self.active_feature_category = None;
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
         self.feature_running = true;
         self.feature_status = format!("正在检查 {} 个唯一几何定义（仅对 B-Rep 执行识别）…", jobs.len());
         self.status = self.feature_status.clone();
@@ -2136,6 +2139,9 @@ impl MyCadApp {
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
         self.active_feature_category = None;
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
         self.feature_running = true;
         self.feature_status = "正在读取 STEP B-Rep 并运行 Quiddity…".into();
         self.status = self.feature_status.clone();
