@@ -354,6 +354,8 @@ struct ModelMetrics {
 }
 
 #[derive(Clone, Copy)]
+static EMPTY_FACE_HIGHLIGHTS: std::collections::HashSet<u64> = std::collections::HashSet::new();
+
 struct FaceInfo {
     area: f64,
     center: DVec3,
@@ -365,12 +367,14 @@ struct FaceInfo {
 #[derive(Clone, Debug)]
 struct ModelRecognizedFeature {
     model_index: usize,
+    geometry_id: Option<cad_ir::GeometryId>,
     feature: RecognizedFeature,
 }
 
 #[derive(Clone, Debug)]
 struct ModelGeometryTopology {
     model_index: usize,
+    geometry_id: Option<cad_ir::GeometryId>,
     summary: feature_recognition::GeometryTopologySummary,
     topo_features: Vec<topology_features::TopoGeomFeature>,
     candidate_count: usize,
@@ -1308,6 +1312,9 @@ struct MyCadApp {
     feature_running: bool,
     feature_receiver: Option<mpsc::Receiver<FeatureRecognitionMessage>>,
     feature_highlight_models: std::collections::HashSet<usize>,
+    /// Per-model OCCT TShape face IDs to highlight; populated only through
+    /// the consumer's unambiguous CAD-IR TopologyId mapping.
+    feature_highlight_face_ids: std::collections::HashMap<usize, std::collections::HashSet<u64>>,
     active_feature_category: Option<FeatureCategory>,
     dirty_models: Vec<bool>,
     gpu_dirty_models: Vec<bool>,
@@ -1387,6 +1394,7 @@ impl MyCadApp {
             feature_running: false,
             feature_receiver: None,
             feature_highlight_models: std::collections::HashSet::new(),
+            feature_highlight_face_ids: std::collections::HashMap::new(),
             active_feature_category: None,
             dirty_models: Vec::new(),
             gpu_dirty_models: Vec::new(),
@@ -1971,6 +1979,7 @@ impl MyCadApp {
         self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
+        self.feature_highlight_face_ids.clear();
         self.active_feature_category = None;
         self.feature_status = "尚未执行 B-Rep 特征识别".into();
     }
@@ -2284,6 +2293,7 @@ impl MyCadApp {
 
     fn clear_feature_highlights(&mut self) {
         self.feature_highlight_models.clear();
+        self.feature_highlight_face_ids.clear();
         self.active_feature_category = None;
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
@@ -2925,6 +2935,7 @@ impl MyCadApp {
         model_index: usize,
         selected_model: Option<usize>,
         selected_face: Option<u64>,
+        highlighted_face_ids: &std::collections::HashSet<u64>,
         selected_edge: Option<usize>,
         clash_triangles: &[usize],
         color_override: Option<[f32; 3]>,
@@ -2996,7 +3007,8 @@ impl MyCadApp {
             if let Some(tint) = color_override {
                 color = tint.map(Self::srgb_to_linear);
             }
-            if selected_model == Some(model_index) && selected_face == Some(face_id) {
+            if (selected_model == Some(model_index) && selected_face == Some(face_id))
+                || (selected_model == Some(model_index) && highlighted_face_ids.contains(&face_id)) {
                 color = [1.0, 0.58, 0.12].map(Self::srgb_to_linear);
             }
             if clash_triangles.binary_search(&triangle).is_ok() {
@@ -3181,6 +3193,8 @@ impl MyCadApp {
                     model_index,
                     self.selected_model,
                     self.selected_face,
+                    self.feature_highlight_face_ids.get(&model_index)
+                        .unwrap_or(&EMPTY_FACE_HIGHLIGHTS),
                     self.selected_edge,
                     &[],
                     if self.feature_highlight_models.contains(&model_index) {
