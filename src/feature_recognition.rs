@@ -746,9 +746,15 @@ fn transition_boundary_chains(
             continue;
         }
         let Some(edge) = edge_by_id.get(&incidence.edge) else { continue };
-        let [a, b] = edge.vertices.as_slice() else { continue };
-        if a == b { continue; }
-        edge_ends.insert(incidence.edge, (*a, *b));
+        let endpoints = match edge.vertices.as_slice() {
+            [vertex] if edge.is_closed => (*vertex, *vertex),
+            [a, b] if a != b => (*a, *b),
+            [a, b] if a == b && edge.is_closed => (*a, *b),
+            // A one-vertex non-closed edge is a degenerate topological edge, not a
+            // closed boundary chain. Zero-vertex edges cannot be joined reliably.
+            _ => continue,
+        };
+        edge_ends.insert(incidence.edge, endpoints);
     }
     if edge_ends.is_empty() { return Vec::new(); }
 
@@ -792,24 +798,30 @@ fn transition_boundary_chains(
         let mut ordered_edges = Vec::with_capacity(component.len());
         let mut current = start;
         let mut used = BTreeSet::new();
-        while let Some(vertex) = current {
-            let next = vertex_edges.get(&vertex).into_iter().flatten()
-                .filter(|edge| component.contains(edge) && !used.contains(edge))
-                .copied().min();
-            let Some(edge_id) = next else { break };
-            used.insert(edge_id);
-            ordered_edges.push(edge_id);
-            let (a, b) = edge_ends[&edge_id];
-            current = Some(if a == vertex { b } else { a });
+        if !branched {
+            while let Some(vertex) = current {
+                let next = vertex_edges.get(&vertex).into_iter().flatten()
+                    .filter(|edge| component.contains(edge) && !used.contains(edge))
+                    .copied().min();
+                let Some(edge_id) = next else { break };
+                used.insert(edge_id);
+                ordered_edges.push(edge_id);
+                let (a, b) = edge_ends[&edge_id];
+                current = Some(if a == vertex { b } else { a });
+            }
         }
-        if ordered_edges.len() != component.len() {
-            ordered_edges.extend(component.iter().filter(|edge| !used.contains(edge)).copied());
+        let traversal_complete = ordered_edges.len() == component.len();
+        if !traversal_complete {
+            // A branched component has no unique linear ordering. Keep a stable sorted
+            // edge list for inspection, but never run continuity tests across arbitrary joins.
+            ordered_edges = component.iter().copied().collect();
         }
         let end = current;
         let mut corner = false;
         let mut unknown = 0usize;
         let mut junctions = Vec::new();
-        for pair in ordered_edges.windows(2) {
+        if traversal_complete {
+            for pair in ordered_edges.windows(2) {
             let (a0, a1) = edge_ends[&pair[0]];
             let (b0, b1) = edge_ends[&pair[1]];
             let shared = [a0, a1].into_iter().find(|vertex| *vertex == b0 || *vertex == b1);
@@ -827,7 +839,7 @@ fn transition_boundary_chains(
                 corner = true;
             }
         }
-        if closed && ordered_edges.len() > 2 {
+        if traversal_complete && closed && ordered_edges.len() > 1 {
             let first = ordered_edges[0];
             let last = *ordered_edges.last().unwrap();
             let (a0, a1) = edge_ends[&first];
@@ -847,7 +859,7 @@ fn transition_boundary_chains(
                 unknown += 1;
             }
         }
-        let continuity = if branched {
+        let continuity = if branched || !traversal_complete {
             BoundaryContinuity::Branched
         } else if corner {
             BoundaryContinuity::Corner
@@ -2493,6 +2505,18 @@ mod tests {
         assert_eq!(chains[0].edge_ids, vec![TopologyId(4), TopologyId(5)]);
         assert!(!chains[0].closed);
         assert_eq!(chains[0].continuity, BoundaryContinuity::Tangent);
+    }
+
+    #[test]
+    fn transition_boundary_chain_keeps_a_single_closed_edge_as_a_closed_chain() {
+        let mut brep = two_edge_transition_brep([1.0, 0.0, 0.0]);
+        brep.edges[0].vertices = vec![TopologyId(1)];
+        brep.edges[0].is_closed = true;
+        brep.edges[1].vertices = vec![TopologyId(2), TopologyId(3)];
+        let chains = transition_boundary_chains(&brep, &BTreeSet::from([TopologyId(10)]));
+        assert!(chains.iter().any(|chain| {
+            chain.edge_ids == vec![TopologyId(4)] && chain.closed
+        }));
     }
 
     #[test]
