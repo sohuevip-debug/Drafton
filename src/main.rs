@@ -354,8 +354,6 @@ struct ModelMetrics {
 }
 
 #[derive(Clone, Copy)]
-static EMPTY_FACE_HIGHLIGHTS: std::collections::HashSet<u64> = std::collections::HashSet::new();
-
 struct FaceInfo {
     area: f64,
     center: DVec3,
@@ -2021,6 +2019,7 @@ impl MyCadApp {
         self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
+        self.feature_highlight_face_ids.clear();
         self.active_feature_category = None;
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
@@ -2177,6 +2176,7 @@ impl MyCadApp {
         self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
         self.feature_highlight_models.clear();
+        self.feature_highlight_face_ids.clear();
         self.active_feature_category = None;
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
@@ -3275,6 +3275,7 @@ impl MyCadApp {
         let mut built_models = 0usize;
         let mut built_triangles = 0usize;
         let mut build_budget_exhausted = false;
+        let empty_face_highlights = std::collections::HashSet::new();
         for model_index in 0..self.meshes.len() {
             if !self.dirty_models[model_index] {
                 continue;
@@ -3293,7 +3294,7 @@ impl MyCadApp {
                     self.selected_model,
                     self.selected_face,
                     self.feature_highlight_face_ids.get(&model_index)
-                        .unwrap_or(&EMPTY_FACE_HIGHLIGHTS),
+                        .unwrap_or(&empty_face_highlights),
                     self.selected_edge,
                     &[],
                     if self.feature_highlight_models.contains(&model_index) {
