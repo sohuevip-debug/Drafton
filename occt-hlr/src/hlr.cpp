@@ -121,29 +121,40 @@ rust::Vec<double> project_brep(
     algo->Hide();
     HLRBRep_HLRToShape filters(algo);
 
-    rust::Vec<double> out;
-    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edge_map;
-    TopExp::MapShapes(shape, TopAbs_EDGE, edge_map);
-    size_t source_face_count = 0;
-    for (TopExp_Explorer face_explorer(shape, TopAbs_FACE); face_explorer.More(); face_explorer.Next()) {
-        ++source_face_count;
+    // Keep the exact per-solid traversal order used by Cadrum::solid_edges
+    // and Cadrum::solid_faces. A global compound map can collapse equal TShapes
+    // at different TopLoc_Locations and would shift CAD-IR source indices.
+    std::vector<TopoDS_Edge> source_edges;
+    std::vector<TopoDS_Face> source_faces;
+    for (TopExp_Explorer solid_explorer(shape, TopAbs_SOLID); solid_explorer.More(); solid_explorer.Next()) {
+        const TopoDS_Solid solid = TopoDS::Solid(solid_explorer.Current());
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edge_map;
+        TopExp::MapShapes(solid, TopAbs_EDGE, edge_map);
+        for (int edge_index = 1; edge_index <= edge_map.Extent(); ++edge_index) {
+            source_edges.push_back(TopoDS::Edge(edge_map(edge_index)));
+        }
+        for (TopExp_Explorer face_explorer(solid, TopAbs_FACE); face_explorer.More(); face_explorer.Next()) {
+            source_faces.push_back(TopoDS::Face(face_explorer.Current()));
+        }
     }
+    if (source_edges.empty() || source_faces.empty()) {
+        throw std::runtime_error("OCCT HLR B-Rep contains no solid Edges or Faces");
+    }
+
+    rust::Vec<double> out;
     // A fixed header lets Rust verify its CAD-IR identity-map traversal counts
     // against the exact deserialized OCCT shape before accepting source indices.
     out.push_back(-1.0);
-    out.push_back(static_cast<double>(edge_map.Extent()));
-    out.push_back(static_cast<double>(source_face_count));
-    for (int i = 1; i <= edge_map.Extent(); ++i) {
-        const TopoDS_Shape source = edge_map(i);
-        const size_t index = static_cast<size_t>(i - 1);
+    out.push_back(static_cast<double>(source_edges.size()));
+    out.push_back(static_cast<double>(source_faces.size()));
+    for (size_t index = 0; index < source_edges.size(); ++index) {
+        const TopoDS_Shape& source = source_edges[index];
         append_extracted(out, filters.VCompound(source), 0, index, 0, frame, chord_tolerance, angular_tolerance);
         append_extracted(out, filters.HCompound(source), 0, index, 1, frame, chord_tolerance, angular_tolerance);
         append_extracted(out, filters.Rg1LineVCompound(source), 0, index, 2, frame, chord_tolerance, angular_tolerance);
     }
-
-    size_t face_index = 0;
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next(), ++face_index) {
-        const TopoDS_Shape source = ex.Current();
+    for (size_t face_index = 0; face_index < source_faces.size(); ++face_index) {
+        const TopoDS_Shape& source = source_faces[face_index];
         append_extracted(out, filters.OutLineVCompound(source), 1, face_index, 3, frame, chord_tolerance, angular_tolerance);
         append_extracted(out, filters.OutLineHCompound(source), 1, face_index, 4, frame, chord_tolerance, angular_tolerance);
     }
