@@ -476,10 +476,40 @@ fn source_wire_cycle(b:&BRepTopology,g:&BrepAag,edges:&[TopologyId])->bool{
     seen.len()==graph.len()
 }
 
+// Terminal curves are allowed only on their own certified cylindrical
+// transition face. Circular CAD-IR carriers lack an oriented arc frame:
+// validate the minor quarter trim and source vertices, not sweep sense.
+fn terminal_contact_points(b:&BRepTopology,g:&BrepAag,id:TopologyId,face:TopologyId,
+    axis:[f64;3],t:f64)->Option<ContactEnds>{
+    if let Some(p)=edge_points(b,g,id,t){return Some(p);}
+    let e=g.edge(b,id)?;
+    let CurveGeometry::Circle{center,axis:ca,radius}=&e.curve else{return None;};
+    let AnalyticSurface::Cylinder{origin,axis:sa,radius:sr}=g.nodes().get(&face)?.analytic? else{return None;};
+    let ca=unit(ca.0)?;
+    if !parallel(ca,axis)||!parallel(sa,axis)||!near(*radius,sr,t)||
+        !radius.is_finite()||*radius<=200.*t||center.0.iter().any(|v|!v.is_finite())||
+        norm(cross(sub(center.0,origin),sa))>t||
+        e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]||
+        !e.tolerance.is_finite()||e.tolerance<0.||e.tolerance>t||
+        !near(e.range.end-e.range.start,std::f64::consts::FRAC_PI_2,1e-6){return None;}
+    let mut out=[(TopologyId(0),[0.;3]);2];
+    let mut radial=[[0.;3];2];
+    for (i,&vid) in e.vertices.iter().enumerate(){
+        let v=g.vertex(b,vid)?;
+        if !v.tolerance.is_finite()||v.tolerance<0.||v.tolerance>t||
+            v.point.0.iter().any(|p|!p.is_finite()){return None;}
+        let d=sub(v.point.0,center.0);
+        if dot(d,ca).abs()>t||!near(norm(d),*radius,t){return None;}
+        radial[i]=unit(d)?;out[i]=(vid,v.point.0);
+    }
+    if dot(radial[0],radial[1]).abs()>1e-6{return None;}
+    Some(out)
+}
+
 // An open terminal is supported by a single real external planar face.
 // The notch must run through the ordered cross-section roles on its outer
 // wire, joining the two verified mouth contacts by source vertex identity.
-// Initially accept straight terminal edges only (e.g. chamfers), not arcs.
+// Accept straight trims and verified quarter-circle cylindrical terminal trims.
 fn folded_open_end(b:&BRepTopology,g:&BrepAag,floor:TopologyId,roles:&[Vec<TopologyId>],
     a:&MouthSide,c:&MouthSide,origin:[f64;3],axis:[f64;3],end:usize,station:f64,t:f64)->Option<TopologyId>{
     use EdgeAdjacencyKind::Convex;
@@ -526,7 +556,7 @@ fn folded_open_end(b:&BRepTopology,g:&BrepAag,floor:TopologyId,roles:&[Vec<Topol
         for &id in group{
             for &e in g.shared_edges(id,host){
                 if !outer_edges.contains(&e)||neighbour(g,id,e,Convex)!=Some(host){continue;}
-                let Some(p)=edge_points(b,g,e,t)else{continue;};
+                let Some(p)=terminal_contact_points(b,g,e,id,axis,t)else{continue;};
                 if !on_end(&p){continue;}
                 // A split group must have exactly one physical terminal edge.
                 if selected.replace((e,p)).is_some(){return None;}
@@ -580,7 +610,7 @@ fn folded_closed_end(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold:
         for &id in group{
             for &edge in g.shared_edges(id,host){
                 if !outer.contains(&edge)||neighbour(g,id,edge,Concave)!=Some(host){continue;}
-                let Some(p)=edge_points(b,g,edge,t)else{continue;};
+                let Some(p)=terminal_contact_points(b,g,edge,id,axis,t)else{continue;};
                 if !on_end(&p){continue;}
                 if selected.replace((edge,p)).is_some(){return None;}
             }
