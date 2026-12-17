@@ -325,6 +325,37 @@ fn polygon_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<Suppo
 }
 
 
+// Order a chain of physical straight contacts by longitudinal coordinate.
+// Coincident positions without the same source vertex do not close a seam.
+type ContactEnds = [(TopologyId,[f64;3]);2];
+fn ordered_contact(mut p:ContactEnds,origin:[f64;3],axis:[f64;3],t:f64)->Option<ContactEnds>{
+    let a=dot(sub(p[0].1,origin),axis);let b=dot(sub(p[1].1,origin),axis);
+    if !a.is_finite()||!b.is_finite()||(a-b).abs()<=200.*t||
+        norm(cross(sub(p[1].1,p[0].1),axis))>t{return None;}
+    if a>b{p.swap(0,1);}
+    Some(p)
+}
+fn joined_contacts(rows:&mut [(TopologyId,ContactEnds,ContactEnds)],origin:[f64;3],axis:[f64;3],t:f64)
+    ->Option<(ContactEnds,ContactEnds)>{
+    if rows.is_empty(){return None;}
+    for (_,p,q) in rows.iter_mut(){
+        *p=ordered_contact(*p,origin,axis,t)?;
+        *q=ordered_contact(*q,origin,axis,t)?;
+        if (0..2).any(|i|!near(dot(sub(p[i].1,origin),axis),dot(sub(q[i].1,origin),axis),t)){return None;}
+    }
+    rows.sort_by(|a,b|dot(sub(a.1[0].1,origin),axis).total_cmp(&dot(sub(b.1[0].1,origin),axis)));
+    let first=rows.first()?;let last=rows.last()?;
+    for pair in rows.windows(2){
+        let (a,b)=(&pair[0],&pair[1]);
+        if a.1[1].0!=b.1[0].0||a.2[1].0!=b.2[0].0||
+            norm(sub(a.1[1].1,b.1[0].1))>t||norm(sub(a.2[1].1,b.2[0].1))>t{return None;}
+    }
+    // Bound accumulated transverse drift across a long split chain.
+    if rows.iter().any(|(_,p,q)|p.iter().any(|v|norm(cross(sub(v.1,first.1[0].1),axis))>t)||
+        q.iter().any(|v|norm(cross(sub(v.1,first.2[0].1),axis))>t)){return None;}
+    Some(([first.1[0],last.1[1]],[first.2[0],last.2[1]]))
+}
+
 // The folded graph supplies adjacency only. Physical contact edges on both
 // hosts must still support the same straight longitudinal interval.
 pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fold::FoldedAag,scale:f64)
@@ -354,28 +385,46 @@ pub fn folded_candidates(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_f
                 // source transition IDs and the sign of wall elevation.
                 let support=|wall:TopologyId,wall_x:f64|->Option<([f64;2],Vec<TopologyId>,f64)>{
                     let mut ids=Vec::new();
-                    let (floor_edge,wall_edge)=match fold.connection(floor,wall)?{
+                    let (p,q)=match fold.connection(floor,wall)?{
                         Connection::Real(edges)=>{
                             if edges.len()!=1||neighbour(g,floor,edges[0],Concave)!=Some(wall){return None;}
-                            (edges[0],edges[0])
+                            let p=edge_points(b,g,edges[0],t)?;(p,p)
                         }
                         Connection::Inferred(bridges)=>{
-                            // Initially only one certified transition face with
-                            // one physical contact per host; no guessed merging.
+                            // Separate bridges for the same hosts may be unrelated.
+                            // Only a single independently verified native group is joined.
                             if bridges.len()!=1{return None;}
                             let br=&bridges[0];
-                            if br.suppressed.len()!=1||br.host_contacts.len()!=2{return None;}
+                            if br.suppressed.is_empty()||br.host_contacts.len()!=2*br.suppressed.len(){return None;}
                             if br.kind==TransitionKind::Chamfer&&br.host_contacts.iter().flat_map(|c|&c.edges)
                                 .any(|e|g.dihedrals().get(e)!=Some(&Concave)){return None;}
-                            let contact=|id|->Option<TopologyId>{
-                                let c=br.host_contacts.iter().find(|c|c.neighbor==id)?;
-                                if c.edges.len()!=1{return None;}Some(c.edges[0])
-                            };
+                            let mut rows=Vec::new();
+                            for &id in &br.suppressed{
+                                let contact=|host|->Option<ContactEnds>{
+                                    let mut cs=br.host_contacts.iter().filter(|c|c.transition==id&&c.neighbor==host);
+                                    let c=cs.next()?;
+                                    if cs.next().is_some()||c.edges.len()!=1{return None;}
+                                    edge_points(b,g,c.edges[0],t)
+                                };
+                                rows.push((id,contact(floor)?,contact(wall)?));
+                            }
+                            let ends=joined_contacts(&mut rows,f.origin,y,t)?;
+                            // Both host chains must cross the very same physical
+                            // seam between each consecutive pair of transition faces.
+                            for pair in rows.windows(2){
+                                let (a,c)=(&pair[0],&pair[1]);
+                                let mut seams=br.internal_seams.iter().filter(|s|
+                                    (s.transition==a.0&&s.neighbor==c.0)||(s.transition==c.0&&s.neighbor==a.0));
+                                let seam=seams.next()?;
+                                if seams.next().is_some()||seam.edges.len()!=1{return None;}
+                                let e=g.edge(b,seam.edges[0])?;
+                                if a.1[1].0==a.2[1].0||e.vertices.len()!=2||
+                                    !e.vertices.contains(&a.1[1].0)||!e.vertices.contains(&a.2[1].0){return None;}
+                            }
                             ids.extend(br.suppressed.iter().copied());
-                            (contact(floor)?,contact(wall)?)
+                            ends
                         }
                     };
-                    let p=edge_points(b,g,floor_edge,t)?;let q=edge_points(b,g,wall_edge,t)?;
                     let mut span=p.map(|(_,p)|dot(sub(p,f.origin),y));span.sort_by(f64::total_cmp);
                     let mut ws=q.map(|(_,p)|dot(sub(p,f.origin),y));ws.sort_by(f64::total_cmp);
                     if span[1]-span[0]<=200.*t||!near(span[0],ws[0],t)||!near(span[1],ws[1],t){return None;}
@@ -672,6 +721,23 @@ mod tests{
     use cad_ir::topology::{BRepFace,BRepEdge,BRepVertex,BRepWire,BRepShell,BRepSolid,SurfaceGeometry,
         Point3,Direction3,ParameterRange,Orientation};
     use crate::machining::test_support::{Builder,P,xy,yz,xz};
+    #[test]
+    fn joined_transition_contacts_require_both_physical_chains(){
+        let p=|id,x,y,z|(TopologyId(id),[x,y,z]);
+        let a=(TopologyId(30),[p(1,1.,0.,0.),p(2,1.,5.,0.)],[p(4,0.,0.,1.),p(5,0.,5.,1.)]);
+        let c=(TopologyId(31),[p(3,1.,10.,0.),p(2,1.,5.,0.)],[p(6,0.,10.,1.),p(5,0.,5.,1.)]);
+        let join=|rows:&mut [(TopologyId,ContactEnds,ContactEnds)]|joined_contacts(rows,[0.;3],[0.,1.,0.],1e-7);
+        let (floor,wall)=join(&mut [c,a]).unwrap();
+        assert_eq!((floor[0].0,floor[1].0),(TopologyId(1),TopologyId(3)));
+        assert_eq!((wall[0].0,wall[1].0),(TopologyId(4),TopologyId(6)));
+        let mut broken=c;broken.2[1].0=TopologyId(99);
+        assert!(join(&mut [a,broken]).is_none());
+        let mut gap=c;gap.1[1].1[1]=6.;gap.2[1].1[1]=6.;
+        assert!(join(&mut [a,gap]).is_none());
+        let mut skew=c;skew.2[0].1[1]=11.;
+        assert!(join(&mut [a,skew]).is_none());
+        assert!(join(&mut [a,a]).is_none());
+    }
     fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
     fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
         let mut b=Builder::new();
