@@ -139,7 +139,7 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
     let width=rect.bounds[0][1]-rect.bounds[0][0];let length=rect.bounds[1][1]-rect.bounds[1][0];
     if !near(width,c.width,t)||!near(length,c.common_length,t){return None;}
     let expected:BTreeSet<_>=c.rims.into_iter().collect();
-    if expected!=rect.edges[..2].iter().copied().collect(){return None;}
+    if expected!=rect.edges[..2].iter().copied().collect::<BTreeSet<_>>(){return None;}
     let mut walls=[None;4];let mut openings=[None;4];
     for slot in 0..4{
         let edge=rect.edges[slot];
@@ -154,7 +154,7 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
             !near(dot(sub(p.origin,origin),normal),rect.bounds[slot/2][slot%2],t){return None;}
         if openings[slot].is_some()&&!wire_contains(b,g,id,edge,WireRole::Outer){return None;}
     }
-    if walls[..2].iter().flatten().copied().collect::<BTreeSet<_>>()!=c.walls.into_iter().collect(){return None;}
+    if walls[..2].iter().flatten().copied().collect::<BTreeSet<_>>()!=c.walls.into_iter().collect::<BTreeSet<_>>(){return None;}
     let wall_ids:Vec<_>=walls.iter().flatten().copied().collect();
     let opening_faces:Vec<_>=openings.iter().flatten().copied().collect();
     let distinct:BTreeSet<_>=wall_ids.iter().chain(&opening_faces).copied().collect();
@@ -242,4 +242,121 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
         *count+=1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use cad_ir::topology::{BRepFace,BRepEdge,BRepVertex,BRepWire,BRepShell,BRepSolid,SurfaceGeometry,
+        Point3,Direction3,ParameterRange,Orientation};
+    type P=[i32;3];
+    // Shared-edge closed polygonal B-Rep fixtures, deliberately no mesh.
+    struct Builder{
+        b:BRepTopology,vertices:BTreeMap<P,TopologyId>,edges:BTreeMap<(TopologyId,TopologyId),TopologyId>,
+    }
+    impl Builder{
+        fn new()->Self{Self{b:BRepTopology{vertices:Vec::new(),edges:Vec::new(),wires:Vec::new(),faces:Vec::new(),
+            loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()},
+            vertices:BTreeMap::new(),edges:BTreeMap::new()}}
+        fn vertex(&mut self,p:P)->TopologyId{
+            if let Some(&id)=self.vertices.get(&p){return id;}
+            let id=TopologyId(1000+self.b.vertices.len() as u64);
+            self.b.vertices.push(BRepVertex{id,point:Point3(p.map(f64::from)),tolerance:1e-7});
+            self.vertices.insert(p,id);id
+        }
+        fn edge(&mut self,a:P,b:P)->TopologyId{
+            let x=self.vertex(a);let y=self.vertex(b);let pair=(x.min(y),x.max(y));
+            if let Some(&id)=self.edges.get(&pair){return id;}
+            let id=TopologyId(2000+self.b.edges.len() as u64);
+            let p=a.map(f64::from);let q=b.map(f64::from);let d=sub(q,p);
+            self.b.edges.push(BRepEdge{id,vertices:vec![x,y],curve:CurveGeometry::Line{origin:Point3(p),direction:Direction3(unit(d).unwrap())},
+                range:ParameterRange{start:0.,end:norm(d)},orientation:Orientation::Forward,tolerance:1e-7,is_closed:false});
+            self.edges.insert(pair,id);id
+        }
+        fn face(&mut self,id:u64,n:[f64;3],loops:&[Vec<P>]){
+            let mut ws=Vec::new();
+            for points in loops{
+                let ids=(0..points.len()).map(|i|self.edge(points[i],points[(i+1)%points.len()])).collect();
+                let w=TopologyId(3000+self.b.wires.len() as u64);
+                self.b.wires.push(BRepWire{id:w,edges:ids,edge_uses:Vec::new(),is_closed:true});ws.push(w);
+            }
+            let roles=(0..ws.len()).map(|i|if i==0{WireRole::Outer}else{WireRole::Inner}).collect();
+            self.b.faces.push(BRepFace{id:TopologyId(id),wires:ws,wire_roles:roles,edge_curves:Vec::new(),uv_bounds:None,u_periodic:false,v_periodic:false,
+                surface:SurfaceGeometry::Plane{origin:Point3(loops[0][0].map(f64::from)),normal:Direction3(n)},
+                orientation:Orientation::Forward,tolerance:1e-7,material_index:None});
+        }
+        fn finish(mut self)->BRepTopology{
+            self.b.shells.push(BRepShell{id:TopologyId(90),faces:self.b.faces.iter().map(|f|f.id).collect(),is_closed:true});
+            self.b.solids.push(BRepSolid{id:TopologyId(91),shells:vec![TopologyId(90)]});self.b
+        }
+    }
+    fn xy(x0:i32,x1:i32,y0:i32,y1:i32,z:i32)->Vec<P>{vec![[x0,y0,z],[x1,y0,z],[x1,y1,z],[x0,y1,z]]}
+    fn yz(x:i32,y0:i32,y1:i32,z0:i32,z1:i32)->Vec<P>{vec![[x,y0,z0],[x,y1,z0],[x,y1,z1],[x,y0,z1]]}
+    fn xz(y:i32,x0:i32,x1:i32,z0:i32,z1:i32)->Vec<P>{vec![[x0,y,z0],[x1,y,z0],[x1,y,z1],[x0,y,z1]]}
+    fn notch(y:i32)->Vec<P>{vec![[-2,y,-2],[6,y,-2],[6,y,3],[4,y,3],[4,y,0],[0,y,0],[0,y,3],[-2,y,3]]}
+    fn fixture(kind:Kind)->(BRepTopology,BrepAag,RecessFloorCandidate){
+        let mut b=Builder::new();
+        let n=[0.,0.,1.];let x=[1.,0.,0.];let y=[0.,1.,0.];
+        b.face(1,n,&[xy(0,4,0,8,0)]);
+        b.face(2,x,&[yz(0,0,8,0,3)]);b.face(3,x,&[yz(4,0,8,0,3)]);
+        let (lo,hi)=match kind{Kind::Pocket=>(-2,10),Kind::BlindEndSlot=>(0,10),Kind::ThroughSlot=>(0,8)};
+        if kind==Kind::Pocket{b.face(4,y,&[xz(0,0,4,0,3)]);}
+        if kind!=Kind::ThroughSlot{b.face(5,y,&[xz(8,0,4,0,3)]);}
+        match kind{
+            Kind::Pocket=>b.face(6,n,&[xy(-2,6,lo,hi,3),xy(0,4,0,8,3)]),
+            Kind::BlindEndSlot=>b.face(6,n,&[vec![[-2,0,3],[0,0,3],[0,8,3],[4,8,3],[4,0,3],[6,0,3],[6,10,3],[-2,10,3]]]),
+            Kind::ThroughSlot=>{b.face(6,n,&[xy(-2,0,lo,hi,3)]);b.face(7,n,&[xy(4,6,lo,hi,3)]);}
+        }
+        b.face(10,x,&[yz(-2,lo,hi,-2,3)]);b.face(11,x,&[yz(6,lo,hi,-2,3)]);
+        b.face(12,y,&[if kind==Kind::Pocket{xz(lo,-2,6,-2,3)}else{notch(lo)}]);
+        b.face(13,y,&[if kind==Kind::ThroughSlot{notch(hi)}else{xz(hi,-2,6,-2,3)}]);
+        b.face(14,n,&[xy(-2,6,lo,hi,-2)]);
+        let brep=b.finish();let mut g=BrepAag::index(&brep).unwrap();
+        let labels=g.edges().iter().filter_map(|(&id,e)|{
+            if e.topology!=EdgeTopology::Manifold{return None;}
+            // Native dihedral results are mocked here to isolate topology and
+            // metric validation from the OCCT bridge.
+            let kind=if e.faces.iter().all(|f|f.0<=5){EdgeAdjacencyKind::Concave}else{EdgeAdjacencyKind::Convex};
+            Some((id,kind))
+        }).collect();
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        let c=RecessFloorCandidate{floor:TopologyId(1),walls:[TopologyId(2),TopologyId(3)],
+            rims:[g.shared_edges(TopologyId(1),TopologyId(2))[0],g.shared_edges(TopologyId(1),TopologyId(3))[0]],width:4.,common_length:8.};
+        (brep,g,c)
+    }
+    #[test]
+    fn three_rectangular_recess_types_preserve_actual_open_ends_and_depth(){
+        for kind in [Kind::ThroughSlot,Kind::BlindEndSlot,Kind::Pocket]{
+            let (b,g,c)=fixture(kind);
+            assert!(g.edges().values().all(|e|e.topology==EdgeTopology::Manifold));
+            let v=verify(&b,&g,&c).expect("valid rectangular recess");
+            assert_eq!(v.kind,kind);assert_eq!([v.width,v.length,v.depth],[4.,8.,3.]);
+            assert_eq!(v.opening_faces.len(),kind.opening_count());
+            let r=records(&b,&g,&[c.clone(),c],2.,0);
+            assert_eq!(r.len(),1);assert_eq!(r[0].record["depth_mm"].as_f64(),Some(6.));
+            assert_eq!(r[0].record["width_mm"].as_f64(),Some(8.));
+        }
+    }
+    #[test]
+    fn wrong_dihedral_or_non_inner_pocket_mouth_rejected(){
+        let (mut b,mut g,c)=fixture(Kind::Pocket);
+        let v=verify(&b,&g,&c).unwrap();
+        let mut labels=g.dihedrals().clone();labels.insert(v.top_rims[0],EdgeAdjacencyKind::Concave);
+        g.set_dihedrals(&labels,DihedralSource::Occt);
+        assert!(verify(&b,&g,&c).is_none());
+        labels.insert(v.top_rims[0],EdgeAdjacencyKind::Convex);
+        b.faces.iter_mut().find(|f|f.id==TopologyId(6)).unwrap().wire_roles[1]=WireRole::Outer;
+        let mut g=BrepAag::index(&b).unwrap();g.set_dihedrals(&labels,DihedralSource::Occt);
+        assert!(verify(&b,&g,&c).is_none());
+    }
+    #[test]
+    fn inconsistent_depth_and_wrong_rim_identity_rejected(){
+        let (mut b,g,mut c)=fixture(Kind::ThroughSlot);
+        c.rims[0]=c.rims[1];assert!(verify(&b,&g,&c).is_none());
+        let (_,_,c)=fixture(Kind::ThroughSlot);
+        let face=b.faces.iter_mut().find(|f|f.id==TopologyId(7)).unwrap();
+        face.surface=SurfaceGeometry::Plane{origin:Point3([4.,0.,4.]),normal:Direction3([0.,0.,1.])};
+        let mut altered=BrepAag::index(&b).unwrap();altered.set_dihedrals(g.dihedrals(),DihedralSource::Occt);
+        assert!(verify(&b,&altered,&c).is_none());
+    }
 }
