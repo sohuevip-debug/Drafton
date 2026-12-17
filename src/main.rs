@@ -1316,6 +1316,8 @@ struct MyCadApp {
     /// Exact OCCT TShape edge IDs highlighted as overlaid 3D polylines.
     feature_highlight_edge_ids: std::collections::HashMap<(usize, cad_ir::GeometryId), std::collections::HashSet<u64>>,
     active_feature_category: Option<FeatureCategory>,
+    selected_feature_result: Option<usize>,
+    selected_topology_entity: Option<(usize, cad_ir::topology::TopologyId)>,
     dirty_models: Vec<bool>,
     gpu_dirty_models: Vec<bool>,
     grid_dirty: bool,
@@ -1397,6 +1399,8 @@ impl MyCadApp {
             feature_highlight_face_ids: std::collections::HashMap::new(),
             feature_highlight_edge_ids: std::collections::HashMap::new(),
             active_feature_category: None,
+            selected_feature_result: None,
+            selected_topology_entity: None,
             dirty_models: Vec::new(),
             gpu_dirty_models: Vec::new(),
             grid_dirty: true,
@@ -1983,6 +1987,8 @@ impl MyCadApp {
         self.feature_highlight_face_ids.clear();
         self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
+        self.selected_feature_result = None;
+        self.selected_topology_entity = None;
         self.feature_status = "尚未执行 B-Rep 特征识别".into();
     }
 
@@ -2401,32 +2407,60 @@ impl MyCadApp {
         let source_faces = item.feature.defining_faces.iter()
             .chain(item.feature.constituent_faces.iter()).copied();
         let face_ids = self.resolve_highlight_face_ids(model_index, item.geometry_id, source_faces);
+        let source_edges = item.feature.defining_edges.iter()
+            .chain(item.feature.boundary_edges.iter()).copied();
+        let edge_ids = self.resolve_highlight_edge_ids(model_index, item.geometry_id, source_edges);
+
         self.selected_model = Some(model_index);
         self.selected_face = None;
         self.selected_edge = None;
         self.active_feature_category = Some(item.feature.category);
+        self.selected_feature_result = Some(index);
+        let source_entity = item.feature.defining_faces.first().copied()
+            .or_else(|| item.feature.constituent_faces.first().copied())
+            .or_else(|| item.feature.boundary_edges.first().copied());
+        self.selected_topology_entity = source_entity.and_then(|entity_id| {
+            self.geometry_topology_results.iter().position(|topology| {
+                topology.model_index == model_index && topology.geometry_id == item.geometry_id
+            }).map(|topology_index| (topology_index, entity_id))
+        });
+
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
         self.feature_highlight_edge_ids.clear();
-        if face_ids.is_empty() {
+        if !edge_ids.is_empty() {
+            self.display_mode = DisplayMode::ShadedWithEdges;
+        }
+        if face_ids.is_empty() && edge_ids.is_empty() {
             self.feature_highlight_models.insert(model_index);
         } else {
-            self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+            if !face_ids.is_empty() {
+                self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+            }
+            if !edge_ids.is_empty() {
+                if let Some(geometry_id) = item.geometry_id {
+                    self.feature_highlight_edge_ids.insert((model_index, geometry_id), edge_ids.clone());
+                }
+            }
         }
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
-        self.status = if face_ids.is_empty() {
+        self.status = if !face_ids.is_empty() || !edge_ids.is_empty() {
             format!(
-                "已定位 {} 的{}特征（{}）；当前显示网格没有可用的精确 Face ID 映射，暂以构件高亮代替",
-                model_name, item.feature.category.label(),
+                "已定位 {} 的{}特征（{}）：精确高亮 {} 个 Face、{} 条 Edge",
+                model_name,
+                item.feature.category.label(),
                 feature_recognition::family_label(&item.feature.family),
+                face_ids.len(),
+                edge_ids.len(),
             )
         } else {
             format!(
-                "已精确高亮 {} 的{}特征（{}，{} 个 Face）",
-                model_name, item.feature.category.label(),
-                feature_recognition::family_label(&item.feature.family), face_ids.len(),
+                "已定位 {} 的{}特征（{}）；当前没有可用的精确 Face/Edge 映射，暂以构件高亮代替",
+                model_name,
+                item.feature.category.label(),
+                feature_recognition::family_label(&item.feature.family),
             )
         };
     }
@@ -2451,15 +2485,29 @@ impl MyCadApp {
             "Edge" | "Loop" => feature.related_entity_ids.clone(),
             _ => feature.related_entity_ids.clone(),
         };
-        let face_ids = if edge_ids.is_empty() {
-            self.resolve_highlight_face_ids(model_index, geometry_id, source_faces)
-        } else {
-            std::collections::HashSet::new()
-        };
+        let face_ids = self.resolve_highlight_face_ids(model_index, geometry_id, source_faces);
+        let linked_feature = self.feature_results.iter().position(|item| {
+            item.model_index == model_index
+                && item.geometry_id == geometry_id
+                && (
+                    item.feature.defining_faces.contains(&feature.entity_id)
+                    || item.feature.constituent_faces.contains(&feature.entity_id)
+                    || item.feature.defining_edges.contains(&feature.entity_id)
+                    || item.feature.boundary_edges.contains(&feature.entity_id)
+                    || feature.related_entity_ids.iter().any(|related| {
+                        item.feature.defining_faces.contains(related)
+                            || item.feature.constituent_faces.contains(related)
+                    })
+                )
+        });
+
         self.selected_model = Some(model_index);
         self.selected_face = None;
         self.selected_edge = None;
-        self.active_feature_category = None;
+        self.active_feature_category = linked_feature
+            .and_then(|index| self.feature_results.get(index).map(|item| item.feature.category));
+        self.selected_feature_result = linked_feature;
+        self.selected_topology_entity = Some((topology_index, feature.entity_id));
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
         self.feature_highlight_edge_ids.clear();
@@ -2481,12 +2529,21 @@ impl MyCadApp {
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
-        self.status = if !edge_ids.is_empty() {
-            format!("已精确高亮 {}：{} #{}（{} 条 OCCT Edge）", model_name, feature.kind.label(), feature.entity_id.0, edge_ids.len())
-        } else if !face_ids.is_empty() {
-            format!("已精确高亮 {}：{} #{}（{} 个 Face）", model_name, feature.kind.label(), feature.entity_id.0, face_ids.len())
+        self.status = if !edge_ids.is_empty() || !face_ids.is_empty() {
+            format!(
+                "已定位 {}：{} #{}；关联加工特征 {} 项，精确高亮 {} 个 Face、{} 条 Edge",
+                model_name,
+                feature.kind.label(),
+                feature.entity_id.0,
+                usize::from(linked_feature.is_some()),
+                face_ids.len(),
+                edge_ids.len(),
+            )
         } else {
-            format!("已定位 {}：{} #{}；精确拓扑到显示实体的映射不可用，暂以构件高亮代替", model_name, feature.kind.label(), feature.entity_id.0)
+            format!(
+                "已定位 {}：{} #{}；没有可用的精确实体映射，暂以构件高亮代替",
+                model_name, feature.kind.label(), feature.entity_id.0,
+            )
         };
     }
 
@@ -2582,7 +2639,7 @@ impl MyCadApp {
                                                     feature.entity_id.0, related,
                                                 );
                                                 if ui.selectable_label(
-                                                    false,
+                                                    self.selected_topology_entity == Some((topology_index, feature.entity_id)),
                                                     label,
                                                 ).clicked() {
                                                     selected_topology_feature = Some((topology_index, feature_index));
@@ -2632,7 +2689,7 @@ impl MyCadApp {
                                         face_count,
                                     );
                                     if ui.selectable_label(
-                                        self.selected_model == Some(item.model_index),
+                                        self.selected_feature_result == Some(index),
                                         label,
                                     ).clicked() {
                                         selected_result = Some(index);
