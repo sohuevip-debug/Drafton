@@ -2588,6 +2588,142 @@ impl MyCadApp {
         self.status = format!("{}：高亮 {} 个构件/实体集合", category.label(), count);
     }
 
+    /// Highlight every accepted machining feature belonging to one Quiddity family.
+    /// The mapping is always resolved through the exact CAD-IR GeometryId and TopologyId.
+    fn set_feature_family_highlight(&mut self, family: &str) {
+        let matches = self.feature_results.iter()
+            .filter(|item| item.feature.family == family)
+            .map(|item| (
+                item.model_index,
+                item.geometry_id,
+                item.feature.defining_faces.iter()
+                    .chain(item.feature.constituent_faces.iter())
+                    .chain(item.feature.instance_face_groups.iter().flatten())
+                    .copied().collect::<Vec<_>>(),
+                item.feature.defining_edges.iter()
+                    .chain(item.feature.boundary_edges.iter())
+                    .copied().collect::<Vec<_>>(),
+            ))
+            .collect::<Vec<_>>();
+        self.feature_highlight_models.clear();
+        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
+        self.selected_feature_result = None;
+        self.selected_topology_entity = None;
+        if matches.is_empty() {
+            self.status = format!("{}：当前没有通过验证的识别结果。", feature_recognition::family_label(family));
+            return;
+        }
+        self.active_feature_category = Some(FeatureCategory::from_family(family));
+        let mut face_count = 0usize;
+        let mut edge_count = 0usize;
+        for (model_index, geometry_id, source_faces, source_edges) in matches.iter() {
+            let face_ids = self.resolve_highlight_face_ids(*model_index, *geometry_id, source_faces.iter().copied());
+            let edge_ids = self.resolve_highlight_edge_ids(*model_index, *geometry_id, source_edges.iter().copied());
+            face_count += face_ids.len();
+            edge_count += edge_ids.len();
+            if !face_ids.is_empty() {
+                self.feature_highlight_face_ids.entry(*model_index).or_default().extend(face_ids);
+            }
+            if !edge_ids.is_empty() {
+                if let Some(geometry_id) = geometry_id {
+                    self.feature_highlight_edge_ids.entry((*model_index, *geometry_id)).or_default().extend(edge_ids);
+                }
+                self.display_mode = DisplayMode::ShadedWithEdges;
+            }
+            if source_faces.is_empty() && source_edges.is_empty() {
+                self.feature_highlight_models.insert(*model_index);
+            }
+        }
+        if self.feature_highlight_face_ids.is_empty() && self.feature_highlight_edge_ids.is_empty() {
+            self.feature_highlight_models.extend(matches.iter().map(|item| item.0));
+        }
+        self.selected_model = matches.first().map(|item| item.0);
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = format!(
+            "{}：{} 项结果，覆盖 {} 个构件，精确高亮 {} 个 Face、{} 条 Edge",
+            feature_recognition::family_label(family),
+            matches.len(),
+            matches.iter().map(|item| item.0).collect::<std::collections::HashSet<_>>().len(),
+            face_count,
+            edge_count,
+        );
+    }
+
+    /// Highlight all topology entities of one exact topology/geometry class.
+    fn set_topology_kind_highlight(&mut self, kind: topology_features::TopoGeomFeatureKind) {
+        let matches = self.geometry_topology_results.iter()
+            .flat_map(|topology| topology.topo_features.iter().map(move |feature| (
+                topology.model_index,
+                topology.geometry_id,
+                feature,
+            )))
+            .filter(|(_, _, feature)| feature.kind == kind)
+            .map(|(model_index, geometry_id, feature)| (
+                model_index,
+                geometry_id,
+                feature.entity_kind,
+                feature.entity_id,
+                feature.related_entity_ids.clone(),
+            ))
+            .collect::<Vec<_>>();
+        self.feature_highlight_models.clear();
+        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_edge_ids.clear();
+        self.selected_feature_result = None;
+        self.selected_topology_entity = None;
+        if matches.is_empty() {
+            self.status = format!("{}：当前没有拓扑识别结果。", kind.label());
+            return;
+        }
+        self.active_feature_category = Some(FeatureCategory::GeometryTopology);
+        let mut face_count = 0usize;
+        let mut edge_count = 0usize;
+        for (model_index, geometry_id, entity_kind, entity_id, related_ids) in &matches {
+            let source_ids = std::iter::once(*entity_id).chain(related_ids.iter().copied());
+            match *entity_kind {
+                "Face" => {
+                    let ids = self.resolve_highlight_face_ids(*model_index, *geometry_id, source_ids);
+                    face_count += ids.len();
+                    if !ids.is_empty() {
+                        self.feature_highlight_face_ids.entry(*model_index).or_default().extend(ids);
+                    } else {
+                        self.feature_highlight_models.insert(*model_index);
+                    }
+                }
+                "Edge" => {
+                    let ids = self.resolve_highlight_edge_ids(*model_index, *geometry_id, source_ids);
+                    edge_count += ids.len();
+                    if !ids.is_empty() {
+                        if let Some(geometry_id) = geometry_id {
+                            self.feature_highlight_edge_ids.entry((*model_index, *geometry_id)).or_default().extend(ids);
+                        }
+                    } else {
+                        self.feature_highlight_models.insert(*model_index);
+                    }
+                }
+                _ => { self.feature_highlight_models.insert(*model_index); }
+            }
+        }
+        if edge_count > 0 {
+            self.display_mode = DisplayMode::ShadedWithEdges;
+        }
+        self.selected_model = matches.first().map(|item| item.0);
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = format!(
+            "{}：{} 项拓扑结果，覆盖 {} 个构件，精确高亮 {} 个 Face、{} 条 Edge",
+            kind.label(),
+            matches.len(),
+            matches.iter().map(|item| item.0).collect::<std::collections::HashSet<_>>().len(),
+            face_count,
+            edge_count,
+        );
+    }
+
     fn clear_feature_highlights(&mut self) {
         self.feature_highlight_models.clear();
         self.feature_highlight_face_ids.clear();
@@ -4925,6 +5061,34 @@ fn ribbon_group_impl(
     });
 }
 
+/// A compact feature-ribbon group. The item count determines the column count;
+/// the grid is row-major and can never exceed three rows.
+fn ribbon_compact_group(
+    ui: &mut egui::Ui,
+    title: &str,
+    items: &[(String, String)],
+    mut on_click: impl FnMut(usize),
+) {
+    if items.is_empty() { return; }
+    let columns = items.len().div_ceil(3).max(1);
+    ui.vertical(|ui| {
+        ui.label(egui::RichText::new(title).size(10.5).weak());
+        egui::Grid::new(("feature_ribbon_grid", title))
+            .num_columns(columns)
+            .spacing(Vec2::new(4.0, 3.0))
+            .show(ui, |ui| {
+                for (index, (label, tip)) in items.iter().enumerate() {
+                    let response = ui.add_sized(
+                        [92.0, 25.0],
+                        egui::Button::new(egui::RichText::new(label).size(11.0)),
+                    ).on_hover_text(tip);
+                    if response.clicked() { on_click(index); }
+                    if (index + 1) % columns == 0 { ui.end_row(); }
+                }
+            });
+    });
+}
+
 /// A flat ribbon button: transparent background, subtle hover/press feedback,
 /// and a large icon line above a small caption line (icon\ntext). Single-line
 /// labels render as one centred text. The size is uniform (SolidCraft metric).
@@ -5276,7 +5440,7 @@ impl eframe::App for MyCadApp {
                                     for (title, families) in machining_groups {
                                         let items = families.iter().map(|family| {
                                             let count = self.feature_results.iter()
-                                                .filter(|item| item.feature.family == **family).count();
+                                                .filter(|item| item.feature.family == *family).count();
                                             (format!("{} ({})", feature_recognition::family_label(family), count),
                                              format!("{}：{} 项加工特征；点击高亮该类型的全部识别结果。", feature_recognition::family_label(family), count))
                                         }).collect::<Vec<_>>();
