@@ -353,7 +353,8 @@ fn resolve_evidence_members(
     if related.is_empty() {
         return Err("组合记录没有可解析的加工特征成员。".into());
     }
-    related.sort_unstable();
+    // Preserve Quiddity's member order: array/pattern ordering is meaningful to
+    // downstream drawing and inspection, so only uniqueness is enforced here.
     Ok(related)
 }
 
@@ -2845,10 +2846,10 @@ mod tests {
 
     #[test]
     fn quiddity_member_links_are_resolved_all_or_nothing() {
-        let mapping = HashMap::from([(0usize, 10usize), (2usize, 12usize)]);
+        let mapping = HashMap::from([(0usize, 9usize), (2usize, 12usize)]);
         assert_eq!(
             resolve_evidence_members(&[2, 0], 3, &mapping, 10).unwrap(),
-            vec![10 + 0, 12],
+            vec![12, 9],
         );
         assert!(resolve_evidence_members(&[3], 3, &mapping, 10).is_err());
         assert!(resolve_evidence_members(&[1], 3, &mapping, 10).is_err());
