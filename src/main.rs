@@ -2272,7 +2272,7 @@ impl MyCadApp {
         egui::CollapsingHeader::new("B-Rep 特征识别")
             .default_open(true)
             .show(ui, |ui| {
-                ui.label(egui::RichText::new("仅识别 CAD-IR B-Rep；Mesh / Faceted 几何不会参与识别。").weak().small());
+                ui.label(egui::RichText::new("仅识别精确 B-Rep（CAD-IR BRep/Hybrid、STEP）；Mesh-only / Faceted-only 几何不会参与识别。").weak().small());
                 ui.horizontal(|ui| {
                     if self.feature_running {
                         ui.spinner();
@@ -2289,14 +2289,22 @@ impl MyCadApp {
                     ui.label(format!("加工特征：{global_count} 项 / {global_models} 个构件；几何拓扑分析：{} 个 B-Rep 构件", self.geometry_topology_results.len()));
                     ui.horizontal_wrapped(|ui| {
                         for category in FeatureCategory::ALL {
-                            let count = if category == FeatureCategory::GeometryTopology {
-                                self.geometry_topology_results.len()
+                            let (components, features) = if category == FeatureCategory::GeometryTopology {
+                                (self.geometry_topology_results.len(), 0)
                             } else {
-                                self.feature_results.iter()
-                                    .filter(|item| item.feature.category == category).count()
+                                let matching: Vec<_> = self.feature_results.iter()
+                                    .filter(|item| item.feature.category == category).collect();
+                                let components = matching.iter().map(|item| item.model_index)
+                                    .collect::<std::collections::HashSet<_>>().len();
+                                (components, matching.len())
                             };
-                            if count > 0 {
-                                ui.label(egui::RichText::new(format!("{} {count}", category.label())).small());
+                            if components > 0 {
+                                let label = if category == FeatureCategory::GeometryTopology {
+                                    format!("{} {}件", category.label(), components)
+                                } else {
+                                    format!("{} {}件/{}项", category.label(), components, features)
+                                };
+                                ui.label(egui::RichText::new(label).small());
                             }
                         }
                     });
@@ -4161,17 +4169,25 @@ impl eframe::App for MyCadApp {
                                     });
                                     ui.separator();
                                     for category in FeatureCategory::ALL {
-                                        let count = if category == FeatureCategory::GeometryTopology {
-                                            self.geometry_topology_results.len()
+                                        let (components, features) = if category == FeatureCategory::GeometryTopology {
+                                            (self.geometry_topology_results.len(), 0)
                                         } else {
-                                            self.feature_results.iter()
-                                                .filter(|item| item.feature.category == category).count()
+                                            let matching: Vec<_> = self.feature_results.iter()
+                                                .filter(|item| item.feature.category == category).collect();
+                                            let components = matching.iter().map(|item| item.model_index)
+                                                .collect::<std::collections::HashSet<_>>().len();
+                                            (components, matching.len())
                                         };
                                         let active = self.active_feature_category == Some(category);
                                         ribbon_group(ui, category.label(), |ui| {
                                             let marker = if active { "✓" } else { "◉" };
-                                            let label = format!("{marker}\n{} ({count})", category.label());
-                                            if ribbon_button(ui, &label, &format!("高亮识别出的{}构件", category.label())) {
+                                            let count_label = if category == FeatureCategory::GeometryTopology {
+                                                format!("{components}件")
+                                            } else {
+                                                format!("{components}件/{features}项")
+                                            };
+                                            let label = format!("{marker}\n{} ({count_label})", category.label());
+                                            if ribbon_button(ui, &label, &format!("{}：{} 个构件，{} 项特征；点击高亮", category.label(), components, features)) {
                                                 self.set_feature_category_highlight(category);
                                             }
                                         });
