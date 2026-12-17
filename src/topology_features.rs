@@ -815,6 +815,7 @@ mod tests {
             },
         ];
         assert!(recognize_topology_features_checked(&brep, &BTreeMap::new()).is_err());
+        assert!(recognize_topology_features(&brep, &BTreeMap::new()).is_err());
     }
 
     fn analytic_face(id: u64, surface: SurfaceGeometry) -> cad_ir::topology::BRepFace {
