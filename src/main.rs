@@ -2610,6 +2610,7 @@ impl MyCadApp {
         self.feature_highlight_edge_ids.clear();
         self.selected_feature_result = None;
         self.selected_topology_entity = None;
+        self.active_feature_category = None;
         if matches.is_empty() {
             self.status = format!("{}：当前没有通过验证的识别结果。", feature_recognition::family_label(family));
             return;
@@ -2631,7 +2632,7 @@ impl MyCadApp {
                 }
                 self.display_mode = DisplayMode::ShadedWithEdges;
             }
-            if source_faces.is_empty() && source_edges.is_empty() {
+            if face_ids.is_empty() && edge_ids.is_empty() {
                 self.feature_highlight_models.insert(*model_index);
             }
         }
@@ -2674,6 +2675,7 @@ impl MyCadApp {
         self.feature_highlight_edge_ids.clear();
         self.selected_feature_result = None;
         self.selected_topology_entity = None;
+        self.active_feature_category = None;
         if matches.is_empty() {
             self.status = format!("{}：当前没有拓扑识别结果。", kind.label());
             return;
@@ -5229,9 +5231,9 @@ impl eframe::App for MyCadApp {
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            // Tab order follows the NwcIO Compatibility work domains:
-                            // 文件 / 碰撞 / 协同 / 视图 / 工具 / 导出 / 帮助.
-                            // Only commands and a few high-frequency compact values live here;
+                            // Recognition is split into two independent pages:
+                            // exact B-Rep topology/geometry and semantic machining features.
+                            // Only commands live here; detailed evidence stays in the properties panel.
                             // detailed parameters live in the contextual task panel on the right.
                             match self.ribbon_tab {
                                 0 => {
