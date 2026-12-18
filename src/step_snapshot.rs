@@ -1,4 +1,5 @@
-//! Strict recognition-only conversion of one valid analytic OCCT solid.
+//! Topology-preserving snapshot of one OCCT solid, including non-analytic carriers
+//! and separate closed shells. NURBS/P-Curve parameter payloads remain a follow-up.
 //! IDs are local to the snapshot; never infer dataset labels from ordinals.
 use cad_ir::topology::*;
 use std::collections::{BTreeMap,BTreeSet,HashMap};
