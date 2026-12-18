@@ -252,9 +252,16 @@ impl BrepAag {
             // If explicit loop and legacy wire disagree, neither is sufficient
             // to certify the affected connections for machining recognition.
             if loops.contains_key(&face.id)&&!face.wires.is_empty(){
-                let explicit:BTreeSet<_>=loop_uses.iter().copied().collect();
-                let legacy:BTreeSet<_>=wire_uses.iter().copied().collect();
-                ambiguous.extend(explicit.symmetric_difference(&legacy).copied());
+                // Compare incidence multiplicity, not only edge membership.
+                // A seam or repeated edge use can leave both representations
+                // with the same set while disagreeing on the actual boundary.
+                let explicit=incidence_multiplicity(loop_uses);
+                let legacy=incidence_multiplicity(&wire_uses);
+                for edge in explicit.keys().chain(legacy.keys()).copied().collect::<BTreeSet<_>>() {
+                    if explicit.get(&edge)!=legacy.get(&edge) {
+                        ambiguous.insert(edge);
+                    }
+                }
             }
         }
         let mut face_edges:BTreeMap<_,Vec<_>>=brep.faces.iter().map(|f|(f.id,Vec::new())).collect();
@@ -356,6 +363,12 @@ impl BrepAag {
         }
         result
     }
+}
+
+fn incidence_multiplicity(edges:&[TopologyId])->BTreeMap<TopologyId,usize>{
+    let mut counts=BTreeMap::new();
+    for &edge in edges{*counts.entry(edge).or_default()+=1;}
+    counts
 }
 
 fn ownership_conflict(a:&[TopologyId],b:&[TopologyId])->bool{
@@ -518,6 +531,25 @@ mod tests{
         assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Ambiguous);
         assert_eq!(graph.shared_edges(TopologyId(1),TopologyId(2)),&[TopologyId(11)]);
     }
+    #[test]
+    fn explicit_loop_and_legacy_wire_count_mismatch_is_ambiguous_even_when_edge_sets_match(){
+        let mut brep=fixture();
+        brep.coedges=vec![
+            BRepCoedge{id:TopologyId(40),edge:TopologyId(10),orientation:Orientation::Forward,pcurve_indices:Vec::new()},
+            BRepCoedge{id:TopologyId(41),edge:TopologyId(10),orientation:Orientation::Reversed,pcurve_indices:Vec::new()},
+            BRepCoedge{id:TopologyId(42),edge:TopologyId(11),orientation:Orientation::Forward,pcurve_indices:Vec::new()},
+        ];
+        // Legacy wire has one use of edge 10, explicit loop has two. The
+        // edge sets match, but their incidence multiplicities do not.
+        brep.wires[0].edges=vec![TopologyId(10),TopologyId(11)];
+        brep.loops.push(BRepLoop{id:TopologyId(50),face:TopologyId(1),role:WireRole::Outer,
+            coedges:vec![TopologyId(40),TopologyId(41),TopologyId(42)],is_closed:false});
+        let graph=BrepAag::index(&brep).unwrap();
+        assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Ambiguous);
+        assert!(graph.shared_edges(TopologyId(1),TopologyId(2)).is_empty());
+        assert!(graph.touches(TopologyId(1),TopologyId(2)));
+    }
+
     #[test]
     fn faces_in_multiple_closed_shells_remain_part_of_one_closed_solid(){
         let mut brep=fixture();
