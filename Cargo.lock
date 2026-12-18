@@ -1132,6 +1132,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "glam",
  "rfd",
  "serde_json",
  "wgpu",
