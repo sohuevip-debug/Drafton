@@ -63,6 +63,9 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
             not isinstance(k, str) or not isinstance(v, str) for k, v in class_map.items()
         ):
             raise ValueError("class map must be a JSON object of string-to-string mappings")
+        valid_truth_families = {f"mfinstseg:{index:02d}" for index in range(24)}
+        if any(value not in valid_truth_families for value in class_map.values()):
+            raise ValueError("class map targets must be original MFInstSeg families mfinstseg:00..23")
 
     manifest = {
         "batch_plan": "generation-plan.json",
