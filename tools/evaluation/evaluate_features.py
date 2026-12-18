@@ -284,6 +284,8 @@ def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, th
         planned_cases=planned_count,
         complete_triplet_cases=preparation.get("complete_triplets"),
         complete_triplet_rate=preparation.get("complete_triplet_rate"),
+        complete_triplet_case_ids=preparation.get("complete_triplet_case_ids", []),
+        triplet_case_ids_match_plan=(set(preparation.get("planned_case_ids", [])) == set(ids) and set(preparation.get("complete_triplet_case_ids", [])) == set(ids)),
         scored_cases=len(reports),
         failed_cases=len(failures),
         fraction=len(reports)/planned_count,
@@ -360,7 +362,7 @@ def main():
                                  face_iou=intersection/union if union else None,
                                  represented_cases=len(rows))
     sample_count_pass = coverage is not None and coverage.get("planned_cases") == 100
-    triplets_complete = coverage is not None and coverage.get("complete_triplet_cases") == 100
+    triplets_complete = coverage is not None and coverage.get("complete_triplet_cases") == 100 and coverage.get("triplet_case_ids_match_plan") is True
     mapping_complete = coverage is not None and coverage.get("face_mapping_full_coverage") is True
     result = dict(schema="drafton.feature-evaluation.v1", mode=args.mode,
                   per_class=per_class, evaluated_cases=len(reports),
