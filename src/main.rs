@@ -3236,6 +3236,15 @@ impl MyCadApp {
                         analysed_components, topo_feature_count, feature_count, component_count, elapsed.as_secs_f32()
                     )
                 };
+                let native_candidate_count:usize=self.geometry_topology_results.iter()
+                    .filter_map(|item|item.native_instances.as_ref())
+                    .map(|inventory|inventory.instances.len()).sum();
+                let native_incomplete_components=self.geometry_topology_results.iter()
+                    .filter_map(|item|item.native_instances.as_ref())
+                    .filter(|inventory|!inventory.producers_complete||!inventory.relations_complete||
+                        !inventory.resolution.as_ref().is_some_and(|resolution|resolution.complete)).count();
+                self.feature_status.push_str(&format!(" 原生候选实例 {} 项（非已验证加工特征），原生识别不完整构件 {} 个。",
+                    native_candidate_count,native_incomplete_components));
                 self.status = self.feature_status.clone();
                 self.log(self.feature_status.clone());
                 let diagnostics_to_log: Vec<String> =
