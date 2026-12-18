@@ -1354,6 +1354,35 @@ mod tests {
     }
 
     #[test]
+    fn flat_bore_bottom_requires_unique_disk_at_native_end(){
+        use cad_ir::topology::{BRepEdge,BRepFace,BRepVertex,BRepWire,Direction3,Orientation,ParameterRange,Point3};
+        use CylinderEnd::*;
+        let wall=bore(1,2.0,2.5,1.0,[Open,FlatCap]);
+        let edge=BRepEdge{id:TopologyId(20),vertices:vec![TopologyId(120)],
+            curve:CurveGeometry::Circle{center:Point3([0.,0.,5.]),axis:Direction3([0.,0.,1.]),radius:2.},
+            range:ParameterRange{start:0.,end:std::f64::consts::TAU},orientation:Orientation::Forward,
+            tolerance:1e-7,is_closed:true};
+        let face=|id,surface|BRepFace{id:TopologyId(id),wires:vec![TopologyId(30)],wire_roles:vec![WireRole::Outer],
+            edge_curves:Vec::new(),uv_bounds:None,u_periodic:false,v_periodic:false,surface,
+            orientation:Orientation::Forward,tolerance:1e-7,material_index:None};
+        let mut b=BRepTopology{
+            vertices:vec![BRepVertex{id:TopologyId(120),point:Point3([2.,0.,5.]),tolerance:1e-7}],
+            edges:vec![edge],wires:vec![BRepWire{id:TopologyId(30),edges:vec![TopologyId(20)],edge_uses:Vec::new(),is_closed:true}],
+            faces:vec![face(1,SurfaceGeometry::Cylinder{origin:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:2.}),
+                face(2,SurfaceGeometry::Plane{origin:Point3([0.,0.,5.]),normal:Direction3([0.,0.,1.])})],
+            loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),regions:Vec::new(),
+            bodies:Vec::new(),compounds:Vec::new()};
+        let all=HashSet::from([TopologyId(1),TopologyId(2)]);
+        let check=|b:&BRepTopology,end,solid:&HashSet<TopologyId>|BrepAag::index(b).ok().and_then(|g|
+            verified_bore_bottom(b,&g,wall.id,&wall.segment,end,wall.tolerance,solid));
+        assert_eq!(check(&b,1,&all),Some(TopologyId(2)));
+        assert_eq!(check(&b,0,&all),None);
+        assert_eq!(check(&b,1,&HashSet::from([TopologyId(1)])),None);
+        b.faces[1].surface=SurfaceGeometry::Plane{origin:Point3([0.,0.,6.]),normal:Direction3([0.,0.,1.])};
+        assert_eq!(check(&b,1,&all),None);
+    }
+
+    #[test]
     fn annular_shoulder_requires_shared_rims_and_correct_wire_roles() {
         use cad_ir::topology::{BRepEdge,BRepFace,BRepVertex,BRepWire,Direction3,Orientation,ParameterRange,Point3};
         use CylinderEnd::*;
