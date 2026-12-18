@@ -2223,8 +2223,7 @@ pub fn records(b:&BRepTopology,g:&BrepAag,candidates:&[RecessFloorCandidate],sca
 #[cfg(test)]
 mod tests{
     use super::*;
-    use cad_ir::topology::{BRepFace,BRepEdge,BRepVertex,BRepWire,BRepShell,BRepSolid,SurfaceGeometry,
-        Point3,Direction3,ParameterRange,Orientation};
+    use cad_ir::topology::{SurfaceGeometry, Point3, Direction3, ParameterRange};
     use crate::machining::test_support::{Builder,P,xy,yz,xz};
     #[test]
     fn joined_transition_contacts_require_both_physical_chains(){
