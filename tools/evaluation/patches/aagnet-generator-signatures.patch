@@ -13,7 +13,13 @@ index ff79f592..00000000 100644
  import feature_creation
 +from capture_mfinstseg_signatures import write_label_signatures
  
-@@ -160,11 +162,20 @@ def generate_shape(args):
+@@ -98,3 +100,5 @@ def generate_shape(args):
+     dataset_dir, combo = args
+     f_name, combination = combo
++    random.seed(int(os.environ.get('MFINSTSEG_SEED', '20261218')) +
++                int(str(f_name).rsplit('_', 1)[-1]))
++
++@@ -160,11 +164,20 @@ def generate_shape(args):
          step_path = os.path.join(dataset_dir, 'steps')
          label_path = os.path.join(dataset_dir, 'labels')
          step_path = os.path.join(step_path, shape_name + '.step')
@@ -34,7 +40,7 @@ index ff79f592..00000000 100644
 +                if os.path.exists(artifact):
 +                    os.remove(artifact)
              continue
-@@ -187,10 +198,14 @@ if __name__ == '__main__':
+@@ -187,10 +200,14 @@ if __name__ == '__main__':
 -    dataset_scale = 'large' # or large
 +    dataset_scale = os.environ.get('MFINSTSEG_DATASET_SCALE', 'large')
      num_features = 24 # for large dataset, use full classes
@@ -54,7 +60,7 @@ index ff79f592..00000000 100644
 +        raise ValueError('invalid MFInstSeg generation configuration')
 +    random.seed(seed)
  
-@@ -198,8 +213,9 @@ if __name__ == '__main__':
+@@ -198,8 +215,9 @@ if __name__ == '__main__':
 -    if not os.path.exists(dataset_dir):
 -        os.mkdir(dataset_dir)
 +    os.makedirs(dataset_dir, exist_ok=True)
@@ -70,7 +76,7 @@ index ff79f592..00000000 100644
 +    os.makedirs(step_path, exist_ok=True)
 +    os.makedirs(label_path, exist_ok=True)
 +    os.makedirs(signature_path, exist_ok=True)
-@@ -227,4 +243,10 @@ if __name__ == '__main__':
+@@ -227,4 +245,10 @@ if __name__ == '__main__':
          file_name = now_time + '_' + str(idx)
          combos.append((file_name, combo))
  
