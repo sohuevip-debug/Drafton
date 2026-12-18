@@ -121,6 +121,35 @@ class EvaluationTests(unittest.TestCase):
             self.assertFalse(coverage["full_coverage"])
             self.assertEqual(coverage["failed_cases"], 1)
 
+    def test_face_mapping_gate_is_independent_of_recognition_completeness(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            base = Path(folder)
+            alignment = dict(schema="drafton.face-alignment.v1", geometry_id=1,
+                             case_id="part", pairs=[[10,0]],
+                             method="independent_geometry_and_shared_edge_adjacency")
+            inv = dict(schema="drafton.feature-inventory.v1", geometry_id=1, case_id="part",
+                       complete=False, batch_case_complete=False, faces=[dict(id=10)], instances=[],
+                       dataset_face_alignment_verified=True, dataset_face_alignment=alignment)
+            truth = dict(schema="drafton.feature-truth.v1", dataset="MFInstSeg",
+                         case_id="part", face_ids=[0], instances=[])
+            for name, doc in [("part.inventory.json", inv), ("part.alignment.json", alignment),
+                              ("part.json", truth)]:
+                (base/name).write_text(json.dumps(doc), encoding="utf-8")
+            batch = dict(schema="drafton.batch-recognition.v1", all_complete=False,
+                         cases=[dict(case_id="part", complete=False, recognition_complete=False,
+                                     dataset_face_alignment_verified=True,
+                                     inventory="part.inventory.json", alignment="part.alignment.json")])
+            reports, coverage = evaluate_batch_report(batch, base,
+                {"cases": [{"case_id": "part"}]}, base, {}, "primary", Fraction(1,2))
+            self.assertEqual(reports, [])
+            self.assertEqual(coverage["face_mapping_success_cases"], 1)
+            self.assertTrue(coverage["face_mapping_full_coverage"])
+            self.assertEqual(coverage["face_mapping_coverage"], 1)
+            self.assertFalse(coverage["full_coverage"])
+
 
 if __name__ == "__main__":
     unittest.main()
