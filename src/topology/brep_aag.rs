@@ -58,7 +58,7 @@ fn curve_attributes(e:&BRepEdge)->(CurveKind,bool,bool){
     let degenerate=range_valid&&(e.range.end-e.range.start)<=f64::EPSILON*e.range.start.abs().max(e.range.end.abs()).max(1.0);
     let carrier_valid=match &e.curve{
         CurveGeometry::Line{origin,direction}=>finite(origin.0)&&unit(direction.0).is_some(),
-        CurveGeometry::Circle{center,axis,radius}=>finite(center.0)&&unit(axis.0).is_some()&&positive(*radius),
+        CurveGeometry::Circle{center,axis,radius, ..}=>finite(center.0)&&unit(axis.0).is_some()&&positive(*radius),
         CurveGeometry::Ellipse{center,axis,major_radius,minor_radius}=>
             finite(center.0)&&unit(axis.0).is_some()&&positive(*minor_radius)&&major_radius.is_finite()&&*major_radius>=*minor_radius,
         CurveGeometry::BSpline(curve)=>curve.parameter_domain().is_some_and(|domain|

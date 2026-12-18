@@ -1,0 +1,24 @@
+{
+  "schema": "drafton.regression-manifest.v1",
+  "tier": "extended",
+  "cases": [
+    {"case_id": "step-part2", "path": "../../../../rvm/models/Part2.stp"},
+    {"case_id": "step-fresamento", "path": "../../../../rvm/models/Fresamento_CAM1_v3.stp"},
+    {"case_id": "step-barrel", "path": "../../../../rvm/models/barrel.stp"},
+    {"case_id": "step-omni-wheel", "path": "../../../../rvm/models/omni_wheel.stp"},
+    {"case_id": "step-nist-ctc", "path": "../../../../rvm/models/nist_ctc_02_asme1_ap242-1.stp"},
+    {"case_id": "step-power-box", "path": "../../../../rvm/models/Power_box_Chasis.STEP"},
+    {"case_id": "step-senthi", "path": "../../../../rvm/models/senthi.step"},
+    {"case_id": "sw-tubo-fecho", "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/_TUBO FECHO.sldprt"},
+    {"case_id": "sw-6206-part5", "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/6206-2Z_PART5.sldprt"},
+    {"case_id": "sw-bleeder-screw", "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/bleederscrew.SLDPRT"},
+    {"case_id": "sw-bolt-type2", "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/bolttype2.SLDPRT"},
+    {"case_id": "sw-caliper", "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Caliper.SLDPRT"},
+    {"case_id": "sw-crossover-tube", "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/crossovertube.SLDPRT"},
+    {"case_id": "inv-box", "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asmparts/box.ipt"},
+    {"case_id": "inv-roller-a", "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/140托辊110-1-A.ipt"},
+    {"case_id": "inv-stop-pin", "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Design Data/AIT/Mold Design/mold design stop pin.ipt"},
+    {"case_id": "inv-sy40tf", "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/SY40TF.0004.ipt"},
+    {"case_id": "inv-guard-plate", "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/保护板-1-A.0003.ipt"}
+  ]
+}

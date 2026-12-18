@@ -1,0 +1,3419 @@
+{
+  "schema": "drafton.regression-manifest.v1",
+  "tier": "full",
+  "counts": {
+    "step": 15,
+    "inv": 441,
+    "sw": 112
+  },
+  "cases": [
+    {
+      "case_id": "inv-0001",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Design Data/AIT/Mold Design/mold design stop pin.ipt",
+      "source_format": "inv",
+      "source_file": "mold design stop pin.ipt"
+    },
+    {
+      "case_id": "inv-0002",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Design Data/Cable & Harness/zh-CN/harness.iam",
+      "source_format": "inv",
+      "source_file": "harness.iam"
+    },
+    {
+      "case_id": "inv-0003",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Design Data/Tube & Pipe/zh-CN/piping runs.iam",
+      "source_format": "inv",
+      "source_file": "piping runs.iam"
+    },
+    {
+      "case_id": "inv-0004",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/English/Mold Design (in).iam",
+      "source_format": "inv",
+      "source_file": "Mold Design (in).iam"
+    },
+    {
+      "case_id": "inv-0005",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/English/Sheet Metal (in).ipt",
+      "source_format": "inv",
+      "source_file": "Sheet Metal (in).ipt"
+    },
+    {
+      "case_id": "inv-0006",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/English/Standard (in).iam",
+      "source_format": "inv",
+      "source_file": "Standard (in).iam"
+    },
+    {
+      "case_id": "inv-0007",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/English/Standard (in).ipt",
+      "source_format": "inv",
+      "source_file": "Standard (in).ipt"
+    },
+    {
+      "case_id": "inv-0008",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/English/Weldment (ANSI).iam",
+      "source_format": "inv",
+      "source_file": "Weldment (ANSI).iam"
+    },
+    {
+      "case_id": "inv-0009",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Mold Design (DIN).iam",
+      "source_format": "inv",
+      "source_file": "Mold Design (DIN).iam"
+    },
+    {
+      "case_id": "inv-0010",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Mold Design (mm).iam",
+      "source_format": "inv",
+      "source_file": "Mold Design (mm).iam"
+    },
+    {
+      "case_id": "inv-0011",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Sheet Metal (DIN).ipt",
+      "source_format": "inv",
+      "source_file": "Sheet Metal (DIN).ipt"
+    },
+    {
+      "case_id": "inv-0012",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Sheet Metal (mm).ipt",
+      "source_format": "inv",
+      "source_file": "Sheet Metal (mm).ipt"
+    },
+    {
+      "case_id": "inv-0013",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Standard (DIN).iam",
+      "source_format": "inv",
+      "source_file": "Standard (DIN).iam"
+    },
+    {
+      "case_id": "inv-0014",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Standard (DIN).ipt",
+      "source_format": "inv",
+      "source_file": "Standard (DIN).ipt"
+    },
+    {
+      "case_id": "inv-0015",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Standard (mm).iam",
+      "source_format": "inv",
+      "source_file": "Standard (mm).iam"
+    },
+    {
+      "case_id": "inv-0016",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Standard (mm).ipt",
+      "source_format": "inv",
+      "source_file": "Standard (mm).ipt"
+    },
+    {
+      "case_id": "inv-0017",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Weldment (ANSI - mm).iam",
+      "source_format": "inv",
+      "source_file": "Weldment (ANSI - mm).iam"
+    },
+    {
+      "case_id": "inv-0018",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Weldment (BSI).iam",
+      "source_format": "inv",
+      "source_file": "Weldment (BSI).iam"
+    },
+    {
+      "case_id": "inv-0019",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Weldment (DIN).iam",
+      "source_format": "inv",
+      "source_file": "Weldment (DIN).iam"
+    },
+    {
+      "case_id": "inv-0020",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Weldment (GB).iam",
+      "source_format": "inv",
+      "source_file": "Weldment (GB).iam"
+    },
+    {
+      "case_id": "inv-0021",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Weldment (ISO).iam",
+      "source_format": "inv",
+      "source_file": "Weldment (ISO).iam"
+    },
+    {
+      "case_id": "inv-0022",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Metric/Weldment (JIS).iam",
+      "source_format": "inv",
+      "source_file": "Weldment (JIS).iam"
+    },
+    {
+      "case_id": "inv-0023",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Mold Design/Mold Design.iam",
+      "source_format": "inv",
+      "source_file": "Mold Design.iam"
+    },
+    {
+      "case_id": "inv-0024",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Sheet Metal.ipt",
+      "source_format": "inv",
+      "source_file": "Sheet Metal.ipt"
+    },
+    {
+      "case_id": "inv-0025",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Standard.iam",
+      "source_format": "inv",
+      "source_file": "Standard.iam"
+    },
+    {
+      "case_id": "inv-0026",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Standard.ipt",
+      "source_format": "inv",
+      "source_file": "Standard.ipt"
+    },
+    {
+      "case_id": "inv-0027",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Templates/Weldment.iam",
+      "source_format": "inv",
+      "source_file": "Weldment.iam"
+    },
+    {
+      "case_id": "inv-0028",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/140托辊110-1-A.ipt",
+      "source_format": "inv",
+      "source_file": "140托辊110-1-A.ipt"
+    },
+    {
+      "case_id": "inv-0029",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/140托辊110-1-B.ipt",
+      "source_format": "inv",
+      "source_file": "140托辊110-1-B.ipt"
+    },
+    {
+      "case_id": "inv-0030",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/140托辊110-1-C.ipt",
+      "source_format": "inv",
+      "source_file": "140托辊110-1-C.ipt"
+    },
+    {
+      "case_id": "inv-0031",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/140托辊110.iam",
+      "source_format": "inv",
+      "source_file": "140托辊110.iam"
+    },
+    {
+      "case_id": "inv-0032",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/140托辊110-1-A.0002.ipt",
+      "source_format": "inv",
+      "source_file": "140托辊110-1-A.0002.ipt"
+    },
+    {
+      "case_id": "inv-0033",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/140托辊110-1-B.0002.ipt",
+      "source_format": "inv",
+      "source_file": "140托辊110-1-B.0002.ipt"
+    },
+    {
+      "case_id": "inv-0034",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/140托辊110-1-C.0002.ipt",
+      "source_format": "inv",
+      "source_file": "140托辊110-1-C.0002.ipt"
+    },
+    {
+      "case_id": "inv-0035",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/140托辊110.0004.iam",
+      "source_format": "inv",
+      "source_file": "140托辊110.0004.iam"
+    },
+    {
+      "case_id": "inv-0036",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/SC160X400.0001.ipt",
+      "source_format": "inv",
+      "source_file": "SC160X400.0001.ipt"
+    },
+    {
+      "case_id": "inv-0037",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/SY40TF.0004.ipt",
+      "source_format": "inv",
+      "source_file": "SY40TF.0004.ipt"
+    },
+    {
+      "case_id": "inv-0038",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/SY80TF.0003.ipt",
+      "source_format": "inv",
+      "source_file": "SY80TF.0003.ipt"
+    },
+    {
+      "case_id": "inv-0039",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/保护板-1-A.0003.ipt",
+      "source_format": "inv",
+      "source_file": "保护板-1-A.0003.ipt"
+    },
+    {
+      "case_id": "inv-0040",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/保护板-1-B.0002.ipt",
+      "source_format": "inv",
+      "source_file": "保护板-1-B.0002.ipt"
+    },
+    {
+      "case_id": "inv-0041",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/保护板-1.0002.iam",
+      "source_format": "inv",
+      "source_file": "保护板-1.0002.iam"
+    },
+    {
+      "case_id": "inv-0042",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/保护板-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "保护板-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0043",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/保护板-2.0003.ipt",
+      "source_format": "inv",
+      "source_file": "保护板-2.0003.ipt"
+    },
+    {
+      "case_id": "inv-0044",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/出口皮带运输机.0004.iam",
+      "source_format": "inv",
+      "source_file": "出口皮带运输机.0004.iam"
+    },
+    {
+      "case_id": "inv-0045",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/垫片组-1-A.0002.ipt",
+      "source_format": "inv",
+      "source_file": "垫片组-1-A.0002.ipt"
+    },
+    {
+      "case_id": "inv-0046",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/垫片组-2-A.0002.ipt",
+      "source_format": "inv",
+      "source_file": "垫片组-2-A.0002.ipt"
+    },
+    {
+      "case_id": "inv-0047",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/垫片组-2-B.0003.ipt",
+      "source_format": "inv",
+      "source_file": "垫片组-2-B.0003.ipt"
+    },
+    {
+      "case_id": "inv-0048",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/大磁铁.0002.ipt",
+      "source_format": "inv",
+      "source_file": "大磁铁.0002.ipt"
+    },
+    {
+      "case_id": "inv-0049",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/大磁铁.0003.ipt",
+      "source_format": "inv",
+      "source_file": "大磁铁.0003.ipt"
+    },
+    {
+      "case_id": "inv-0050",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-1.0003.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-1.0003.ipt"
+    },
+    {
+      "case_id": "inv-0051",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-10.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-10.0002.ipt"
+    },
+    {
+      "case_id": "inv-0052",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0053",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-3.0003.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-3.0003.ipt"
+    },
+    {
+      "case_id": "inv-0054",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-4.0003.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-4.0003.ipt"
+    },
+    {
+      "case_id": "inv-0055",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-5.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-5.0002.ipt"
+    },
+    {
+      "case_id": "inv-0056",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-6.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-6.0002.ipt"
+    },
+    {
+      "case_id": "inv-0057",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-7.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-7.0002.ipt"
+    },
+    {
+      "case_id": "inv-0058",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-8.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-8.0002.ipt"
+    },
+    {
+      "case_id": "inv-0059",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一-A-9.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-9.0002.ipt"
+    },
+    {
+      "case_id": "inv-0060",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架一.0002.iam",
+      "source_format": "inv",
+      "source_file": "导板架一.0002.iam"
+    },
+    {
+      "case_id": "inv-0061",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架三-1-A.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架三-1-A.0002.ipt"
+    },
+    {
+      "case_id": "inv-0062",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架三-1-B.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架三-1-B.0002.ipt"
+    },
+    {
+      "case_id": "inv-0063",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架三-1-C.0004.ipt",
+      "source_format": "inv",
+      "source_file": "导板架三-1-C.0004.ipt"
+    },
+    {
+      "case_id": "inv-0064",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架三-1-D.0002.ipt",
+      "source_format": "inv",
+      "source_file": "导板架三-1-D.0002.ipt"
+    },
+    {
+      "case_id": "inv-0065",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架三.0002.iam",
+      "source_format": "inv",
+      "source_file": "导板架三.0002.iam"
+    },
+    {
+      "case_id": "inv-0066",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架二-1-A.0003.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-A.0003.ipt"
+    },
+    {
+      "case_id": "inv-0067",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架二-1-B.0003.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-B.0003.ipt"
+    },
+    {
+      "case_id": "inv-0068",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架二-1-C.0003.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-C.0003.ipt"
+    },
+    {
+      "case_id": "inv-0069",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架二-1-D.0003.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-D.0003.ipt"
+    },
+    {
+      "case_id": "inv-0070",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架二-1-E.0004.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-E.0004.ipt"
+    },
+    {
+      "case_id": "inv-0071",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架二-1-F.0003.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-F.0003.ipt"
+    },
+    {
+      "case_id": "inv-0072",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/导板架二.0002.iam",
+      "source_format": "inv",
+      "source_file": "导板架二.0002.iam"
+    },
+    {
+      "case_id": "inv-0073",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/小磁铁.0002.ipt",
+      "source_format": "inv",
+      "source_file": "小磁铁.0002.ipt"
+    },
+    {
+      "case_id": "inv-0074",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/尼龙衬板-1.0004.ipt",
+      "source_format": "inv",
+      "source_file": "尼龙衬板-1.0004.ipt"
+    },
+    {
+      "case_id": "inv-0075",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/尼龙衬板-1.0005.ipt",
+      "source_format": "inv",
+      "source_file": "尼龙衬板-1.0005.ipt"
+    },
+    {
+      "case_id": "inv-0076",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/尼龙衬板-2.0003.ipt",
+      "source_format": "inv",
+      "source_file": "尼龙衬板-2.0003.ipt"
+    },
+    {
+      "case_id": "inv-0077",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/尼龙衬板-3.0003.ipt",
+      "source_format": "inv",
+      "source_file": "尼龙衬板-3.0003.ipt"
+    },
+    {
+      "case_id": "inv-0078",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-1-1.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-1-1.0003.ipt"
+    },
+    {
+      "case_id": "inv-0079",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-1-2.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-1-2.0003.ipt"
+    },
+    {
+      "case_id": "inv-0080",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-2-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-2-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0081",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-2-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-2-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0082",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-3.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-3.0002.ipt"
+    },
+    {
+      "case_id": "inv-0083",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-4.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-4.0002.ipt"
+    },
+    {
+      "case_id": "inv-0084",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-5.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-5.0002.ipt"
+    },
+    {
+      "case_id": "inv-0085",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-6.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-6.0002.ipt"
+    },
+    {
+      "case_id": "inv-0086",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-7.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-7.0002.ipt"
+    },
+    {
+      "case_id": "inv-0087",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-8.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-8.0002.ipt"
+    },
+    {
+      "case_id": "inv-0088",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A-9.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-9.0002.ipt"
+    },
+    {
+      "case_id": "inv-0089",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-A.0002.iam",
+      "source_format": "inv",
+      "source_file": "底座-A.0002.iam"
+    },
+    {
+      "case_id": "inv-0090",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-11.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-11.0003.ipt"
+    },
+    {
+      "case_id": "inv-0091",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-12.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-12.0003.ipt"
+    },
+    {
+      "case_id": "inv-0092",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-13-1.0004.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-13-1.0004.ipt"
+    },
+    {
+      "case_id": "inv-0093",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-13-2.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-13-2.0003.ipt"
+    },
+    {
+      "case_id": "inv-0094",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-14.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-14.0003.ipt"
+    },
+    {
+      "case_id": "inv-0095",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-15.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-15.0003.ipt"
+    },
+    {
+      "case_id": "inv-0096",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-16.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-16.0002.ipt"
+    },
+    {
+      "case_id": "inv-0097",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-17.0001.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-17.0001.ipt"
+    },
+    {
+      "case_id": "inv-0098",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-18.0001.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-18.0001.ipt"
+    },
+    {
+      "case_id": "inv-0099",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B-19.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-19.0003.ipt"
+    },
+    {
+      "case_id": "inv-0100",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-B.0003.iam",
+      "source_format": "inv",
+      "source_file": "底座-B.0003.iam"
+    },
+    {
+      "case_id": "inv-0101",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-C-21.0004.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-21.0004.ipt"
+    },
+    {
+      "case_id": "inv-0102",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-C-22.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-22.0003.ipt"
+    },
+    {
+      "case_id": "inv-0103",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-C-23.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-23.0002.ipt"
+    },
+    {
+      "case_id": "inv-0104",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-C-24.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-24.0002.ipt"
+    },
+    {
+      "case_id": "inv-0105",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-C-25.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-25.0002.ipt"
+    },
+    {
+      "case_id": "inv-0106",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-C-26.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-26.0003.ipt"
+    },
+    {
+      "case_id": "inv-0107",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-C-27.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-27.0002.ipt"
+    },
+    {
+      "case_id": "inv-0108",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-C.0002.iam",
+      "source_format": "inv",
+      "source_file": "底座-C.0002.iam"
+    },
+    {
+      "case_id": "inv-0109",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-D-22.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-D-22.0003.ipt"
+    },
+    {
+      "case_id": "inv-0110",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-D.0004.iam",
+      "source_format": "inv",
+      "source_file": "底座-D.0004.iam"
+    },
+    {
+      "case_id": "inv-0111",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-E-31.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-E-31.0002.ipt"
+    },
+    {
+      "case_id": "inv-0112",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-E-32.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-E-32.0002.ipt"
+    },
+    {
+      "case_id": "inv-0113",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-E-33.0003.ipt",
+      "source_format": "inv",
+      "source_file": "底座-E-33.0003.ipt"
+    },
+    {
+      "case_id": "inv-0114",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-E.0004.iam",
+      "source_format": "inv",
+      "source_file": "底座-E.0004.iam"
+    },
+    {
+      "case_id": "inv-0115",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/底座-F.0002.ipt",
+      "source_format": "inv",
+      "source_file": "底座-F.0002.ipt"
+    },
+    {
+      "case_id": "inv-0116",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧导向辊装配-1-A.0002.ipt",
+      "source_format": "inv",
+      "source_file": "张紧导向辊装配-1-A.0002.ipt"
+    },
+    {
+      "case_id": "inv-0117",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧导向辊装配-1-B.0003.ipt",
+      "source_format": "inv",
+      "source_file": "张紧导向辊装配-1-B.0003.ipt"
+    },
+    {
+      "case_id": "inv-0118",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧导向辊装配-2.0003.ipt",
+      "source_format": "inv",
+      "source_file": "张紧导向辊装配-2.0003.ipt"
+    },
+    {
+      "case_id": "inv-0119",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧导向辊装配.0003.iam",
+      "source_format": "inv",
+      "source_file": "张紧导向辊装配.0003.iam"
+    },
+    {
+      "case_id": "inv-0120",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧辊架-A.0003.ipt",
+      "source_format": "inv",
+      "source_file": "张紧辊架-A.0003.ipt"
+    },
+    {
+      "case_id": "inv-0121",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧辊架-B.0002.ipt",
+      "source_format": "inv",
+      "source_file": "张紧辊架-B.0002.ipt"
+    },
+    {
+      "case_id": "inv-0122",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧辊架.0004.iam",
+      "source_format": "inv",
+      "source_file": "张紧辊架.0004.iam"
+    },
+    {
+      "case_id": "inv-0123",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧辊装配-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "张紧辊装配-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0124",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/张紧辊装配.0003.iam",
+      "source_format": "inv",
+      "source_file": "张紧辊装配.0003.iam"
+    },
+    {
+      "case_id": "inv-0125",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-2.0003.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-2.0003.ipt"
+    },
+    {
+      "case_id": "inv-0126",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-a.0002.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-a.0002.ipt"
+    },
+    {
+      "case_id": "inv-0127",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-b.0003.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-b.0003.ipt"
+    },
+    {
+      "case_id": "inv-0128",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-c.0004.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-c.0004.ipt"
+    },
+    {
+      "case_id": "inv-0129",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-d.0003.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-d.0003.ipt"
+    },
+    {
+      "case_id": "inv-0130",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-e.0002.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-e.0002.ipt"
+    },
+    {
+      "case_id": "inv-0131",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-f-1.0004.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-f-1.0004.ipt"
+    },
+    {
+      "case_id": "inv-0132",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-f-2.0003.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-f-2.0003.ipt"
+    },
+    {
+      "case_id": "inv-0133",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-g-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-g-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0134",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-g-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-g-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0135",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-h.0002.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-h.0002.ipt"
+    },
+    {
+      "case_id": "inv-0136",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架-j.0003.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-j.0003.ipt"
+    },
+    {
+      "case_id": "inv-0137",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/摆动导杆架.0002.iam",
+      "source_format": "inv",
+      "source_file": "摆动导杆架.0002.iam"
+    },
+    {
+      "case_id": "inv-0138",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/支座-A.0002.ipt",
+      "source_format": "inv",
+      "source_file": "支座-A.0002.ipt"
+    },
+    {
+      "case_id": "inv-0139",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/支座-B.0003.ipt",
+      "source_format": "inv",
+      "source_file": "支座-B.0003.ipt"
+    },
+    {
+      "case_id": "inv-0140",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/支座-C.0002.ipt",
+      "source_format": "inv",
+      "source_file": "支座-C.0002.ipt"
+    },
+    {
+      "case_id": "inv-0141",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/支座-D.0002.ipt",
+      "source_format": "inv",
+      "source_file": "支座-D.0002.ipt"
+    },
+    {
+      "case_id": "inv-0142",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/支座.0003.iam",
+      "source_format": "inv",
+      "source_file": "支座.0003.iam"
+    },
+    {
+      "case_id": "inv-0143",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-A.0005.ipt",
+      "source_format": "inv",
+      "source_file": "机架-A.0005.ipt"
+    },
+    {
+      "case_id": "inv-0144",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-B.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-B.0002.ipt"
+    },
+    {
+      "case_id": "inv-0145",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-C-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-C-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0146",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-C-2.0003.ipt",
+      "source_format": "inv",
+      "source_file": "机架-C-2.0003.ipt"
+    },
+    {
+      "case_id": "inv-0147",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-D.0003.ipt",
+      "source_format": "inv",
+      "source_file": "机架-D.0003.ipt"
+    },
+    {
+      "case_id": "inv-0148",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-E.0004.ipt",
+      "source_format": "inv",
+      "source_file": "机架-E.0004.ipt"
+    },
+    {
+      "case_id": "inv-0149",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-E_MIR.0001.ipt",
+      "source_format": "inv",
+      "source_file": "机架-E_MIR.0001.ipt"
+    },
+    {
+      "case_id": "inv-0150",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-E_MIR1.0001.ipt",
+      "source_format": "inv",
+      "source_file": "机架-E_MIR1.0001.ipt"
+    },
+    {
+      "case_id": "inv-0151",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-F.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-F.0002.ipt"
+    },
+    {
+      "case_id": "inv-0152",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-G.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-G.0002.ipt"
+    },
+    {
+      "case_id": "inv-0153",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-H.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-H.0002.ipt"
+    },
+    {
+      "case_id": "inv-0154",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-J.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-J.0002.ipt"
+    },
+    {
+      "case_id": "inv-0155",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-K.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-K.0002.ipt"
+    },
+    {
+      "case_id": "inv-0156",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-L.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-L.0002.ipt"
+    },
+    {
+      "case_id": "inv-0157",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架-M.0002.ipt",
+      "source_format": "inv",
+      "source_file": "机架-M.0002.ipt"
+    },
+    {
+      "case_id": "inv-0158",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/机架.0004.iam",
+      "source_format": "inv",
+      "source_file": "机架.0004.iam"
+    },
+    {
+      "case_id": "inv-0159",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/气缸组件.0002.iam",
+      "source_format": "inv",
+      "source_file": "气缸组件.0002.iam"
+    },
+    {
+      "case_id": "inv-0160",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/气缸连接件-2.0009.ipt",
+      "source_format": "inv",
+      "source_file": "气缸连接件-2.0009.ipt"
+    },
+    {
+      "case_id": "inv-0161",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/气缸连接件.0004.ipt",
+      "source_format": "inv",
+      "source_file": "气缸连接件.0004.ipt"
+    },
+    {
+      "case_id": "inv-0162",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/流利条.0002.ipt",
+      "source_format": "inv",
+      "source_file": "流利条.0002.ipt"
+    },
+    {
+      "case_id": "inv-0163",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-1-A-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-A-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0164",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-1-A-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-A-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0165",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-1-A-3.0001.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-A-3.0001.ipt"
+    },
+    {
+      "case_id": "inv-0166",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-1-A-4.0002.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-A-4.0002.ipt"
+    },
+    {
+      "case_id": "inv-0167",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-1-B.0001.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-B.0001.ipt"
+    },
+    {
+      "case_id": "inv-0168",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-1-C.0003.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-C.0003.ipt"
+    },
+    {
+      "case_id": "inv-0169",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-1-D.0001.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-D.0001.ipt"
+    },
+    {
+      "case_id": "inv-0170",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-1.0004.iam",
+      "source_format": "inv",
+      "source_file": "溜槽-1.0004.iam"
+    },
+    {
+      "case_id": "inv-0171",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-2-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-2-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0172",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-2-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-2-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0173",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽-3.0002.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-3.0002.ipt"
+    },
+    {
+      "case_id": "inv-0174",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/溜槽2.0002.iam",
+      "source_format": "inv",
+      "source_file": "溜槽2.0002.iam"
+    },
+    {
+      "case_id": "inv-0175",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/电机.0002.ipt",
+      "source_format": "inv",
+      "source_file": "电机.0002.ipt"
+    },
+    {
+      "case_id": "inv-0176",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/皮带传动辊-1-A.0002.ipt",
+      "source_format": "inv",
+      "source_file": "皮带传动辊-1-A.0002.ipt"
+    },
+    {
+      "case_id": "inv-0177",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/皮带传动辊-1-B.0003.ipt",
+      "source_format": "inv",
+      "source_file": "皮带传动辊-1-B.0003.ipt"
+    },
+    {
+      "case_id": "inv-0178",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/皮带传动辊-1-C.0002.ipt",
+      "source_format": "inv",
+      "source_file": "皮带传动辊-1-C.0002.ipt"
+    },
+    {
+      "case_id": "inv-0179",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/皮带传送辊.0003.iam",
+      "source_format": "inv",
+      "source_file": "皮带传送辊.0003.iam"
+    },
+    {
+      "case_id": "inv-0180",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/皮带辊.0003.iam",
+      "source_format": "inv",
+      "source_file": "皮带辊.0003.iam"
+    },
+    {
+      "case_id": "inv-0181",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/盖板和压板-1.0003.ipt",
+      "source_format": "inv",
+      "source_file": "盖板和压板-1.0003.ipt"
+    },
+    {
+      "case_id": "inv-0182",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/盖板和压板-1.0004.ipt",
+      "source_format": "inv",
+      "source_file": "盖板和压板-1.0004.ipt"
+    },
+    {
+      "case_id": "inv-0183",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/盖板和压板-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "盖板和压板-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0184",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/磁铁支架.0003.ipt",
+      "source_format": "inv",
+      "source_file": "磁铁支架.0003.ipt"
+    },
+    {
+      "case_id": "inv-0185",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-1-A.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-1-A.0002.ipt"
+    },
+    {
+      "case_id": "inv-0186",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-1-B.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-1-B.0002.ipt"
+    },
+    {
+      "case_id": "inv-0187",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-1.0001.iam",
+      "source_format": "inv",
+      "source_file": "翻板-1.0001.iam"
+    },
+    {
+      "case_id": "inv-0188",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0189",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-3-C.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-3-C.0002.ipt"
+    },
+    {
+      "case_id": "inv-0190",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-3-D.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-3-D.0002.ipt"
+    },
+    {
+      "case_id": "inv-0191",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-3.0002.iam",
+      "source_format": "inv",
+      "source_file": "翻板-3.0002.iam"
+    },
+    {
+      "case_id": "inv-0192",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-7.0001.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-7.0001.ipt"
+    },
+    {
+      "case_id": "inv-0193",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-A.0004.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-A.0004.ipt"
+    },
+    {
+      "case_id": "inv-0194",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-B.0003.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-B.0003.ipt"
+    },
+    {
+      "case_id": "inv-0195",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-C.0003.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-C.0003.ipt"
+    },
+    {
+      "case_id": "inv-0196",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-D.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-D.0002.ipt"
+    },
+    {
+      "case_id": "inv-0197",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-E.0001.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-E.0001.ipt"
+    },
+    {
+      "case_id": "inv-0198",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-F.0001.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-F.0001.ipt"
+    },
+    {
+      "case_id": "inv-0199",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-G.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-G.0002.ipt"
+    },
+    {
+      "case_id": "inv-0200",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-H.0001.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-H.0001.ipt"
+    },
+    {
+      "case_id": "inv-0201",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-J.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-J.0002.ipt"
+    },
+    {
+      "case_id": "inv-0202",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻板-K.0002.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-K.0002.ipt"
+    },
+    {
+      "case_id": "inv-0203",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/翻版.0003.iam",
+      "source_format": "inv",
+      "source_file": "翻版.0003.iam"
+    },
+    {
+      "case_id": "inv-0204",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/轴承6309.0001.ipt",
+      "source_format": "inv",
+      "source_file": "轴承6309.0001.ipt"
+    },
+    {
+      "case_id": "inv-0205",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/轴端挡板和挡块-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "轴端挡板和挡块-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0206",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/轴端挡板和挡块-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "轴端挡板和挡块-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0207",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/输送皮带.0001.ipt",
+      "source_format": "inv",
+      "source_file": "输送皮带.0001.ipt"
+    },
+    {
+      "case_id": "inv-0208",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/链轮-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "链轮-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0209",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/链轮-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "链轮-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0210",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/销轴-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "销轴-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0211",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/销轴-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "销轴-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0212",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/销轴-3.0002.ipt",
+      "source_format": "inv",
+      "source_file": "销轴-3.0002.ipt"
+    },
+    {
+      "case_id": "inv-0213",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/防护罩-1.0002.ipt",
+      "source_format": "inv",
+      "source_file": "防护罩-1.0002.ipt"
+    },
+    {
+      "case_id": "inv-0214",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/防护罩-2.0002.ipt",
+      "source_format": "inv",
+      "source_file": "防护罩-2.0002.ipt"
+    },
+    {
+      "case_id": "inv-0215",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/防护罩.0002.iam",
+      "source_format": "inv",
+      "source_file": "防护罩.0002.iam"
+    },
+    {
+      "case_id": "inv-0216",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/OldVersions/面板.0001.ipt",
+      "source_format": "inv",
+      "source_file": "面板.0001.ipt"
+    },
+    {
+      "case_id": "inv-0217",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/SC160X400.ipt",
+      "source_format": "inv",
+      "source_file": "SC160X400.ipt"
+    },
+    {
+      "case_id": "inv-0218",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/SY40TF.ipt",
+      "source_format": "inv",
+      "source_file": "SY40TF.ipt"
+    },
+    {
+      "case_id": "inv-0219",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/SY80TF.ipt",
+      "source_format": "inv",
+      "source_file": "SY80TF.ipt"
+    },
+    {
+      "case_id": "inv-0220",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/保护板-1-A.ipt",
+      "source_format": "inv",
+      "source_file": "保护板-1-A.ipt"
+    },
+    {
+      "case_id": "inv-0221",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/保护板-1-B.ipt",
+      "source_format": "inv",
+      "source_file": "保护板-1-B.ipt"
+    },
+    {
+      "case_id": "inv-0222",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/保护板-1.iam",
+      "source_format": "inv",
+      "source_file": "保护板-1.iam"
+    },
+    {
+      "case_id": "inv-0223",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/保护板-2.ipt",
+      "source_format": "inv",
+      "source_file": "保护板-2.ipt"
+    },
+    {
+      "case_id": "inv-0224",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/出口皮带运输机.iam",
+      "source_format": "inv",
+      "source_file": "出口皮带运输机.iam"
+    },
+    {
+      "case_id": "inv-0225",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/垫片组-1-A.ipt",
+      "source_format": "inv",
+      "source_file": "垫片组-1-A.ipt"
+    },
+    {
+      "case_id": "inv-0226",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/垫片组-2-A.ipt",
+      "source_format": "inv",
+      "source_file": "垫片组-2-A.ipt"
+    },
+    {
+      "case_id": "inv-0227",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/垫片组-2-B.ipt",
+      "source_format": "inv",
+      "source_file": "垫片组-2-B.ipt"
+    },
+    {
+      "case_id": "inv-0228",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/大磁铁.ipt",
+      "source_format": "inv",
+      "source_file": "大磁铁.ipt"
+    },
+    {
+      "case_id": "inv-0229",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-1.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-1.ipt"
+    },
+    {
+      "case_id": "inv-0230",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-10.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-10.ipt"
+    },
+    {
+      "case_id": "inv-0231",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-2.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-2.ipt"
+    },
+    {
+      "case_id": "inv-0232",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-3.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-3.ipt"
+    },
+    {
+      "case_id": "inv-0233",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-4.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-4.ipt"
+    },
+    {
+      "case_id": "inv-0234",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-5.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-5.ipt"
+    },
+    {
+      "case_id": "inv-0235",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-6.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-6.ipt"
+    },
+    {
+      "case_id": "inv-0236",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-7.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-7.ipt"
+    },
+    {
+      "case_id": "inv-0237",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-8.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-8.ipt"
+    },
+    {
+      "case_id": "inv-0238",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一-A-9.ipt",
+      "source_format": "inv",
+      "source_file": "导板架一-A-9.ipt"
+    },
+    {
+      "case_id": "inv-0239",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架一.iam",
+      "source_format": "inv",
+      "source_file": "导板架一.iam"
+    },
+    {
+      "case_id": "inv-0240",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架三-1-A.ipt",
+      "source_format": "inv",
+      "source_file": "导板架三-1-A.ipt"
+    },
+    {
+      "case_id": "inv-0241",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架三-1-B.ipt",
+      "source_format": "inv",
+      "source_file": "导板架三-1-B.ipt"
+    },
+    {
+      "case_id": "inv-0242",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架三-1-C.ipt",
+      "source_format": "inv",
+      "source_file": "导板架三-1-C.ipt"
+    },
+    {
+      "case_id": "inv-0243",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架三-1-D.ipt",
+      "source_format": "inv",
+      "source_file": "导板架三-1-D.ipt"
+    },
+    {
+      "case_id": "inv-0244",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架三.iam",
+      "source_format": "inv",
+      "source_file": "导板架三.iam"
+    },
+    {
+      "case_id": "inv-0245",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架二-1-A.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-A.ipt"
+    },
+    {
+      "case_id": "inv-0246",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架二-1-B.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-B.ipt"
+    },
+    {
+      "case_id": "inv-0247",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架二-1-C.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-C.ipt"
+    },
+    {
+      "case_id": "inv-0248",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架二-1-D.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-D.ipt"
+    },
+    {
+      "case_id": "inv-0249",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架二-1-E.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-E.ipt"
+    },
+    {
+      "case_id": "inv-0250",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架二-1-F.ipt",
+      "source_format": "inv",
+      "source_file": "导板架二-1-F.ipt"
+    },
+    {
+      "case_id": "inv-0251",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/导板架二.iam",
+      "source_format": "inv",
+      "source_file": "导板架二.iam"
+    },
+    {
+      "case_id": "inv-0252",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/小磁铁.ipt",
+      "source_format": "inv",
+      "source_file": "小磁铁.ipt"
+    },
+    {
+      "case_id": "inv-0253",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/尼龙衬板-1.ipt",
+      "source_format": "inv",
+      "source_file": "尼龙衬板-1.ipt"
+    },
+    {
+      "case_id": "inv-0254",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/尼龙衬板-2.ipt",
+      "source_format": "inv",
+      "source_file": "尼龙衬板-2.ipt"
+    },
+    {
+      "case_id": "inv-0255",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/尼龙衬板-3.ipt",
+      "source_format": "inv",
+      "source_file": "尼龙衬板-3.ipt"
+    },
+    {
+      "case_id": "inv-0256",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-1-1.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-1-1.ipt"
+    },
+    {
+      "case_id": "inv-0257",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-1-2.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-1-2.ipt"
+    },
+    {
+      "case_id": "inv-0258",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-2-1.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-2-1.ipt"
+    },
+    {
+      "case_id": "inv-0259",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-2-2.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-2-2.ipt"
+    },
+    {
+      "case_id": "inv-0260",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-3.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-3.ipt"
+    },
+    {
+      "case_id": "inv-0261",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-4.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-4.ipt"
+    },
+    {
+      "case_id": "inv-0262",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-5.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-5.ipt"
+    },
+    {
+      "case_id": "inv-0263",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-6.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-6.ipt"
+    },
+    {
+      "case_id": "inv-0264",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-7.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-7.ipt"
+    },
+    {
+      "case_id": "inv-0265",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-8.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-8.ipt"
+    },
+    {
+      "case_id": "inv-0266",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A-9.ipt",
+      "source_format": "inv",
+      "source_file": "底座-A-9.ipt"
+    },
+    {
+      "case_id": "inv-0267",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-A.iam",
+      "source_format": "inv",
+      "source_file": "底座-A.iam"
+    },
+    {
+      "case_id": "inv-0268",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-11.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-11.ipt"
+    },
+    {
+      "case_id": "inv-0269",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-12.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-12.ipt"
+    },
+    {
+      "case_id": "inv-0270",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-13-1.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-13-1.ipt"
+    },
+    {
+      "case_id": "inv-0271",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-13-2.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-13-2.ipt"
+    },
+    {
+      "case_id": "inv-0272",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-14.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-14.ipt"
+    },
+    {
+      "case_id": "inv-0273",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-15.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-15.ipt"
+    },
+    {
+      "case_id": "inv-0274",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-16.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-16.ipt"
+    },
+    {
+      "case_id": "inv-0275",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-17.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-17.ipt"
+    },
+    {
+      "case_id": "inv-0276",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-18.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-18.ipt"
+    },
+    {
+      "case_id": "inv-0277",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B-19.ipt",
+      "source_format": "inv",
+      "source_file": "底座-B-19.ipt"
+    },
+    {
+      "case_id": "inv-0278",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-B.iam",
+      "source_format": "inv",
+      "source_file": "底座-B.iam"
+    },
+    {
+      "case_id": "inv-0279",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-C-21.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-21.ipt"
+    },
+    {
+      "case_id": "inv-0280",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-C-22.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-22.ipt"
+    },
+    {
+      "case_id": "inv-0281",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-C-23.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-23.ipt"
+    },
+    {
+      "case_id": "inv-0282",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-C-24.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-24.ipt"
+    },
+    {
+      "case_id": "inv-0283",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-C-25.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-25.ipt"
+    },
+    {
+      "case_id": "inv-0284",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-C-26.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-26.ipt"
+    },
+    {
+      "case_id": "inv-0285",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-C-27.ipt",
+      "source_format": "inv",
+      "source_file": "底座-C-27.ipt"
+    },
+    {
+      "case_id": "inv-0286",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-C.iam",
+      "source_format": "inv",
+      "source_file": "底座-C.iam"
+    },
+    {
+      "case_id": "inv-0287",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-D-22.ipt",
+      "source_format": "inv",
+      "source_file": "底座-D-22.ipt"
+    },
+    {
+      "case_id": "inv-0288",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-D.iam",
+      "source_format": "inv",
+      "source_file": "底座-D.iam"
+    },
+    {
+      "case_id": "inv-0289",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-E-31.ipt",
+      "source_format": "inv",
+      "source_file": "底座-E-31.ipt"
+    },
+    {
+      "case_id": "inv-0290",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-E-32.ipt",
+      "source_format": "inv",
+      "source_file": "底座-E-32.ipt"
+    },
+    {
+      "case_id": "inv-0291",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-E-33.ipt",
+      "source_format": "inv",
+      "source_file": "底座-E-33.ipt"
+    },
+    {
+      "case_id": "inv-0292",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-E.iam",
+      "source_format": "inv",
+      "source_file": "底座-E.iam"
+    },
+    {
+      "case_id": "inv-0293",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/底座-F.ipt",
+      "source_format": "inv",
+      "source_file": "底座-F.ipt"
+    },
+    {
+      "case_id": "inv-0294",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧导向辊装配-1-A.ipt",
+      "source_format": "inv",
+      "source_file": "张紧导向辊装配-1-A.ipt"
+    },
+    {
+      "case_id": "inv-0295",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧导向辊装配-1-B.ipt",
+      "source_format": "inv",
+      "source_file": "张紧导向辊装配-1-B.ipt"
+    },
+    {
+      "case_id": "inv-0296",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧导向辊装配-2.ipt",
+      "source_format": "inv",
+      "source_file": "张紧导向辊装配-2.ipt"
+    },
+    {
+      "case_id": "inv-0297",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧导向辊装配.iam",
+      "source_format": "inv",
+      "source_file": "张紧导向辊装配.iam"
+    },
+    {
+      "case_id": "inv-0298",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧辊架-A.ipt",
+      "source_format": "inv",
+      "source_file": "张紧辊架-A.ipt"
+    },
+    {
+      "case_id": "inv-0299",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧辊架-B.ipt",
+      "source_format": "inv",
+      "source_file": "张紧辊架-B.ipt"
+    },
+    {
+      "case_id": "inv-0300",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧辊架.iam",
+      "source_format": "inv",
+      "source_file": "张紧辊架.iam"
+    },
+    {
+      "case_id": "inv-0301",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧辊装配-2.ipt",
+      "source_format": "inv",
+      "source_file": "张紧辊装配-2.ipt"
+    },
+    {
+      "case_id": "inv-0302",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/张紧辊装配.iam",
+      "source_format": "inv",
+      "source_file": "张紧辊装配.iam"
+    },
+    {
+      "case_id": "inv-0303",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-2.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-2.ipt"
+    },
+    {
+      "case_id": "inv-0304",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-a.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-a.ipt"
+    },
+    {
+      "case_id": "inv-0305",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-b.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-b.ipt"
+    },
+    {
+      "case_id": "inv-0306",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-c.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-c.ipt"
+    },
+    {
+      "case_id": "inv-0307",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-d.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-d.ipt"
+    },
+    {
+      "case_id": "inv-0308",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-e.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-e.ipt"
+    },
+    {
+      "case_id": "inv-0309",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-f-1.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-f-1.ipt"
+    },
+    {
+      "case_id": "inv-0310",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-f-2.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-f-2.ipt"
+    },
+    {
+      "case_id": "inv-0311",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-g-1.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-g-1.ipt"
+    },
+    {
+      "case_id": "inv-0312",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-g-2.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-g-2.ipt"
+    },
+    {
+      "case_id": "inv-0313",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-h.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-h.ipt"
+    },
+    {
+      "case_id": "inv-0314",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架-j.ipt",
+      "source_format": "inv",
+      "source_file": "摆动导杆架-j.ipt"
+    },
+    {
+      "case_id": "inv-0315",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/摆动导杆架.iam",
+      "source_format": "inv",
+      "source_file": "摆动导杆架.iam"
+    },
+    {
+      "case_id": "inv-0316",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/支座-A.ipt",
+      "source_format": "inv",
+      "source_file": "支座-A.ipt"
+    },
+    {
+      "case_id": "inv-0317",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/支座-B.ipt",
+      "source_format": "inv",
+      "source_file": "支座-B.ipt"
+    },
+    {
+      "case_id": "inv-0318",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/支座-C.ipt",
+      "source_format": "inv",
+      "source_file": "支座-C.ipt"
+    },
+    {
+      "case_id": "inv-0319",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/支座-D.ipt",
+      "source_format": "inv",
+      "source_file": "支座-D.ipt"
+    },
+    {
+      "case_id": "inv-0320",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/支座.iam",
+      "source_format": "inv",
+      "source_file": "支座.iam"
+    },
+    {
+      "case_id": "inv-0321",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-A.ipt",
+      "source_format": "inv",
+      "source_file": "机架-A.ipt"
+    },
+    {
+      "case_id": "inv-0322",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-B.ipt",
+      "source_format": "inv",
+      "source_file": "机架-B.ipt"
+    },
+    {
+      "case_id": "inv-0323",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-C-1.ipt",
+      "source_format": "inv",
+      "source_file": "机架-C-1.ipt"
+    },
+    {
+      "case_id": "inv-0324",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-C-2.ipt",
+      "source_format": "inv",
+      "source_file": "机架-C-2.ipt"
+    },
+    {
+      "case_id": "inv-0325",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-D.ipt",
+      "source_format": "inv",
+      "source_file": "机架-D.ipt"
+    },
+    {
+      "case_id": "inv-0326",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-E.ipt",
+      "source_format": "inv",
+      "source_file": "机架-E.ipt"
+    },
+    {
+      "case_id": "inv-0327",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-E_MIR.ipt",
+      "source_format": "inv",
+      "source_file": "机架-E_MIR.ipt"
+    },
+    {
+      "case_id": "inv-0328",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-E_MIR1.ipt",
+      "source_format": "inv",
+      "source_file": "机架-E_MIR1.ipt"
+    },
+    {
+      "case_id": "inv-0329",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-F.ipt",
+      "source_format": "inv",
+      "source_file": "机架-F.ipt"
+    },
+    {
+      "case_id": "inv-0330",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-G.ipt",
+      "source_format": "inv",
+      "source_file": "机架-G.ipt"
+    },
+    {
+      "case_id": "inv-0331",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-H.ipt",
+      "source_format": "inv",
+      "source_file": "机架-H.ipt"
+    },
+    {
+      "case_id": "inv-0332",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-J.ipt",
+      "source_format": "inv",
+      "source_file": "机架-J.ipt"
+    },
+    {
+      "case_id": "inv-0333",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-K.ipt",
+      "source_format": "inv",
+      "source_file": "机架-K.ipt"
+    },
+    {
+      "case_id": "inv-0334",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-L.ipt",
+      "source_format": "inv",
+      "source_file": "机架-L.ipt"
+    },
+    {
+      "case_id": "inv-0335",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架-M.ipt",
+      "source_format": "inv",
+      "source_file": "机架-M.ipt"
+    },
+    {
+      "case_id": "inv-0336",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/机架.iam",
+      "source_format": "inv",
+      "source_file": "机架.iam"
+    },
+    {
+      "case_id": "inv-0337",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/气缸组件.iam",
+      "source_format": "inv",
+      "source_file": "气缸组件.iam"
+    },
+    {
+      "case_id": "inv-0338",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/气缸连接件-2.ipt",
+      "source_format": "inv",
+      "source_file": "气缸连接件-2.ipt"
+    },
+    {
+      "case_id": "inv-0339",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/气缸连接件.ipt",
+      "source_format": "inv",
+      "source_file": "气缸连接件.ipt"
+    },
+    {
+      "case_id": "inv-0340",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/流利条.ipt",
+      "source_format": "inv",
+      "source_file": "流利条.ipt"
+    },
+    {
+      "case_id": "inv-0341",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-1-A-1.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-A-1.ipt"
+    },
+    {
+      "case_id": "inv-0342",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-1-A-2.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-A-2.ipt"
+    },
+    {
+      "case_id": "inv-0343",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-1-A-3.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-A-3.ipt"
+    },
+    {
+      "case_id": "inv-0344",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-1-A-4.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-A-4.ipt"
+    },
+    {
+      "case_id": "inv-0345",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-1-B.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-B.ipt"
+    },
+    {
+      "case_id": "inv-0346",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-1-C.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-C.ipt"
+    },
+    {
+      "case_id": "inv-0347",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-1-D.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-1-D.ipt"
+    },
+    {
+      "case_id": "inv-0348",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-1.iam",
+      "source_format": "inv",
+      "source_file": "溜槽-1.iam"
+    },
+    {
+      "case_id": "inv-0349",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-2-1.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-2-1.ipt"
+    },
+    {
+      "case_id": "inv-0350",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-2-2.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-2-2.ipt"
+    },
+    {
+      "case_id": "inv-0351",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽-3.ipt",
+      "source_format": "inv",
+      "source_file": "溜槽-3.ipt"
+    },
+    {
+      "case_id": "inv-0352",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/溜槽2.iam",
+      "source_format": "inv",
+      "source_file": "溜槽2.iam"
+    },
+    {
+      "case_id": "inv-0353",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/电机.ipt",
+      "source_format": "inv",
+      "source_file": "电机.ipt"
+    },
+    {
+      "case_id": "inv-0354",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/皮带传动辊-1-A.ipt",
+      "source_format": "inv",
+      "source_file": "皮带传动辊-1-A.ipt"
+    },
+    {
+      "case_id": "inv-0355",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/皮带传动辊-1-B.ipt",
+      "source_format": "inv",
+      "source_file": "皮带传动辊-1-B.ipt"
+    },
+    {
+      "case_id": "inv-0356",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/皮带传动辊-1-C.ipt",
+      "source_format": "inv",
+      "source_file": "皮带传动辊-1-C.ipt"
+    },
+    {
+      "case_id": "inv-0357",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/皮带传送辊.iam",
+      "source_format": "inv",
+      "source_file": "皮带传送辊.iam"
+    },
+    {
+      "case_id": "inv-0358",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/皮带辊.iam",
+      "source_format": "inv",
+      "source_file": "皮带辊.iam"
+    },
+    {
+      "case_id": "inv-0359",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/盖板和压板-1.ipt",
+      "source_format": "inv",
+      "source_file": "盖板和压板-1.ipt"
+    },
+    {
+      "case_id": "inv-0360",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/盖板和压板-2.ipt",
+      "source_format": "inv",
+      "source_file": "盖板和压板-2.ipt"
+    },
+    {
+      "case_id": "inv-0361",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/磁铁支架.ipt",
+      "source_format": "inv",
+      "source_file": "磁铁支架.ipt"
+    },
+    {
+      "case_id": "inv-0362",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-1-A.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-1-A.ipt"
+    },
+    {
+      "case_id": "inv-0363",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-1-B.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-1-B.ipt"
+    },
+    {
+      "case_id": "inv-0364",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-1.iam",
+      "source_format": "inv",
+      "source_file": "翻板-1.iam"
+    },
+    {
+      "case_id": "inv-0365",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-2.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-2.ipt"
+    },
+    {
+      "case_id": "inv-0366",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-3-C.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-3-C.ipt"
+    },
+    {
+      "case_id": "inv-0367",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-3-D.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-3-D.ipt"
+    },
+    {
+      "case_id": "inv-0368",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-3.iam",
+      "source_format": "inv",
+      "source_file": "翻板-3.iam"
+    },
+    {
+      "case_id": "inv-0369",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-7.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-7.ipt"
+    },
+    {
+      "case_id": "inv-0370",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-A.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-A.ipt"
+    },
+    {
+      "case_id": "inv-0371",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-B.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-B.ipt"
+    },
+    {
+      "case_id": "inv-0372",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-C.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-C.ipt"
+    },
+    {
+      "case_id": "inv-0373",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-D.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-D.ipt"
+    },
+    {
+      "case_id": "inv-0374",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-E.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-E.ipt"
+    },
+    {
+      "case_id": "inv-0375",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-F.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-F.ipt"
+    },
+    {
+      "case_id": "inv-0376",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-G.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-G.ipt"
+    },
+    {
+      "case_id": "inv-0377",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-H.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-H.ipt"
+    },
+    {
+      "case_id": "inv-0378",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-J.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-J.ipt"
+    },
+    {
+      "case_id": "inv-0379",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻板-K.ipt",
+      "source_format": "inv",
+      "source_file": "翻板-K.ipt"
+    },
+    {
+      "case_id": "inv-0380",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/翻版.iam",
+      "source_format": "inv",
+      "source_file": "翻版.iam"
+    },
+    {
+      "case_id": "inv-0381",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/轴承6309.ipt",
+      "source_format": "inv",
+      "source_file": "轴承6309.ipt"
+    },
+    {
+      "case_id": "inv-0382",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/轴端挡板和挡块-1.ipt",
+      "source_format": "inv",
+      "source_file": "轴端挡板和挡块-1.ipt"
+    },
+    {
+      "case_id": "inv-0383",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/轴端挡板和挡块-2.ipt",
+      "source_format": "inv",
+      "source_file": "轴端挡板和挡块-2.ipt"
+    },
+    {
+      "case_id": "inv-0384",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/输送皮带.ipt",
+      "source_format": "inv",
+      "source_file": "输送皮带.ipt"
+    },
+    {
+      "case_id": "inv-0385",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/链轮-1.ipt",
+      "source_format": "inv",
+      "source_file": "链轮-1.ipt"
+    },
+    {
+      "case_id": "inv-0386",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/链轮-2.ipt",
+      "source_format": "inv",
+      "source_file": "链轮-2.ipt"
+    },
+    {
+      "case_id": "inv-0387",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/销轴-1.ipt",
+      "source_format": "inv",
+      "source_file": "销轴-1.ipt"
+    },
+    {
+      "case_id": "inv-0388",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/销轴-2.ipt",
+      "source_format": "inv",
+      "source_file": "销轴-2.ipt"
+    },
+    {
+      "case_id": "inv-0389",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/销轴-3.ipt",
+      "source_format": "inv",
+      "source_file": "销轴-3.ipt"
+    },
+    {
+      "case_id": "inv-0390",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/防护罩-1.ipt",
+      "source_format": "inv",
+      "source_file": "防护罩-1.ipt"
+    },
+    {
+      "case_id": "inv-0391",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/防护罩-2.ipt",
+      "source_format": "inv",
+      "source_file": "防护罩-2.ipt"
+    },
+    {
+      "case_id": "inv-0392",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/防护罩.iam",
+      "source_format": "inv",
+      "source_file": "防护罩.iam"
+    },
+    {
+      "case_id": "inv-0393",
+      "path": "../../../../rvm/inventor/629 FE2654MF629-No.1出口皮带运输机/629 FE2654MF629-No.1出口皮带运输机/Workspaces/工作空间/面板.ipt",
+      "source_format": "inv",
+      "source_file": "面板.ipt"
+    },
+    {
+      "case_id": "inv-0394",
+      "path": "../../../../rvm/inventor/collision.iam",
+      "source_format": "inv",
+      "source_file": "collision.iam"
+    },
+    {
+      "case_id": "inv-0395",
+      "path": "../../../../rvm/inventor/collision3_base.ipt",
+      "source_format": "inv",
+      "source_file": "collision3_base.ipt"
+    },
+    {
+      "case_id": "inv-0396",
+      "path": "../../../../rvm/inventor/collision3_item.ipt",
+      "source_format": "inv",
+      "source_file": "collision3_item.ipt"
+    },
+    {
+      "case_id": "inv-0397",
+      "path": "../../../../rvm/inventor/collision_big_box.ipt",
+      "source_format": "inv",
+      "source_file": "collision_big_box.ipt"
+    },
+    {
+      "case_id": "inv-0398",
+      "path": "../../../../rvm/inventor/collision_cylinder_17_8.ipt",
+      "source_format": "inv",
+      "source_file": "collision_cylinder_17_8.ipt"
+    },
+    {
+      "case_id": "inv-0399",
+      "path": "../../../../rvm/inventor/collision_cylinder_19_4.ipt",
+      "source_format": "inv",
+      "source_file": "collision_cylinder_19_4.ipt"
+    },
+    {
+      "case_id": "inv-0400",
+      "path": "../../../../rvm/inventor/collision_cylinder_19_94.ipt",
+      "source_format": "inv",
+      "source_file": "collision_cylinder_19_94.ipt"
+    },
+    {
+      "case_id": "inv-0401",
+      "path": "../../../../rvm/inventor/collision_cylinder_20.ipt",
+      "source_format": "inv",
+      "source_file": "collision_cylinder_20.ipt"
+    },
+    {
+      "case_id": "inv-0402",
+      "path": "../../../../rvm/inventor/collision_cylinder_20_06.ipt",
+      "source_format": "inv",
+      "source_file": "collision_cylinder_20_06.ipt"
+    },
+    {
+      "case_id": "inv-0403",
+      "path": "../../../../rvm/inventor/collision_cylinder_20_6.ipt",
+      "source_format": "inv",
+      "source_file": "collision_cylinder_20_6.ipt"
+    },
+    {
+      "case_id": "inv-0404",
+      "path": "../../../../rvm/inventor/collision_small_box.ipt",
+      "source_format": "inv",
+      "source_file": "collision_small_box.ipt"
+    },
+    {
+      "case_id": "inv-0405",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/flexible-moved.iam",
+      "source_format": "inv",
+      "source_file": "flexible-moved.iam"
+    },
+    {
+      "case_id": "inv-0406",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/moved.iam",
+      "source_format": "inv",
+      "source_file": "moved.iam"
+    },
+    {
+      "case_id": "inv-0407",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-circ-rev.iam",
+      "source_format": "inv",
+      "source_file": "pattern-circ-rev.iam"
+    },
+    {
+      "case_id": "inv-0408",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-circ.iam",
+      "source_format": "inv",
+      "source_file": "pattern-circ.iam"
+    },
+    {
+      "case_id": "inv-0409",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-formula.iam",
+      "source_format": "inv",
+      "source_file": "pattern-formula.iam"
+    },
+    {
+      "case_id": "inv-0410",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-independent.iam",
+      "source_format": "inv",
+      "source_file": "pattern-independent.iam"
+    },
+    {
+      "case_id": "inv-0411",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-rect-rev.iam",
+      "source_format": "inv",
+      "source_file": "pattern-rect-rev.iam"
+    },
+    {
+      "case_id": "inv-0412",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-rect.iam",
+      "source_format": "inv",
+      "source_file": "pattern-rect.iam"
+    },
+    {
+      "case_id": "inv-0413",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-rect2.iam",
+      "source_format": "inv",
+      "source_file": "pattern-rect2.iam"
+    },
+    {
+      "case_id": "inv-0414",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-suppressed.iam",
+      "source_format": "inv",
+      "source_file": "pattern-suppressed.iam"
+    },
+    {
+      "case_id": "inv-0415",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/pattern-two.iam",
+      "source_format": "inv",
+      "source_file": "pattern-two.iam"
+    },
+    {
+      "case_id": "inv-0416",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/sub.iam",
+      "source_format": "inv",
+      "source_file": "sub.iam"
+    },
+    {
+      "case_id": "inv-0417",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asm/turned.iam",
+      "source_format": "inv",
+      "source_file": "turned.iam"
+    },
+    {
+      "case_id": "inv-0418",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asmparts/box.ipt",
+      "source_format": "inv",
+      "source_file": "box.ipt"
+    },
+    {
+      "case_id": "inv-0419",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asmparts/pin.ipt",
+      "source_format": "inv",
+      "source_file": "pin.ipt"
+    },
+    {
+      "case_id": "inv-0420",
+      "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asmsub/sub.iam",
+      "source_format": "inv",
+      "source_file": "sub.iam"
+    },
+    {
+      "case_id": "inv-0421",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/flexible-moved.iam",
+      "source_format": "inv",
+      "source_file": "flexible-moved.iam"
+    },
+    {
+      "case_id": "inv-0422",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/flexible.iam",
+      "source_format": "inv",
+      "source_file": "flexible.iam"
+    },
+    {
+      "case_id": "inv-0423",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/invisible.iam",
+      "source_format": "inv",
+      "source_file": "invisible.iam"
+    },
+    {
+      "case_id": "inv-0424",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/mate-flexible.iam",
+      "source_format": "inv",
+      "source_file": "mate-flexible.iam"
+    },
+    {
+      "case_id": "inv-0425",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/mate-flexible2.iam",
+      "source_format": "inv",
+      "source_file": "mate-flexible2.iam"
+    },
+    {
+      "case_id": "inv-0426",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/moved.iam",
+      "source_format": "inv",
+      "source_file": "moved.iam"
+    },
+    {
+      "case_id": "inv-0427",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-circ-rev.iam",
+      "source_format": "inv",
+      "source_file": "pattern-circ-rev.iam"
+    },
+    {
+      "case_id": "inv-0428",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-circ.iam",
+      "source_format": "inv",
+      "source_file": "pattern-circ.iam"
+    },
+    {
+      "case_id": "inv-0429",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-formula.iam",
+      "source_format": "inv",
+      "source_file": "pattern-formula.iam"
+    },
+    {
+      "case_id": "inv-0430",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-independent.iam",
+      "source_format": "inv",
+      "source_file": "pattern-independent.iam"
+    },
+    {
+      "case_id": "inv-0431",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-rect-rev.iam",
+      "source_format": "inv",
+      "source_file": "pattern-rect-rev.iam"
+    },
+    {
+      "case_id": "inv-0432",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-rect.iam",
+      "source_format": "inv",
+      "source_file": "pattern-rect.iam"
+    },
+    {
+      "case_id": "inv-0433",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-rect2.iam",
+      "source_format": "inv",
+      "source_file": "pattern-rect2.iam"
+    },
+    {
+      "case_id": "inv-0434",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-suppressed.iam",
+      "source_format": "inv",
+      "source_file": "pattern-suppressed.iam"
+    },
+    {
+      "case_id": "inv-0435",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/pattern-two.iam",
+      "source_format": "inv",
+      "source_file": "pattern-two.iam"
+    },
+    {
+      "case_id": "inv-0436",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/sub.iam",
+      "source_format": "inv",
+      "source_file": "sub.iam"
+    },
+    {
+      "case_id": "inv-0437",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asm/turned.iam",
+      "source_format": "inv",
+      "source_file": "turned.iam"
+    },
+    {
+      "case_id": "inv-0438",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asmparts/box.ipt",
+      "source_format": "inv",
+      "source_file": "box.ipt"
+    },
+    {
+      "case_id": "inv-0439",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asmparts/pin.ipt",
+      "source_format": "inv",
+      "source_file": "pin.ipt"
+    },
+    {
+      "case_id": "inv-0440",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asmsub/sub.iam",
+      "source_format": "inv",
+      "source_file": "sub.iam"
+    },
+    {
+      "case_id": "inv-0441",
+      "path": "../../../../rvm/inventor/convertor/inventor-cad-convert/asmsub/sub2.iam",
+      "source_format": "inv",
+      "source_file": "sub2.iam"
+    },
+    {
+      "case_id": "step-0001",
+      "path": "../../../../rvm/models/barrel.stp",
+      "source_format": "step",
+      "source_file": "barrel.stp"
+    },
+    {
+      "case_id": "sw-0001",
+      "path": "../../../../rvm/models/CAPACITOR.SLDPRT",
+      "source_format": "sw",
+      "source_file": "CAPACITOR.SLDPRT"
+    },
+    {
+      "case_id": "sw-0002",
+      "path": "../../../../rvm/models/Configuration_Part.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Configuration_Part.SLDPRT"
+    },
+    {
+      "case_id": "step-0002",
+      "path": "../../../../rvm/models/Fresamento_CAM1_v3.stp",
+      "source_format": "step",
+      "source_file": "Fresamento_CAM1_v3.stp"
+    },
+    {
+      "case_id": "step-0003",
+      "path": "../../../../rvm/models/nist_ctc_02_asme1_ap242-1.stp",
+      "source_format": "step",
+      "source_file": "nist_ctc_02_asme1_ap242-1.stp"
+    },
+    {
+      "case_id": "step-0004",
+      "path": "../../../../rvm/models/omni_wheel.stp",
+      "source_format": "step",
+      "source_file": "omni_wheel.stp"
+    },
+    {
+      "case_id": "step-0005",
+      "path": "../../../../rvm/models/Part2.stp",
+      "source_format": "step",
+      "source_file": "Part2.stp"
+    },
+    {
+      "case_id": "step-0006",
+      "path": "../../../../rvm/models/Power_box_Chasis.STEP",
+      "source_format": "step",
+      "source_file": "Power_box_Chasis.STEP"
+    },
+    {
+      "case_id": "step-0007",
+      "path": "../../../../rvm/models/senthi.step",
+      "source_format": "step",
+      "source_file": "senthi.step"
+    },
+    {
+      "case_id": "sw-0003",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/_DiskBrakeAssembly-01FINAL.SLDASM",
+      "source_format": "sw",
+      "source_file": "_DiskBrakeAssembly-01FINAL.SLDASM"
+    },
+    {
+      "case_id": "sw-0004",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Assem2.SLDASM",
+      "source_format": "sw",
+      "source_file": "Assem2.SLDASM"
+    },
+    {
+      "case_id": "sw-0005",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/bearingassembly.SLDASM",
+      "source_format": "sw",
+      "source_file": "bearingassembly.SLDASM"
+    },
+    {
+      "case_id": "sw-0006",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/bleederscrew.SLDPRT",
+      "source_format": "sw",
+      "source_file": "bleederscrew.SLDPRT"
+    },
+    {
+      "case_id": "sw-0007",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/bolttype2.SLDPRT",
+      "source_format": "sw",
+      "source_file": "bolttype2.SLDPRT"
+    },
+    {
+      "case_id": "sw-0008",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/booster.SLDPRT",
+      "source_format": "sw",
+      "source_file": "booster.SLDPRT"
+    },
+    {
+      "case_id": "sw-0009",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/boostercover.SLDPRT",
+      "source_format": "sw",
+      "source_file": "boostercover.SLDPRT"
+    },
+    {
+      "case_id": "sw-0010",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/brakepad.SLDPRT",
+      "source_format": "sw",
+      "source_file": "brakepad.SLDPRT"
+    },
+    {
+      "case_id": "sw-0011",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/brakepadANNOTEST.SLDPRT",
+      "source_format": "sw",
+      "source_file": "brakepadANNOTEST.SLDPRT"
+    },
+    {
+      "case_id": "sw-0012",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/BrakePistonAssembly.SLDASM",
+      "source_format": "sw",
+      "source_file": "BrakePistonAssembly.SLDASM"
+    },
+    {
+      "case_id": "sw-0013",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/caliper-01.SLDPRT",
+      "source_format": "sw",
+      "source_file": "caliper-01.SLDPRT"
+    },
+    {
+      "case_id": "sw-0014",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Caliper.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Caliper.SLDPRT"
+    },
+    {
+      "case_id": "sw-0015",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Caliper2.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Caliper2.SLDPRT"
+    },
+    {
+      "case_id": "sw-0016",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Caliper2M.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Caliper2M.SLDPRT"
+    },
+    {
+      "case_id": "sw-0017",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Caliper3DrawingDimensions.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Caliper3DrawingDimensions.SLDPRT"
+    },
+    {
+      "case_id": "sw-0018",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Caliper3L.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Caliper3L.SLDPRT"
+    },
+    {
+      "case_id": "sw-0019",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Caliper3M.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Caliper3M.SLDPRT"
+    },
+    {
+      "case_id": "sw-0020",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/caliper3R.SLDPRT",
+      "source_format": "sw",
+      "source_file": "caliper3R.SLDPRT"
+    },
+    {
+      "case_id": "sw-0021",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/CaliperBooster.SLDASM",
+      "source_format": "sw",
+      "source_file": "CaliperBooster.SLDASM"
+    },
+    {
+      "case_id": "sw-0022",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/CaliperR.SLDPRT",
+      "source_format": "sw",
+      "source_file": "CaliperR.SLDPRT"
+    },
+    {
+      "case_id": "sw-0023",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/caliperrevision2-01.SLDPRT",
+      "source_format": "sw",
+      "source_file": "caliperrevision2-01.SLDPRT"
+    },
+    {
+      "case_id": "sw-0024",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/caliperRnew.SLDPRT",
+      "source_format": "sw",
+      "source_file": "caliperRnew.SLDPRT"
+    },
+    {
+      "case_id": "sw-0025",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/caliperstud.SLDPRT",
+      "source_format": "sw",
+      "source_file": "caliperstud.SLDPRT"
+    },
+    {
+      "case_id": "sw-0026",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/CaliperSubassmebly-01.SLDASM",
+      "source_format": "sw",
+      "source_file": "CaliperSubassmebly-01.SLDASM"
+    },
+    {
+      "case_id": "sw-0027",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/captype2.SLDPRT",
+      "source_format": "sw",
+      "source_file": "captype2.SLDPRT"
+    },
+    {
+      "case_id": "sw-0028",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/crossovertube.SLDPRT",
+      "source_format": "sw",
+      "source_file": "crossovertube.SLDPRT"
+    },
+    {
+      "case_id": "sw-0029",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/DiskBrakeAssembly-01.SLDASM",
+      "source_format": "sw",
+      "source_file": "DiskBrakeAssembly-01.SLDASM"
+    },
+    {
+      "case_id": "sw-0030",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/DiskBrakeAssembly-01FINAL-LOW.SLDASM",
+      "source_format": "sw",
+      "source_file": "DiskBrakeAssembly-01FINAL-LOW.SLDASM"
+    },
+    {
+      "case_id": "sw-0031",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/diskpart-01.SLDPRT",
+      "source_format": "sw",
+      "source_file": "diskpart-01.SLDPRT"
+    },
+    {
+      "case_id": "sw-0032",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/diskpart-02test.SLDPRT",
+      "source_format": "sw",
+      "source_file": "diskpart-02test.SLDPRT"
+    },
+    {
+      "case_id": "sw-0033",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/dustcover.SLDPRT",
+      "source_format": "sw",
+      "source_file": "dustcover.SLDPRT"
+    },
+    {
+      "case_id": "sw-0034",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/hexnut-01.SLDPRT",
+      "source_format": "sw",
+      "source_file": "hexnut-01.SLDPRT"
+    },
+    {
+      "case_id": "sw-0035",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/hexnutsmaller-02.SLDPRT",
+      "source_format": "sw",
+      "source_file": "hexnutsmaller-02.SLDPRT"
+    },
+    {
+      "case_id": "sw-0036",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/hub-01.SLDPRT",
+      "source_format": "sw",
+      "source_file": "hub-01.SLDPRT"
+    },
+    {
+      "case_id": "sw-0037",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/hub-02.SLDPRT",
+      "source_format": "sw",
+      "source_file": "hub-02.SLDPRT"
+    },
+    {
+      "case_id": "sw-0038",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/HubAssembly-02.SLDASM",
+      "source_format": "sw",
+      "source_file": "HubAssembly-02.SLDASM"
+    },
+    {
+      "case_id": "sw-0039",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/junk.SLDASM",
+      "source_format": "sw",
+      "source_file": "junk.SLDASM"
+    },
+    {
+      "case_id": "sw-0040",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/junk_master.SLDASM",
+      "source_format": "sw",
+      "source_file": "junk_master.SLDASM"
+    },
+    {
+      "case_id": "sw-0041",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/knuckle.SLDPRT",
+      "source_format": "sw",
+      "source_file": "knuckle.SLDPRT"
+    },
+    {
+      "case_id": "sw-0042",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/knucklebracket.SLDPRT",
+      "source_format": "sw",
+      "source_file": "knucklebracket.SLDPRT"
+    },
+    {
+      "case_id": "sw-0043",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/lugnut.SLDPRT",
+      "source_format": "sw",
+      "source_file": "lugnut.SLDPRT"
+    },
+    {
+      "case_id": "sw-0044",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Mirrorcaliper-01.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Mirrorcaliper-01.SLDPRT"
+    },
+    {
+      "case_id": "sw-0045",
+      "path": "../../../../rvm/solidworks/SLW_Diskbrakeassembly/Mirrorcaliper-011.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Mirrorcaliper-011.SLDPRT"
+    },
+    {
+      "case_id": "sw-0046",
+      "path": "../../../../rvm/solidworks/喷嘴式液体灌装机/4 nozzle liquid filling machine.SLDASM",
+      "source_format": "sw",
+      "source_file": "4 nozzle liquid filling machine.SLDASM"
+    },
+    {
+      "case_id": "sw-0047",
+      "path": "../../../../rvm/solidworks/喷嘴式液体灌装机/BOTTLE.SLDPRT",
+      "source_format": "sw",
+      "source_file": "BOTTLE.SLDPRT"
+    },
+    {
+      "case_id": "sw-0048",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/Human_body.SLDASM",
+      "source_format": "sw",
+      "source_file": "Human_body.SLDASM"
+    },
+    {
+      "case_id": "sw-0049",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/hydraulic jack for scissors lift.SLDASM",
+      "source_format": "sw",
+      "source_file": "hydraulic jack for scissors lift.SLDASM"
+    },
+    {
+      "case_id": "sw-0050",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/hydraulic scissors lift wheels.SLDASM",
+      "source_format": "sw",
+      "source_file": "hydraulic scissors lift wheels.SLDASM"
+    },
+    {
+      "case_id": "sw-0051",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/hydraulic scissors lift.SLDASM",
+      "source_format": "sw",
+      "source_file": "hydraulic scissors lift.SLDASM"
+    },
+    {
+      "case_id": "step-0008",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/hydraulic scissors lift.STEP",
+      "source_format": "step",
+      "source_file": "hydraulic scissors lift.STEP"
+    },
+    {
+      "case_id": "sw-0052",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/jack.SLDASM",
+      "source_format": "sw",
+      "source_file": "jack.SLDASM"
+    },
+    {
+      "case_id": "sw-0053",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/液压剪刀式升降机 7m 500kg/模型素材/Human_body.SLDASM",
+      "source_format": "sw",
+      "source_file": "Human_body.SLDASM"
+    },
+    {
+      "case_id": "sw-0054",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/液压剪刀式升降机 7m 500kg/模型素材/hydraulic jack for scissors lift.SLDASM",
+      "source_format": "sw",
+      "source_file": "hydraulic jack for scissors lift.SLDASM"
+    },
+    {
+      "case_id": "sw-0055",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/液压剪刀式升降机 7m 500kg/模型素材/hydraulic scissors lift wheels.SLDASM",
+      "source_format": "sw",
+      "source_file": "hydraulic scissors lift wheels.SLDASM"
+    },
+    {
+      "case_id": "sw-0056",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/液压剪刀式升降机 7m 500kg/模型素材/hydraulic scissors lift.SLDASM",
+      "source_format": "sw",
+      "source_file": "hydraulic scissors lift.SLDASM"
+    },
+    {
+      "case_id": "step-0009",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/液压剪刀式升降机 7m 500kg/模型素材/hydraulic scissors lift.STEP",
+      "source_format": "step",
+      "source_file": "hydraulic scissors lift.STEP"
+    },
+    {
+      "case_id": "sw-0057",
+      "path": "../../../../rvm/solidworks/液压剪刀式升降机 7m 500kg/液压剪刀式升降机 7m 500kg/模型素材/jack.SLDASM",
+      "source_format": "sw",
+      "source_file": "jack.SLDASM"
+    },
+    {
+      "case_id": "sw-0058",
+      "path": "../../../../rvm/solidworks/车床1M65/1M65_001.SLDPRT",
+      "source_format": "sw",
+      "source_file": "1M65_001.SLDPRT"
+    },
+    {
+      "case_id": "sw-0059",
+      "path": "../../../../rvm/solidworks/车床1M65/1M65_01.SLDASM",
+      "source_format": "sw",
+      "source_file": "1M65_01.SLDASM"
+    },
+    {
+      "case_id": "step-0010",
+      "path": "../../../../rvm/solidworks/车床1M65/1M65_01.STEP",
+      "source_format": "step",
+      "source_file": "1M65_01.STEP"
+    },
+    {
+      "case_id": "sw-0060",
+      "path": "../../../../rvm/solidworks/车床1M65/SG_003.SLDPRT",
+      "source_format": "sw",
+      "source_file": "SG_003.SLDPRT"
+    },
+    {
+      "case_id": "sw-0061",
+      "path": "../../../../rvm/solidworks/车床1M65/WOOD FLOOR UP TO MACHINES_02.SLDPRT",
+      "source_format": "sw",
+      "source_file": "WOOD FLOOR UP TO MACHINES_02.SLDPRT"
+    },
+    {
+      "case_id": "sw-0062",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/6206-2Z_PART1.sldprt",
+      "source_format": "sw",
+      "source_file": "6206-2Z_PART1.sldprt"
+    },
+    {
+      "case_id": "sw-0063",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/6206-2Z_PART2.sldprt",
+      "source_format": "sw",
+      "source_file": "6206-2Z_PART2.sldprt"
+    },
+    {
+      "case_id": "sw-0064",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/6206-2Z_PART3.sldprt",
+      "source_format": "sw",
+      "source_file": "6206-2Z_PART3.sldprt"
+    },
+    {
+      "case_id": "sw-0065",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/6206-2Z_PART4.sldprt",
+      "source_format": "sw",
+      "source_file": "6206-2Z_PART4.sldprt"
+    },
+    {
+      "case_id": "sw-0066",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/6206-2Z_PART5.sldprt",
+      "source_format": "sw",
+      "source_file": "6206-2Z_PART5.sldprt"
+    },
+    {
+      "case_id": "sw-0067",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/7 DEGRAUS ESTRUTURA ESCADA.sldprt",
+      "source_format": "sw",
+      "source_file": "7 DEGRAUS ESTRUTURA ESCADA.sldprt"
+    },
+    {
+      "case_id": "sw-0068",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/9374_TRILHO.sldprt",
+      "source_format": "sw",
+      "source_file": "9374_TRILHO.sldprt"
+    },
+    {
+      "case_id": "sw-0069",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/_CHAPA FRONTAL.sldprt",
+      "source_format": "sw",
+      "source_file": "_CHAPA FRONTAL.sldprt"
+    },
+    {
+      "case_id": "sw-0070",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/_CHAPA PROTE��O RODIZIO 01.sldprt",
+      "source_format": "sw",
+      "source_file": "_CHAPA PROTE��O RODIZIO 01.sldprt"
+    },
+    {
+      "case_id": "sw-0071",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/_DEGRAU GRADECOM GRD-9-330 - 250mm x 800mm.sldprt",
+      "source_format": "sw",
+      "source_file": "_DEGRAU GRADECOM GRD-9-330 - 250mm x 800mm.sldprt"
+    },
+    {
+      "case_id": "sw-0072",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/_PISO SUPERIOR.sldprt",
+      "source_format": "sw",
+      "source_file": "_PISO SUPERIOR.sldprt"
+    },
+    {
+      "case_id": "sw-0073",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/_TRILHO.sldprt",
+      "source_format": "sw",
+      "source_file": "_TRILHO.sldprt"
+    },
+    {
+      "case_id": "sw-0074",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/_TUBO FECHO.sldprt",
+      "source_format": "sw",
+      "source_file": "_TUBO FECHO.sldprt"
+    },
+    {
+      "case_id": "sw-0075",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/CHAPA DE FIXA��O RODIZIO.sldprt",
+      "source_format": "sw",
+      "source_file": "CHAPA DE FIXA��O RODIZIO.sldprt"
+    },
+    {
+      "case_id": "sw-0076",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/circlip for bores normal_din_Circlip DIN 472 - 62 x 2.sldprt",
+      "source_format": "sw",
+      "source_file": "circlip for bores normal_din_Circlip DIN 472 - 62 x 2.sldprt"
+    },
+    {
+      "case_id": "sw-0077",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/CORTA DEIRA COM A ESCADA.sldprt",
+      "source_format": "sw",
+      "source_file": "CORTA DEIRA COM A ESCADA.sldprt"
+    },
+    {
+      "case_id": "sw-0078",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/EIXO.sldprt",
+      "source_format": "sw",
+      "source_file": "EIXO.sldprt"
+    },
+    {
+      "case_id": "sw-0079",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/EIXO_.sldprt",
+      "source_format": "sw",
+      "source_file": "EIXO_.sldprt"
+    },
+    {
+      "case_id": "sw-0080",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/ESPA�ADOR.sldprt",
+      "source_format": "sw",
+      "source_file": "ESPA�ADOR.sldprt"
+    },
+    {
+      "case_id": "sw-0081",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/formed hex screw_am_B18.2.3.2M - Formed hex screw, M8 x 1.25 x 20 --20WS.sldprt",
+      "source_format": "sw",
+      "source_file": "formed hex screw_am_B18.2.3.2M - Formed hex screw, M8 x 1.25 x 20 --20WS.sldprt"
+    },
+    {
+      "case_id": "sw-0082",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/GARFO-1.sldprt",
+      "source_format": "sw",
+      "source_file": "GARFO-1.sldprt"
+    },
+    {
+      "case_id": "sw-0083",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/GARFO-2.sldprt",
+      "source_format": "sw",
+      "source_file": "GARFO-2.sldprt"
+    },
+    {
+      "case_id": "sw-0084",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/GARFO.sldprt",
+      "source_format": "sw",
+      "source_file": "GARFO.sldprt"
+    },
+    {
+      "case_id": "sw-0085",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/hex nut gradec_din_Hexagon Nut ISO 4034 - M10 - N.sldprt",
+      "source_format": "sw",
+      "source_file": "hex nut gradec_din_Hexagon Nut ISO 4034 - M10 - N.sldprt"
+    },
+    {
+      "case_id": "sw-0086",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/hex nut gradec_din_Hexagon Nut ISO 4034 - M12 - N.sldprt",
+      "source_format": "sw",
+      "source_file": "hex nut gradec_din_Hexagon Nut ISO 4034 - M12 - N.sldprt"
+    },
+    {
+      "case_id": "sw-0087",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/hex screw gradeab_din_ISO 4017 - M10 x 35-N.sldprt",
+      "source_format": "sw",
+      "source_file": "hex screw gradeab_din_ISO 4017 - M10 x 35-N.sldprt"
+    },
+    {
+      "case_id": "sw-0088",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/hex screw gradeab_din_ISO 4017 - M12 x 35-N.sldprt",
+      "source_format": "sw",
+      "source_file": "hex screw gradeab_din_ISO 4017 - M12 x 35-N.sldprt"
+    },
+    {
+      "case_id": "sw-0089",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - ARM LOWER.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - ARM LOWER.sldprt"
+    },
+    {
+      "case_id": "sw-0090",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - ARM UPPER.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - ARM UPPER.sldprt"
+    },
+    {
+      "case_id": "sw-0091",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - FINGERS LEFT.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - FINGERS LEFT.sldprt"
+    },
+    {
+      "case_id": "sw-0092",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - FINGERS RIGHT.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - FINGERS RIGHT.sldprt"
+    },
+    {
+      "case_id": "sw-0093",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - FOOT.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - FOOT.sldprt"
+    },
+    {
+      "case_id": "sw-0094",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - HAND.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - HAND.sldprt"
+    },
+    {
+      "case_id": "sw-0095",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - HAT.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - HAT.sldprt"
+    },
+    {
+      "case_id": "sw-0096",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - HEAD.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - HEAD.sldprt"
+    },
+    {
+      "case_id": "sw-0097",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - LEG LOWER.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - LEG LOWER.sldprt"
+    },
+    {
+      "case_id": "sw-0098",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - LEG UPPER.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - LEG UPPER.sldprt"
+    },
+    {
+      "case_id": "sw-0099",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - SHADES.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - SHADES.sldprt"
+    },
+    {
+      "case_id": "sw-0100",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/iMike - TORSO.sldprt",
+      "source_format": "sw",
+      "source_file": "iMike - TORSO.sldprt"
+    },
+    {
+      "case_id": "sw-0101",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/Kompozit levha üretim hattı ekipmanları.SLDASM",
+      "source_format": "sw",
+      "source_file": "Kompozit levha üretim hattı ekipmanları.SLDASM"
+    },
+    {
+      "case_id": "step-0011",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/Kompozit levha üretim hattı ekipmanları.STEP",
+      "source_format": "step",
+      "source_file": "Kompozit levha üretim hattı ekipmanları.STEP"
+    },
+    {
+      "case_id": "sw-0102",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/RODA TERMOPL�STICA.sldprt",
+      "source_format": "sw",
+      "source_file": "RODA TERMOPL�STICA.sldprt"
+    },
+    {
+      "case_id": "sw-0103",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/ROLDANA.sldprt",
+      "source_format": "sw",
+      "source_file": "ROLDANA.sldprt"
+    },
+    {
+      "case_id": "sw-0104",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/socket head cap screw 4762_din_ISO 4762 M6 x 25 --- 24N.sldprt",
+      "source_format": "sw",
+      "source_file": "socket head cap screw 4762_din_ISO 4762 M6 x 25 --- 24N.sldprt"
+    },
+    {
+      "case_id": "sw-0105",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/socket head cap screw 4762_din_ISO 4762 M8 x 40 --- 28N.sldprt",
+      "source_format": "sw",
+      "source_file": "socket head cap screw 4762_din_ISO 4762 M8 x 40 --- 28N.sldprt"
+    },
+    {
+      "case_id": "sw-0106",
+      "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/TRAVA PARA EIXO 30mm.sldprt",
+      "source_format": "sw",
+      "source_file": "TRAVA PARA EIXO 30mm.sldprt"
+    },
+    {
+      "case_id": "sw-0107",
+      "path": "../../../../rvm/solidworks/遥控飞机/Assemblage Camera.SLDASM",
+      "source_format": "sw",
+      "source_file": "Assemblage Camera.SLDASM"
+    },
+    {
+      "case_id": "sw-0108",
+      "path": "../../../../rvm/solidworks/遥控飞机/Assemblage9.SLDASM",
+      "source_format": "sw",
+      "source_file": "Assemblage9.SLDASM"
+    },
+    {
+      "case_id": "sw-0109",
+      "path": "../../../../rvm/solidworks/遥控飞机/Camera.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Camera.SLDPRT"
+    },
+    {
+      "case_id": "sw-0110",
+      "path": "../../../../rvm/solidworks/遥控飞机/Clone01.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Clone01.SLDPRT"
+    },
+    {
+      "case_id": "sw-0111",
+      "path": "../../../../rvm/solidworks/遥控飞机/Missile.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Missile.SLDPRT"
+    },
+    {
+      "case_id": "sw-0112",
+      "path": "../../../../rvm/solidworks/遥控飞机/Porte Missiles.SLDPRT",
+      "source_format": "sw",
+      "source_file": "Porte Missiles.SLDPRT"
+    },
+    {
+      "case_id": "step-0012",
+      "path": "../../../../rvm/step/135-4-HP740 弧屏740.stp",
+      "source_format": "step",
+      "source_file": "135-4-HP740 弧屏740.stp"
+    },
+    {
+      "case_id": "step-0013",
+      "path": "../../../../rvm/step/heatexchanger.stp",
+      "source_format": "step",
+      "source_file": "heatexchanger.stp"
+    },
+    {
+      "case_id": "step-0014",
+      "path": "../../../../rvm/step/W07.2-D1 桌装配.stp",
+      "source_format": "step",
+      "source_file": "W07.2-D1 桌装配.stp"
+    },
+    {
+      "case_id": "step-0015",
+      "path": "../../../../rvm/step/测试模型.stp",
+      "source_format": "step",
+      "source_file": "测试模型.stp"
+    }
+  ]
+}

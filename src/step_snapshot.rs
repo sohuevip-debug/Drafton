@@ -55,7 +55,7 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
         if u==0||v==0||tolerance<0.||range.end<=range.start{return Err("invalid edge trim".into());}
         let curve=match kind{
             1=>CurveGeometry::Line{origin:o,direction:a},
-            2 if p1>0.=>CurveGeometry::Circle{center:o,axis:a,radius:p1},
+            2 if p1>0.=>CurveGeometry::Circle{center:o,axis:a,radius:p1, ref_dir: None},
             3 if p1>=p2&&p2>0.=>CurveGeometry::Ellipse{center:o,axis:a,major_radius:p1,minor_radius:p2},
             4=>CurveGeometry::Other{type_name:"OCCT non-analytic curve".into()},
             _=>return Err("invalid edge carrier".into())

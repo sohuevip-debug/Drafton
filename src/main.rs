@@ -272,16 +272,27 @@ fn native_feature_pipeline(
                 detail:format!("AAG 凹区候选：双侧凹边、平行壁、同一实体及等长边界已复核；间距 {:.6} mm，连续长度 {:.6} mm；尚未判断开口、深度及槽/型腔归属",width,length),
             })
         }).collect::<Vec<_>>();
-    let mut native_evidence = native_hlr.map(|native| {
-        match native_machining::cylindrical_evidence_with_aag(brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
+    let mut native_evidence = match native_hlr {
+        Some(native) => match native_machining::cylindrical_evidence_with_aag(
+            brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
             Ok(records) => records,
             Err(error) => {
                 producers_complete=false;
                 diagnostics.push(format!("Geometry {}：OCCT 圆柱段识别失败：{error}", geometry_id.0));
                 Vec::new()
             }
-        }
-    }).unwrap_or_default();
+        },
+        // STEP-free paths have no OCCT clearance sampling. Publish only the
+        // analytic carrier provable from the neutral B-Rep, explicitly marked
+        // as unresolved so callers never confuse it with native evidence.
+        None => match native_machining::neutral_cylindrical_evidence(brep, &graph, unit_scale) {
+            Ok(records) => records,
+            Err(error) => {
+                diagnostics.push(format!("Geometry {}：中性圆柱证据识别失败：{error}", geometry_id.0));
+                Vec::new()
+            }
+        },
+    };
     let mut planar_records=planar_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
     planar_recess::reconcile_keyseat_hosts(&graph,&mut planar_records,&native_evidence,native_evidence.len());
     native_evidence.extend(planar_records);
@@ -390,6 +401,74 @@ fn verify_recovered_native_identity(
     Ok(())
 }
 
+/// Import a non-STEP CAD format through cad-IR and run the same B-Rep
+/// topology/feature pipeline used by the GUI. Native OCCT face/edge evidence is
+/// unavailable for these formats, so AAG dihedrals are classified by the
+/// legacy Quiddity bridge from the kernel-neutral B-Rep itself. The resulting
+/// inventory uses the same schema as the STEP path; `evidence_tier` records the
+/// reduced provenance so callers never mistake it for OCCT-native evidence.
+fn evaluate_ir_document(
+    path:&std::path::Path,
+    id:&str,
+)->Result<serde_json::Value,String>{
+    let document=cad_ir::formats::import_document(path)
+        .map_err(|error|format!("cad-IR 导入失败：{error}"))?;
+    let scale=document.units.convert_length(1.0,UnitSystem::Millimeter)
+        .ok_or("源长度单位无法转换为毫米，拒绝按猜测单位识别")?;
+    let mut breps:Vec<(cad_ir::GeometryId,&cad_ir::topology::BRepTopology)>=Vec::new();
+    for (gid,geometry) in &document.geometries {
+        match &geometry.data {
+            cad_ir::GeometryData::BRep(brep)|cad_ir::GeometryData::Hybrid{brep,..}=>breps.push((*gid,brep)),
+            _=>{},
+        }
+    }
+    if breps.is_empty(){return Err("文档中没有可用于拓扑识别的解析 B-Rep（仅 Mesh/参数化几何）".into());}
+    // Batch evaluation targets one reusable geometry definition per case,
+    // mirroring the single-solid boundary of the STEP path.
+    breps.sort_by_key(|(gid,_)|gid.0);
+    let (gid,brep)=breps[0];
+    let (mut graph,isolation)=brep_aag::BrepAag::build_isolated_components(brep)?;
+    let mut diagnostics:Vec<String>=isolation.into_iter()
+        .map(|detail|format!("AAG 隔离诊断：{detail}")).collect();
+    if !diagnostics.is_empty(){
+        let detail=diagnostics.join("；");
+        return Err(format!("源 B-Rep 拓扑不完整（{}）；按 fail-closed 规则不发布部分特征",
+            if detail.chars().count()>500{format!("{}…",detail.chars().take(500).collect::<String>())}else{detail}));
+    }
+    // Classify convex/concave/tangent dihedrals from the neutral B-Rep via the
+    // legacy Quiddity bridge (DihedralSource::Legacy), never fabricating OCCT IDs.
+    match legacy_quiddity::recognize_brep_with_aag(brep,&graph,scale,None) {
+        Ok(recognition) => {
+            graph.set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);
+            diagnostics.extend(recognition.diagnostics.iter().cloned());
+        }
+        Err(error) => diagnostics.push(format!("Quiddity 邻接分类不可用：{error}")),
+    }
+    let graph=Arc::new(graph);
+    let (inventory,_native_evidence,recess_candidates,_native_topo,_folded,_folded_features)=
+        native_feature_pipeline(brep,&graph,gid,scale,None,false,&mut diagnostics);
+    let mut export=feature_instances::evaluation_export(&graph,&inventory,Some(gid.0));
+    // On the IR path producers_complete is intentionally false (no OCCT native
+    // evidence exists at all). Completeness here means every search finished and
+    // produced a deterministic result; OCCT evidence provenance is reported
+    // separately via evidence_tier, never folded into this flag.
+    let ir_complete=inventory.relations_complete&&inventory.contacts_complete&&
+        inventory.bore_links_complete&&inventory.bore_groups_complete&&
+        inventory.bore_recess_contacts_complete&&
+        inventory.resolution.as_ref().is_some_and(|r|r.complete);
+    export["complete"]=serde_json::json!(ir_complete);
+    export["case_id"]=serde_json::json!(id);
+    export["source_native_face_bijection"]=serde_json::json!(false);
+    export["source_native_edge_bijection"]=serde_json::json!(false);
+    export["evidence_tier"]=serde_json::json!("ir-topology");
+    export["source_format"]=serde_json::json!(format!("{:?}",document.source.format));
+    export["geometry_count"]=serde_json::json!(breps.len());
+    export["topology_feature_count"]=serde_json::json!(recess_candidates.len());
+    export["dataset_face_alignment_verified"]=serde_json::json!(false);
+    export["diagnostics"]=serde_json::json!(diagnostics);
+    Ok(export)
+}
+
 fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),String>{
     use std::collections::BTreeSet;
     let data:serde_json::Value=serde_json::from_slice(&std::fs::read(manifest).map_err(|e|e.to_string())?)
@@ -402,7 +481,10 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
         if id.is_empty()||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')||!ids.insert(id.to_ascii_lowercase()){
             return Err("invalid or duplicate case_id".into());
         }
-        let path=c.get("step").and_then(|v|v.as_str()).ok_or("missing step path")?;
+        // "path" is the format-neutral field; "step" is kept for backward
+        // compatibility with existing MFInstSeg manifests.
+        let path=c.get("path").or_else(||c.get("step")).and_then(|v|v.as_str())
+            .ok_or("missing path (or step) field")?;
         let base=manifest.parent().unwrap_or_else(||std::path::Path::new("."));
         let reference=match c.get("face_signatures"){
             Some(v)=>Some(base.join(v.as_str().ok_or("invalid face_signatures path")?)),None=>None,
@@ -418,8 +500,10 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
     let mut rows=Vec::new();let mut all_complete=true;
     for (id,path,reference) in jobs{
         let result=(||->Result<serde_json::Value,String>{
-            if !path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("step")||s.eq_ignore_ascii_case("stp")){
-                return Err("evaluation currently requires STEP".into());
+            let is_step=path.extension().and_then(|s|s.to_str())
+                .is_some_and(|s|s.eq_ignore_ascii_case("step")||s.eq_ignore_ascii_case("stp"));
+            if !is_step {
+                return evaluate_ir_document(&path,id);
             }
             let mut file=File::open(&path).map_err(|e|e.to_string())?;
             let mut assembly=Solid::read_step_assembly(&mut file).map_err(|e|format!("STEP: {e:?}"))?;
@@ -449,6 +533,9 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             export["case_id"]=serde_json::json!(id);
             export["source_native_face_bijection"]=serde_json::json!(true);
             export["source_native_edge_bijection"]=serde_json::json!(true);
+            export["evidence_tier"]=serde_json::json!("occt-native");
+            export["source_format"]=serde_json::json!("Step");
+            export["geometry_count"]=serde_json::json!(1);
             export["step_face_signatures"]=serde_json::json!(snapshot.signatures);
             export["dataset_face_alignment_verified"]=serde_json::json!(false);
             export["diagnostics"]=serde_json::json!(diagnostics);
@@ -460,6 +547,9 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
                 let mut alignment_file=None;let mut alignment_error=None;
                 if let Some(reference)=reference{
                     let alignment=(||->Result<serde_json::Value,String>{
+                        if export["step_face_signatures"].is_null(){
+                            return Err("face_signatures 对齐依赖 STEP 原生面签名；非 STEP 格式（cad-IR 拓扑导入）暂不支持数据集标签面独立对齐".into());
+                        }
                         let reference:serde_json::Value=serde_json::from_slice(&std::fs::read(reference).map_err(|e|e.to_string())?)
                             .map_err(|e|e.to_string())?;
                         face_alignment::align(&export["step_face_signatures"],&reference,id,1,2_000_000)

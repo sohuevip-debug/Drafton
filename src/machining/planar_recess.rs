@@ -585,7 +585,7 @@ pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingE
                 }
                 let id=w.edges[0];let edge=g.edge(b,id)?;
                 let attr=g.edges().get(&id)?;
-                let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{return None;};
+                let CurveGeometry::Circle{center,axis,radius, ..}=&edge.curve else{return None;};
                 if !floor_edges.insert(id)||!edge.is_closed||!attr.analytic_valid||
                     edge.vertices.len()>2||!near(edge.range.end-edge.range.start,std::f64::consts::TAU,1e-6){return None;}
                 let bore=neighbour(g,floor,id,Convex)?;
@@ -995,7 +995,7 @@ fn terminal_contact_points(b:&BRepTopology,g:&BrepAag,id:TopologyId,face:Topolog
     // cylindrical trim. Do not silently accept imported chord geometry.
     if matches!(carrier,AnalyticSurface::Plane{..}){return edge_points(b,g,id,t);}
     let e=g.edge(b,id)?;
-    let CurveGeometry::Circle{center,axis:ca,radius}=&e.curve else{return None;};
+    let CurveGeometry::Circle{center,axis:ca,radius, ..}=&e.curve else{return None;};
     let AnalyticSurface::Cylinder{origin,axis:sa,radius:sr}=carrier else{return None;};
     let ca=unit(ca.0)?;
     if !parallel(ca,axis)||!parallel(sa,axis)||!near(*radius,sr,t)||
@@ -1739,7 +1739,7 @@ fn keyseat_flat_ends(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate,host:Top
             let Some(mouth)=es.iter().copied().find(|id|*id!=rim&&!corners.contains(id))else{continue;};
             if neighbour(g,end,mouth,Convex)!=Some(host){continue;}
             let Some(arc)=g.edge(b,mouth)else{continue;};
-            let CurveGeometry::Circle{center,axis:ca,radius:cr}=&arc.curve else{continue;};
+            let CurveGeometry::Circle{center,axis:ca,radius:cr, ..}=&arc.curve else{continue;};
             let Some(ca)=unit(ca.0)else{continue;};
             if !parallel(ca,axis)||!near(*cr,radius,t)||norm(cross(sub(center.0,origin),axis))>t||
                 !near(dot(sub(center.0,f.origin),y),floor.bounds[1][e],t)||
@@ -2525,7 +2525,7 @@ mod tests{
             for (end,y) in [(4,0.),(5,8.)]{
                 let edge=initial.shared_edges(TopologyId(id),TopologyId(end))[0];
                 let e=b.edges.iter_mut().find(|e|e.id==edge).unwrap();
-                e.curve=CurveGeometry::Circle{center:Point3([x,y,1.]),axis:Direction3([0.,1.,0.]),radius:1.};
+                e.curve=CurveGeometry::Circle{center:Point3([x,y,1.]),axis:Direction3([0.,1.,0.]),radius:1., ref_dir: None};
                 e.range.start=0.;e.range.end=std::f64::consts::FRAC_PI_2;
                 if id==7&&end==4{bad_arc=Some(edge);}
             }
@@ -2754,7 +2754,7 @@ mod tests{
             for (wall,x) in [(2,0.),(3,4.)]{
                 let arc=initial.shared_edges(TopologyId(id),TopologyId(wall))[0];
                 let edge=b.edges.iter_mut().find(|e|e.id==arc).unwrap();
-                edge.curve=CurveGeometry::Circle{center:Point3([x,y,3.]),axis:Direction3([1.,0.,0.]),radius:1.};
+                edge.curve=CurveGeometry::Circle{center:Point3([x,y,3.]),axis:Direction3([1.,0.,0.]),radius:1., ref_dir: None};
                 edge.range.start=0.;edge.range.end=std::f64::consts::FRAC_PI_2;
                 if i==0&&wall==2{bad_arc=Some(arc);}
             }
@@ -2834,7 +2834,7 @@ mod tests{
                 for (wall,x) in [(2,0.),(3,4.)]{
                     let id=initial.shared_edges(TopologyId(7),TopologyId(wall))[0];
                     let edge=b.edges.iter_mut().find(|e|e.id==id).unwrap();
-                    edge.curve=CurveGeometry::Circle{center:Point3([x,1.,1.]),axis:Direction3([1.,0.,0.]),radius:1.};
+                    edge.curve=CurveGeometry::Circle{center:Point3([x,1.,1.]),axis:Direction3([1.,0.,0.]),radius:1., ref_dir: None};
                     edge.range.start=0.;edge.range.end=std::f64::consts::FRAC_PI_2;
                 }
             }
@@ -2990,7 +2990,7 @@ mod tests{
         for (end,y) in [(4,0.),(5,8.)]{
             let id=native.shared_edges(TopologyId(end),host)[0];
             let edge=b.edges.iter_mut().find(|e|e.id==id).unwrap();
-            edge.curve=CurveGeometry::Circle{center:Point3([2.,y,-1.]),axis:Direction3([0.,1.,0.]),radius};
+            edge.curve=CurveGeometry::Circle{center:Point3([2.,y,-1.]),axis:Direction3([0.,1.,0.]),radius, ref_dir: None};
             edge.range.start=0.;edge.range.end=2.*(2./radius).asin();
         }
         let mut native=BrepAag::index(&b).unwrap();native.set_dihedrals(g.dihedrals(),DihedralSource::Occt);
@@ -3142,7 +3142,7 @@ mod tests{
             let edge=wire.edges[0];wire.edges=vec![edge];rims.push(edge);
             let edge=b.edges.iter_mut().find(|e|e.id==edge).unwrap();
             edge.vertices.truncate(1);edge.is_closed=true;
-            edge.curve=CurveGeometry::Circle{center:Point3([5.,5.,z]),axis:Direction3([0.,0.,1.]),radius:2.};
+            edge.curve=CurveGeometry::Circle{center:Point3([5.,5.,z]),axis:Direction3([0.,0.,1.]),radius:2., ref_dir: None};
             edge.range=ParameterRange{start:0.,end:std::f64::consts::TAU};
         }
         let cylinder=b.faces.iter_mut().find(|f|f.id==TopologyId(20)).unwrap();
@@ -3209,7 +3209,7 @@ mod tests{
             let edge=wire.edges[0];wire.edges=vec![edge];rims.push(edge);
             let edge=b.edges.iter_mut().find(|e|e.id==edge).unwrap();
             edge.vertices.truncate(1);edge.is_closed=true;
-            edge.curve=CurveGeometry::Circle{center:Point3([5.,5.,z]),axis:Direction3([0.,0.,1.]),radius:2.};
+            edge.curve=CurveGeometry::Circle{center:Point3([5.,5.,z]),axis:Direction3([0.,0.,1.]),radius:2., ref_dir: None};
             edge.range=ParameterRange{start:0.,end:std::f64::consts::TAU};
         }
         let cylinder=b.faces.iter_mut().find(|f|f.id==TopologyId(20)).unwrap();

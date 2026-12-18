@@ -1,7 +1,7 @@
 //! Independent OCCT machining evidence. No Quiddity or Haecceity types here.
 //! End evidence promotes only simple through/flat-bottom blind bore candidates.
 use std::collections::{HashMap, HashSet};
-use cad_ir::topology::{BRepTopology, CurveGeometry, SurfaceGeometry, TopologyId, WireRole};
+use cad_ir::topology::{BRepTopology, CurveGeometry, Orientation, SurfaceGeometry, TopologyId, WireRole};
 use occt_hlr::{CylinderEnd, CylindricalKind, CylindricalSegment};
 use crate::machining::evidence::SupportingEvidenceRecord;
 use crate::topology::brep_aag::{BrepAag,EdgeTopology};
@@ -576,7 +576,7 @@ fn conical_identity_matches(brep:&BRepTopology,graph:&BrepAag,cylinder:TopologyI
     if shared.len()!=1{return false;}
     if !graph.edges().get(&shared[0]).is_some_and(|e|e.topology==EdgeTopology::Manifold){return false;}
     let Some(edge)=graph.edge(brep,shared[0]) else{return false;};
-    let CurveGeometry::Circle{center:rim,axis:rim_axis,radius}=&edge.curve else{return false;};
+    let CurveGeometry::Circle{center:rim,axis:rim_axis,radius, ..}=&edge.curve else{return false;};
     edge.is_closed&&edge.tolerance.is_finite()&&edge.tolerance>=0.0&&edge.tolerance<=tol&&
         edge.range.start.is_finite()&&edge.range.end.is_finite()&&
         ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()<=1.0e-6&&
@@ -615,7 +615,7 @@ fn verify_round_recess(brep:&BRepTopology,graph:&BrepAag,id:TopologyId,index:usi
             continue;
         }
         if inc.topology!=EdgeTopology::Manifold{return None;}
-        let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{return None;};
+        let CurveGeometry::Circle{center,axis,radius, ..}=&edge.curve else{return None;};
         if !edge.is_closed||!edge.tolerance.is_finite()||edge.tolerance<0.0||edge.tolerance>tol||
             !edge.range.start.is_finite()||!edge.range.end.is_finite()||
             ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()>1.0e-6||
@@ -684,7 +684,7 @@ fn verify_external_frustum(brep:&BRepTopology,graph:&BrepAag,id:TopologyId,index
             continue;
         }
         if inc.topology!=EdgeTopology::Manifold{return None;}
-        let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{return None;};
+        let CurveGeometry::Circle{center,axis,radius, ..}=&edge.curve else{return None;};
         if !edge.is_closed||!edge.tolerance.is_finite()||edge.tolerance<0.0||edge.tolerance>tol||
             !edge.range.start.is_finite()||!edge.range.end.is_finite()||
             ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()>1.0e-6||
@@ -776,6 +776,85 @@ fn parallel(a:[f64;3],b:[f64;3])->bool {
     lengths.is_finite() && lengths>1.0e-12 && (dot(a,b).abs()/lengths-1.0).abs()<=1.0e-8
 }
 
+/// Kernel-neutral cylindrical evidence for formats imported through cad-IR.
+///
+/// OCCT-backed evidence samples the solid's material side. That input is
+/// unavailable on STEP-free paths, so this producer publishes only the
+/// analytic carrier and the axial span provable from coaxial circular
+/// boundaries. End conditions stay unresolved: no blind/through claim is made
+/// without native clearance evidence. Family (bore vs shaft) follows the
+/// source face orientation against the outward radial parameterisation.
+pub fn neutral_cylindrical_evidence(
+    brep: &BRepTopology,
+    graph: &BrepAag,
+    scale: f64,
+) -> Result<Vec<SupportingEvidenceRecord>, String> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err("Neutral machining requires known units".into());
+    }
+    let mut records: Vec<SupportingEvidenceRecord> = Vec::new();
+    for face in &brep.faces {
+        let SurfaceGeometry::Cylinder { origin, axis, radius } = &face.surface else { continue };
+        let Some(index) = graph.face_index(face.id) else { continue };
+        if graph.has_ambiguous_boundary(face.id) { continue; }
+        if !face.tolerance.is_finite() || face.tolerance < 0.0 { continue; }
+        let axis_unit = norm(axis.0);
+        if !axis_unit.is_finite() || (axis_unit - 1.0).abs() > 1.0e-8 { continue; }
+        let mut axial_positions = Vec::new();
+        for edge_id in graph.face_edges(face.id) {
+            let Some(edge) = brep.edges.iter().find(|item| item.id == *edge_id) else { continue };
+            let CurveGeometry::Circle { center, axis: circle_axis, .. } = &edge.curve else { continue };
+            if !parallel(axis.0, circle_axis.0) { continue; }
+            let position = dot(center.0, axis.0);
+            if position.is_finite() { axial_positions.push(position); }
+        }
+        if axial_positions.len() < 2 { continue; }
+        let minimum = axial_positions.iter().copied().fold(f64::INFINITY, f64::min);
+        let maximum = axial_positions.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let diameter = 2.0 * radius * scale;
+        let axial_span = (maximum - minimum) * scale;
+        let tolerance_mm = face.tolerance.max(1.0e-7) * scale;
+        if !diameter.is_finite() || diameter <= 0.0
+            || !axial_span.is_finite() || axial_span <= 1.0e-9
+            || !tolerance_mm.is_finite() || tolerance_mm <= 0.0 { continue; }
+        // The cylinder's parametric normal points radially outward. A Reversed
+        // face turns it toward the axis: the material-side normal of a bore
+        // wall. A Forward face is an external shaft wall.
+        let family = if face.orientation == Orientation::Reversed {
+            "native_bore_wall"
+        } else {
+            "native_shaft_wall"
+        };
+        let center: [f64; 3] = std::array::from_fn(|i| origin.0[i] * scale);
+        let record = serde_json::json!({
+            "backend": "cad-IR-neutral",
+            "diameter_mm": diameter,
+            "axial_span_mm": axial_span,
+            "axis": axis.0,
+            "center_mm": center,
+            "tolerance_mm": tolerance_mm,
+            "end_conditions": ["unknown", "unknown"],
+            "bore_kind": "unresolved",
+            "scope": "kernel-neutral analytic carrier; no OCCT native clearance evidence"
+        });
+        records.push(SupportingEvidenceRecord {
+            evidence_index: records.len(),
+            family_record_index: records.iter().filter(|item| item.family == family).count(),
+            family: family.into(),
+            record,
+            defining_face_indices: vec![index],
+            constituent_face_indices: Vec::new(),
+            host_face_indices: Vec::new(),
+            instance_face_group_indices: Vec::new(),
+            defining_faces: vec![face.id],
+            constituent_faces: Vec::new(),
+            host_faces: Vec::new(),
+            instance_face_groups: Vec::new(),
+        });
+    }
+    Ok(records)
+}
+
 // One link must be supported by a real planar annulus, with two full circular
 // rims shared by the two distinct bore walls. Spatial proximity is insufficient.
 #[cfg(test)]
@@ -805,7 +884,7 @@ fn annular_links(brep:&BRepTopology,graph:&BrepAag,bores:&[MappedBore])->Vec<Pro
             let wire=graph.wire(brep,wire_id)?;
             if !wire.is_closed || wire.edges.len()!=1 {return None;}
             let edge=graph.edge(brep,wire.edges[0])?;
-            let CurveGeometry::Circle {center,axis,radius}=&edge.curve else {return None;};
+            let CurveGeometry::Circle {center,axis,radius,..}=&edge.curve else {return None;};
             if !edge.is_closed || !edge.tolerance.is_finite() || edge.tolerance<0.0
                 || !radius.is_finite() || *radius<=0.0 || !parallel(axis.0,normal.0)
                 || !edge.range.start.is_finite() || !edge.range.end.is_finite()
@@ -868,7 +947,7 @@ fn verified_bore_bottom(b:&BRepTopology,g:&BrepAag,id:TopologyId,s:&CylindricalS
         let Some(wire)=g.wire(b,face.wires[0])else{continue;};
         if !wire.is_closed||wire.edges.as_slice()!=[edge_id]{continue;}
         let Some(edge)=g.edge(b,edge_id)else{continue;};
-        let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{continue;};
+        let CurveGeometry::Circle{center,axis,radius, ..}=&edge.curve else{continue;};
         let t=tolerance.max(face.tolerance).max(edge.tolerance)*4.0;
         if !edge.tolerance.is_finite()||edge.tolerance<0.0||!t.is_finite()||t<=0.0||
             t>=s.radius.min(s.length)*0.02||!edge.is_closed||
@@ -898,7 +977,7 @@ fn shaft_caps(brep:&BRepTopology,graph:&BrepAag, shafts:&[MappedBore], solid_fac
         let Some(wire)=graph.wire(brep,face.wires[0]) else{continue;};
         if !wire.is_closed||wire.edges.len()!=1 {continue;}
         let Some(edge)=graph.edge(brep,wire.edges[0]) else{continue;};
-        let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{continue;};
+        let CurveGeometry::Circle{center,axis,radius, ..}=&edge.curve else{continue;};
         if !edge.is_closed||!edge.tolerance.is_finite()||edge.tolerance<0.0||
             !edge.range.start.is_finite()||!edge.range.end.is_finite()||
             ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()>1.0e-6||
@@ -1301,7 +1380,7 @@ mod tests {
             flank_radius:5.0,root_radius:4.0,width:2.0,axis:[0.0,0.0,1.0],center:[0.0,0.0,6.0],tolerance:1.0e-7};
         let make_edge=|id:u64,z:f64|BRepEdge{
             id:TopologyId(id),vertices:vec![TopologyId(id+100)],
-            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,z]),axis:Direction3([0.0,0.0,1.0]),radius:5.0},
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,z]),axis:Direction3([0.0,0.0,1.0]),radius:5.0, ref_dir: None},
             range:ParameterRange{start:0.0,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:true,
         };
         let make_wire=|id:u64,e:u64|BRepWire{id:TopologyId(id),edges:vec![TopologyId(e)],edge_uses:Vec::new(),is_closed:true};
@@ -1359,7 +1438,7 @@ mod tests {
         use CylinderEnd::*;
         let wall=bore(1,2.0,2.5,1.0,[Open,FlatCap]);
         let edge=BRepEdge{id:TopologyId(20),vertices:vec![TopologyId(120)],
-            curve:CurveGeometry::Circle{center:Point3([0.,0.,5.]),axis:Direction3([0.,0.,1.]),radius:2.},
+            curve:CurveGeometry::Circle{center:Point3([0.,0.,5.]),axis:Direction3([0.,0.,1.]),radius:2., ref_dir: None},
             range:ParameterRange{start:0.,end:std::f64::consts::TAU},orientation:Orientation::Forward,
             tolerance:1e-7,is_closed:true};
         let face=|id,surface|BRepFace{id:TopologyId(id),wires:vec![TopologyId(30)],wire_roles:vec![WireRole::Outer],
@@ -1390,7 +1469,7 @@ mod tests {
             bore(2,2.0,7.5,1.0,[Unknown,FlatCap])];
         let make_edge=|id:u64,r:f64|BRepEdge{
             id:TopologyId(id),vertices:vec![TopologyId(id+100)],
-            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:r},
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:r, ref_dir: None},
             range:ParameterRange{start:0.0,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:true,
         };
         let make_wire=|id:u64,e:u64|BRepWire{id:TopologyId(id),edges:vec![TopologyId(e)],edge_uses:Vec::new(),is_closed:true};

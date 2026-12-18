@@ -900,7 +900,7 @@ fn transition_join(a:&StraightTransition,b:&StraightTransition,shared:&[Topology
                 (length(sub(p,ap[1]))<=tol&&length(sub(q,ap[0]))<=tol);
             if !matches_edge{continue;}
             let valid=match (a.section,&edge.curve){
-                (TransitionSection::Fillet{radius,axis_origin},CurveGeometry::Circle{center,axis,radius:r})=>{
+                (TransitionSection::Fillet{radius,axis_origin},CurveGeometry::Circle{center,axis,radius:r, ..})=>{
                     let sweep=(edge.range.end-edge.range.start).abs();
                     let expected=(dot(sub(p,center.0),sub(q,center.0))/(radius*radius)).clamp(-1.0,1.0).acos();
                     r.is_finite()&&(*r-radius).abs()<=tol&&parallel(axis.0,a.direction,1.0e-6)&&
@@ -1096,7 +1096,7 @@ fn toroidal_rim(face:&cad_ir::topology::BRepFace,host:&cad_ir::topology::BRepFac
     if ids.len()!=1{return None;}
     for id in ids{
         let e=edges.get(id)?;
-        let CurveGeometry::Circle{center:ec,axis:ea,radius}=&e.curve else{return None;};
+        let CurveGeometry::Circle{center:ec,axis:ea,radius, ..}=&e.curve else{return None;};
         if !e.tolerance.is_finite()||e.tolerance<0.0||e.tolerance>tol||!radius.is_finite()||*radius<=tol*100.0||
             !parallel(ea.0,d,1.0e-6)||ec.0.iter().any(|v|!v.is_finite())||
             !e.range.start.is_finite()||!e.range.end.is_finite(){return None;}
@@ -1233,7 +1233,7 @@ mod tests {
         let wrong=analytic_face(3,SurfaceGeometry::Plane{origin:Point3([0.0,0.0,0.8]),normal:Direction3([0.0,0.0,1.0])});
         let vertices=[BRepVertex{id:TopologyId(10),point:Point3([5.0,0.0,1.0]),tolerance:1.0e-7}];
         let mut e=BRepEdge{id:TopologyId(11),vertices:vec![TopologyId(10)],
-            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,1.0]),axis:Direction3([0.0,0.0,1.0]),radius:5.0},
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,1.0]),axis:Direction3([0.0,0.0,1.0]),radius:5.0, ref_dir: None},
             range:ParameterRange{start:0.0,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:true};
         let vi:VertexIndex<'_>=vertices.iter().map(|v|(v.id,v)).collect();
         {
@@ -1299,7 +1299,7 @@ mod tests {
         let vs=[BRepVertex{id:TopologyId(20),point:Point3([2.0,0.0,5.0]),tolerance:1.0e-7},
             BRepVertex{id:TopologyId(21),point:Point3([0.0,2.0,5.0]),tolerance:1.0e-7}];
         let mut e=BRepEdge{id:TopologyId(30),vertices:vec![TopologyId(20),TopologyId(21)],
-            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:2.0},
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:2.0, ref_dir: None},
             range:ParameterRange{start:0.0,end:std::f64::consts::FRAC_PI_2},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:false};
         let vi:VertexIndex<'_>=vs.iter().map(|v|(v.id,v)).collect();let adjacency=BTreeMap::from([(e.id,Smooth)]);
         {

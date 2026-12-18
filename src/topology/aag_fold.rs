@@ -232,7 +232,7 @@ fn trim_edge(b:&BRepTopology,g:&BrepAag,id:TopologyId)->Option<TrimEdge>{
                 (span-chord).abs()>tol{return None;}
             None
         }
-        CurveGeometry::Circle{center,axis,radius}=>{
+        CurveGeometry::Circle{center,axis,radius, ..}=>{
             let a=unit(axis.0)?;
             if *radius<=100.*tol||span<=1e-6||span>std::f64::consts::FRAC_PI_2+1e-6{return None;}
             let r=p.map(|v|sub(v,center.0));
@@ -660,7 +660,7 @@ mod tests{
             initial.shared_edges(TopologyId(2),TopologyId(5))[0]];
         for (id,z) in arcs.into_iter().zip([0.,6.]){
             let e=b.edges.iter_mut().find(|e|e.id==id).unwrap();
-            e.curve=CurveGeometry::Circle{center:Point3([0.,0.,z]),axis:Direction3([0.,0.,1.]),radius:4.};
+            e.curve=CurveGeometry::Circle{center:Point3([0.,0.,z]),axis:Direction3([0.,0.,1.]),radius:4., ref_dir: None};
             e.range=ParameterRange{start:0.,end:std::f64::consts::FRAC_PI_2};
         }
         let g=BrepAag::index(&b).unwrap();

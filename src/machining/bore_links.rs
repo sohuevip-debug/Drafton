@@ -94,7 +94,7 @@ fn contact_edges(b:&BRepTopology,g:&BrepAag,a:Wall,c:Wall,kind:EdgeAdjacencyKind
         if e.vertices.is_empty(){
             // A vertex-free full circle is accepted only for a verified
             // coaxial smooth seam, never for a transverse intersection.
-            let CurveGeometry::Circle{center,axis,radius}=&e.curve else{return None;};
+            let CurveGeometry::Circle{center,axis,radius, ..}=&e.curve else{return None;};
             if kind!=EdgeAdjacencyKind::Smooth||!attr.analytic_valid||!e.is_closed||
                 (e.range.end-e.range.start-std::f64::consts::TAU).abs()>1e-6||
                 (radius-a.radius).abs()>t||norm(cross(unit(axis.0)?,a.axis))>1e-6||
@@ -121,7 +121,7 @@ fn contact_edges(b:&BRepTopology,g:&BrepAag,a:Wall,c:Wall,kind:EdgeAdjacencyKind
                             (norm(sub(p,q))-(e.range.end-e.range.start)).abs()>t||
                             [p,q].iter().any(|p|norm(cross(sub(*p,origin.0),d))>t){return None;}
                     }
-                    CurveGeometry::Circle{center,axis,radius}=>{
+                    CurveGeometry::Circle{center,axis,radius, ..}=>{
                         let d=unit(axis.0)?;
                         if (radius-a.radius).abs()>t||(radius-c.radius).abs()>t||
                             norm(cross(d,a.axis))>1e-6||norm(cross(d,c.axis))>1e-6||
@@ -385,7 +385,7 @@ fn plane_contact(b:&BRepTopology,g:&BrepAag,w:Wall,face:TopologyId,floor:bool)->
             Some(v.point.0)
         }).collect::<Option<Vec<_>>>()?;
         if floor{
-            let CurveGeometry::Circle{center,axis,radius}=&e.curve else{return None;};
+            let CurveGeometry::Circle{center,axis,radius, ..}=&e.curve else{return None;};
             if norm(cross(normal,w.axis))>1e-6||norm(cross(unit(axis.0)?,w.axis))>1e-6||
                 (radius-w.radius).abs()>t||norm(cross(sub(center.0,w.origin),w.axis))>t||
                 dot(sub(center.0,origin),normal).abs()>t||
@@ -537,7 +537,7 @@ mod tests{
         let arc=initial.shared_edges(TopologyId(1),TopologyId(5))[0];
         let line=initial.shared_edges(TopologyId(3),TopologyId(5))[0];
         let e=b.edges.iter_mut().find(|e|e.id==arc).unwrap();
-        e.curve=CurveGeometry::Circle{center:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:4.};
+        e.curve=CurveGeometry::Circle{center:Point3([0.;3]),axis:Direction3([0.,0.,1.]),radius:4., ref_dir: None};
         e.range=ParameterRange{start:0.,end:std::f64::consts::FRAC_PI_2};
         let mut g=BrepAag::index(&b).unwrap();
         let labels=BTreeMap::from([(arc,Convex),(line,Convex)]);

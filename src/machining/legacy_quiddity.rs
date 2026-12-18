@@ -2167,8 +2167,16 @@ fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, St
                 }
             }
             [] => {
-                if matches!(&source.curve, CurveGeometry::Circle { .. }) && !source.is_closed {
-                    return Err(format!("Edge {} 是非闭合圆弧但没有端点 Vertex，无法恢复圆弧相位。", source.id.0));
+                // A trimmed arc can be placed in 3D either from endpoint
+                // vertices or from its native reference direction plus
+                // parameter window. With neither, the phase is unknowable.
+                let arc_phase_known = match &source.curve {
+                    CurveGeometry::Circle { ref_dir: Some(_), .. } => true,
+                    CurveGeometry::Circle { .. } => false,
+                    _ => true,
+                };
+                if matches!(&source.curve, CurveGeometry::Circle { .. }) && !source.is_closed && !arc_phase_known {
+                    return Err(format!("Edge {} 是非闭合圆弧，既没有端点 Vertex 也没有源参考方向，无法恢复圆弧相位。", source.id.0));
                 }
                 let first = synthetic_vertex;
                 synthetic_vertex += 1;
@@ -2477,8 +2485,12 @@ fn convert_curve(source: &CurveGeometry, scale: f64) -> Result<Curve, String> {
             origin: scale_point(*origin, scale),
             dir: scale_vector(direction.0, scale),
         },
-        CurveGeometry::Circle { center, axis, radius } => Curve::Circle {
-            frame: frame_for_axis(scale_point(*center, scale), axis.0)?,
+        CurveGeometry::Circle { center, axis, radius, ref_dir } => Curve::Circle {
+            frame: match ref_dir {
+                Some(direction) => frame_for_axis_with_ref(
+                    scale_point(*center, scale), axis.0, direction.0)?,
+                None => frame_for_axis(scale_point(*center, scale), axis.0)?,
+            },
             radius: radius * scale,
         },
         CurveGeometry::Ellipse { .. } => {
@@ -2532,6 +2544,24 @@ fn expand_knots(knots: &[f64], multiplicities: &[u32]) -> Result<Vec<f64>, Strin
 fn frame_for_axis(origin: [f64; 3], axis: [f64; 3]) -> Result<Frame, String> {
     let z = geom::unit(axis).ok_or_else(|| "曲面/曲线轴向量无效。".to_string())?;
     let x = geom::default_x_axis(z);
+    let y = geom::unit(geom::cross(z, x))
+        .ok_or_else(|| "无法构造右手局部坐标系。".to_string())?;
+    Ok(Frame::new(origin, x, y, z))
+}
+
+fn frame_for_axis_with_ref(
+    origin: [f64; 3],
+    axis: [f64; 3],
+    ref_dir: [f64; 3],
+) -> Result<Frame, String> {
+    let z = geom::unit(axis).ok_or_else(|| "曲面/曲线轴向量无效。".to_string())?;
+    let dot = ref_dir[0] * z[0] + ref_dir[1] * z[1] + ref_dir[2] * z[2];
+    let projected = [
+        ref_dir[0] - dot * z[0],
+        ref_dir[1] - dot * z[1],
+        ref_dir[2] - dot * z[2],
+    ];
+    let x = geom::unit(projected).unwrap_or_else(|| geom::default_x_axis(z));
     let y = geom::unit(geom::cross(z, x))
         .ok_or_else(|| "无法构造右手局部坐标系。".to_string())?;
     Ok(Frame::new(origin, x, y, z))

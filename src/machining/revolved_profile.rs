@@ -55,7 +55,7 @@ fn owner(g:&BrepAag,a:TopologyId,b:TopologyId)->bool{
 }
 fn rim_matches(brep:&BRepTopology,g:&BrepAag,id:TopologyId,s:&Stage,end:usize)->bool{
     let Some(edge)=g.edge(brep,id)else{return false;};
-    let CurveGeometry::Circle{center,axis:normal,radius}=&edge.curve else{return false;};
+    let CurveGeometry::Circle{center,axis:normal,radius, ..}=&edge.curve else{return false;};
     let Some(a)=axis(s)else{return false;};let Some(b)=unit(normal.0)else{return false;};
     let t=s.tolerance.max(edge.tolerance)*4.0;
     g.edges().get(&id).is_some_and(|e|e.topology==EdgeTopology::Manifold)&&
@@ -230,7 +230,7 @@ mod tests{
         // Topology-only fixture, independent of OCCT material evidence. All
         // carrier and circular-edge geometry is expressed in definition units.
         let edge=|id:u64,z:f64,r:f64|BRepEdge{id:TopologyId(id),vertices:Vec::new(),
-            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,z]),axis:Direction3([0.0,0.0,1.0]),radius:r},
+            curve:CurveGeometry::Circle{center:Point3([0.0,0.0,z]),axis:Direction3([0.0,0.0,1.0]),radius:r, ref_dir: None},
             range:ParameterRange{start:0.0,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:true};
         let ids=[1u64,2,3,20,21];
         let boundaries=[vec![30,10],vec![10,11],vec![11,31],vec![30],vec![31]];
@@ -249,7 +249,7 @@ mod tests{
             solids:vec![BRepSolid{id:TopologyId(71),shells:vec![TopologyId(70)]}],regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()};
         let check=|b:&BRepTopology|assemble(b,&BrepAag::index(b).unwrap(),&stages,&[]);
         assert_eq!(check(&brep).len(),1);
-        brep.edges[1].curve=CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:3.0};
+        brep.edges[1].curve=CurveGeometry::Circle{center:Point3([0.0,0.0,5.0]),axis:Direction3([0.0,0.0,1.0]),radius:3.0, ref_dir: None};
         assert!(check(&brep).is_empty());
         brep.edges[1]=edge(10,5.0,4.0);
         brep.edges.push(edge(99,5.0,4.0));

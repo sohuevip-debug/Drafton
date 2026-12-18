@@ -41,7 +41,7 @@ fn mouth(brep:&BRepTopology,g:&BrepAag,face:TopologyId,center:[f64;3],axis:[f64;
         let Some(AnalyticSurface::Plane{origin,normal})=h.analytic else{continue;};
         if !parallel(axis,normal)||dot(sub(center,mul(origin,scale)),normal).abs()>tol{continue;}
         let Some(e)=g.edge(brep,edges[0])else{continue;};
-        let CurveGeometry::Circle{center:c,axis:a,radius:r}=&e.curve else{continue;};
+        let CurveGeometry::Circle{center:c,axis:a,radius:r, ..}=&e.curve else{continue;};
         let Some(a)=unit(a.0)else{continue;};
         if !e.is_closed||!e.tolerance.is_finite()||e.tolerance<0.0||e.tolerance*scale>tol||
             !parallel(a,axis)||norm(sub(mul(c.0,scale),center))>tol||
@@ -218,7 +218,7 @@ mod tests{
         let mut edges=Vec::new();let mut wires=Vec::new();let mut faces=Vec::new();
         let mut instances=Vec::new();
         let make_edge=|id:u64,x:f64,z:f64|BRepEdge{id:TopologyId(id),vertices:Vec::new(),
-            curve:CurveGeometry::Circle{center:Point3([x,0.,z]),axis:Direction3(N),radius:1.},
+            curve:CurveGeometry::Circle{center:Point3([x,0.,z]),axis:Direction3(N),radius:1., ref_dir: None},
             range:ParameterRange{start:0.,end:std::f64::consts::TAU},orientation:Orientation::Forward,tolerance:1e-7,is_closed:true};
         let make_wire=|id:u64,e:u64|BRepWire{id:TopologyId(id),edges:vec![TopologyId(e)],edge_uses:Vec::new(),is_closed:true};
         let make_face=|id:u64,ws:Vec<TopologyId>,roles:Vec<WireRole>,surface:SurfaceGeometry|BRepFace{

@@ -40,7 +40,47 @@ python tools/evaluation/convert_mfinstseg.py dataset/labels/sample01.json --outp
 cargo run --release --bin drafton -- --evaluate-batch batch.json output
 ```
 
-输入 `{"cases":[{"case_id":"sample01","step":"models/sample01.step"}]}`。输出每个样本的 inventory JSON 与 batch-report.json；失败保留记录并返回非零退出码。与 GUI 共用原生识别管线，不初始化 wgpu 或投影，STEP 批量入口现直接使用 OCCT STEP/XDE 读取，不经不支持 STEP 的 CAD-IR formats 入口，不生成显示网格。首批 STEP 快照仍以单一有效闭合实体、单壳和可验证拓扑为安全边界；保留源线框和真实边使用，按面积、重心、面边关联及端点范围校验双射。AAG 已开始保留有理/非有理 B-spline 曲面的阶数、控制点网格规模、参数域、周期性与 rational 标志，并验证 B-spline 曲线的有效参数域；退化边独立标记且不作为有效解析曲线证据。复杂周期样条、退化边周边的加工语义仍需真实样本回归，不能据此宣称全部 NURBS 已完成。此双射并非 MFInstSeg 标签的 STEP 面遍历编号；仍需独立标签面映射。
+输入 `{"cases":[{"case_id":"sample01","path":"models/sample01.step"}]}`。输出每个样本的 inventory JSON 与 batch-report.json；失败保留记录并返回非零退出码。与 GUI 共用原生识别管线，不初始化 wgpu 或投影，不生成显示网格。
+
+### 三格式回归测试集
+
+`tools/evaluation/manifests/` 提供三层清单：
+
+| 层级 | 文件 | 用途 |
+| --- | --- | --- |
+| smoke | `smoke.json` | 5 个代表性用例（2 STEP、2 SolidWorks、1 Inventor），快速验证核心链路 |
+| extended | `extended.json` | 18 个用例，覆盖三格式典型零件及失败边界 |
+| full | `full.json` | rvm 语料库全部 568 个 STEP/STP/IPT/IAM/SLDPRT/SLDASM 文件 |
+
+```sh
+python tools/evaluation/generate_full_manifest.py --rvm D:/navifuse/rvm \
+  --output tools/evaluation/manifests/full.json \
+  --manifest-dir D:/navifuse/Drafton/tools/evaluation/manifests
+drafton.exe --evaluate-batch tools/evaluation/manifests/smoke.json results/smoke
+```
+
+`--evaluate-batch` 要求输出目录为空，避免上一轮 inventory 与本轮结果混淆。`batch-report.json` 中 `complete` 只表示各识别搜索完整结束；`evidence_tier` 区分 `occt-native` 与 `ir-topology`，两者不可混同。
+
+验收门槛：STEP 必须保持 Face/Edge 原生身份双射与单一实体；Inventor/SolidWorks 必须通过 AAG 严格拓扑校验（无 InvalidShell、无方向冲突），且 dihedral 分类覆盖全部边。源文件无实体 BODY、STEP 多实体属于数据/入口边界，应单独记录而不是计入识别失败。
+
+方向语义：coedge sense 已经是面相对方向，校验时不得再次与 face orientation 复合，否则只对 Reversed 面造成假冲突。圆弧只有在源数据保留 x_axis 相位时，才能由 trim 参数窗口恢复端点；否则 fail-closed，不用任意局部坐标系制造错误特征。
+
+当前 extended 回归（18 例）中 13 例完成识别：STEP 原生实例 48/180/3 未回退；SolidWorks 3/7/15/43/82 例实例；Inventor 1/2/4/8 例实例。其余 5 例属于数据/入口边界而非识别失败：4 个 STEP 身份校验失败或是多实体装配，1 个 SolidWorks 源文件无实体 BODY。
+
+full 回归（568 例）结果：472 例完成识别（Inventor 390、SolidWorks 79、STEP 3），共导出 6,492 个特征实例；96 例未完成，按原因分为无解析 B-Rep/仅网格 44、严格拓扑 fail-closed 31、导入失败 8、STEP 身份校验或多实体 8、STEP 数据无效 4、空 B-Rep 1。批量入口目前对 STEP 限定单一可验证实体，装配与身份不匹配的样本需要在导入层单独处理，不能通过放宽 OCCT 原生双射来"通过"。
+
+### 支持的输入格式（STEP / Inventor / SolidWorks）
+
+`path` 是格式中立字段（旧清单的 `step` 字段继续兼容）。按扩展名分派：
+
+- **STEP**（`.step`/`.stp`）：走 OCCT STEP/XDE，保留单一闭合实体、Face/Edge 原生身份双射与逐边 OCCT 邻接证据。export 标注 `evidence_tier: "occt-native"`、`source_native_face_bijection: true`，并附 `step_face_signatures`。
+- **Inventor**（`.ipt`/`.iam`）、**SolidWorks**（`.sldprt`/`.sldasm`）及其他 cad-IR 格式：经 `cad_ir::formats::import_document` 导入，从 kernel-neutral 解析 B-Rep 建 AAG；凸/凹/相切 dihedral 由 legacy Quiddity 桥接从 B-Rep 自身分类（`DihedralSource::Legacy`），不使用也不伪造 OCCT 身份。export 标注 `evidence_tier: "ir-topology"`、`source_native_face_bijection: false`，`complete` 表示各搜索是否完整结束（与 OCCT 证据等级无关）。每个 case 取文档中第一个可复用 B-Rep 几何定义（按 GeometryId 升序），`geometry_count` 记录总数。
+
+非 STEP 路径的圆柱面证据来自 `cad-IR-neutral` 生产者：从解析 B-Rep 的圆柱载体与同轴圆边界恢复直径、轴向跨度和轴线，按面方向区分孔壁/轴壁。由于没有 OCCT 材料侧采样，`bore_kind` 固定为 `unresolved`，不发布盲孔/通孔结论；证据等级仍是 `ir-topology`，不可当作 OCCT 原生证据。圆弧只有在源文件保留 x_axis 相位时才由 trim 参数恢复端点，否则 fail-closed。
+
+非 STEP 路径不产出 STEP 原生面签名，因此 `face_signatures` 数据集标签面对齐目前仅适用于 STEP；对非 STEP case 提供该字段会得到明确错误。除此之外，两种格式的 inventory schema 完全一致，评测工具无需区分。
+
+首批 STEP 快照仍以单一有效闭合实体、单壳和可验证拓扑为安全边界；保留源线框和真实边使用，按面积、重心、面边关联及端点范围校验双射。AAG 已开始保留有理/非有理 B-spline 曲面的阶数、控制点网格规模、参数域、周期性与 rational 标志，并验证 B-spline 曲线的有效参数域；退化边独立标记且不作为有效解析曲线证据。复杂周期样条、退化边周边的加工语义仍需真实样本回归，不能据此宣称全部 NURBS 已完成。此双射并非 MFInstSeg 标签的 STEP 面遍历编号；仍需独立标签面映射。
 
 快照为识别专用 CAD-IR 拓扑子集，尚未恢复完整 p-curve/NURBS 基础及 STEP 实体号，不作为通用 CAD 导入。导出 `step_face_signatures` 供独立标签对齐核验；`dataset_face_alignment_verified` 仅在下述独立参考映射成功时为 true，不能将快照编号直接当作 MFInstSeg 面编号。
 

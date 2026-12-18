@@ -1,0 +1,11 @@
+{
+  "schema": "drafton.regression-manifest.v1",
+  "tier": "smoke",
+  "cases": [
+    {"case_id": "step-part2", "path": "../../../../rvm/models/Part2.stp"},
+    {"case_id": "step-fresamento", "path": "../../../../rvm/models/Fresamento_CAM1_v3.stp"},
+    {"case_id": "sw-tubo-fecho", "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/_TUBO FECHO.sldprt"},
+    {"case_id": "sw-6206-part5", "path": "../../../../rvm/solidworks/造纸厂用的大型切纸机/6206-2Z_PART5.sldprt"},
+    {"case_id": "inv-box", "path": "../../../../rvm/inventor/convertor/inventor/cad-convert/asmparts/box.ipt"}
+  ]
+}

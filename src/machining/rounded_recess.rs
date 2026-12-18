@@ -29,7 +29,7 @@ fn four_edges(b:&BRepTopology,g:&BrepAag,id:TopologyId)->Option<Vec<TopologyId>>
 }
 fn half_circle(b:&BRepTopology,g:&BrepAag,id:TopologyId,axis:[f64;3],t:f64)->Option<ArcRim>{
     let e=g.edge(b,id)?;
-    let CurveGeometry::Circle{center,axis:a,radius}=&e.curve else{return None;};
+    let CurveGeometry::Circle{center,axis:a,radius, ..}=&e.curve else{return None;};
     let a=unit(a.0)?;
     if !parallel(a,axis)||e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]||
         !e.tolerance.is_finite()||e.tolerance<0.0||e.tolerance>t||
@@ -359,7 +359,7 @@ mod tests {
             for z in [0,3]{
                 let id=b.edge([0,end,z],[4,end,z]);
                 let e=b.b.edges.iter_mut().find(|e|e.id==id).unwrap();
-                e.curve=CurveGeometry::Circle{center:Point3([2.,f64::from(end),f64::from(z)]),axis:Direction3(n),radius:2.};
+                e.curve=CurveGeometry::Circle{center:Point3([2.,f64::from(end),f64::from(z)]),axis:Direction3(n),radius:2., ref_dir: None};
                 e.range=ParameterRange{start:0.,end:std::f64::consts::PI};
             }
         }
@@ -390,7 +390,7 @@ mod tests {
             for z in [0,3]{
                 let id=b.edge([0,end,z],[4,end,z]);
                 let e=b.b.edges.iter_mut().find(|e|e.id==id).unwrap();
-                e.curve=CurveGeometry::Circle{center:Point3([2.,f64::from(end),f64::from(z)]),axis:Direction3(n),radius:2.};
+                e.curve=CurveGeometry::Circle{center:Point3([2.,f64::from(end),f64::from(z)]),axis:Direction3(n),radius:2., ref_dir: None};
                 e.range=ParameterRange{start:0.,end:std::f64::consts::PI};
             }
         }

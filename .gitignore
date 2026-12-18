@@ -15,3 +15,6 @@
 
 # Throwaway diagnostics
 **/examples/diag*.rs
+
+# Generated batch-evaluation outputs (manifests and README are tracked)
+/tools/evaluation/results/
