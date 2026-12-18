@@ -94,6 +94,19 @@ python tools/evaluation/evaluate_features.py /path/to/AAGNet/data/pilot/evaluati
 `prepare_mfinstseg_batch.py` 会转换所有有效原始标签，并逐样本验证 STEP、标签、签名三件套：签名 schema/case_id/单位、连续面编号、面数、有限面积与重心、边数及对称邻接关系均须通过。缺失或格式错误的标签、STEP 或签名不会从计划中删除，而是在准备报告中分别列出；`complete_triplets` 只统计三件套均存在且标签/签名结构验证通过的样本。先用空 `class_map` 做端到端结构与面映射验证时，语义类别不会被自动猜测；正式准确率回归前，必须依据 MFInstSeg 类别定义和实际几何语义建立 `native_family -> mfinstseg:NN` 映射，并通过 `--class-map mapping.json` 提供。不要为了提高分数把未知类别强行映射。
 
 建议先用 100 个样本验证完整闭环，确认计划数、生成成功数、签名数、对齐成功数和评分覆盖率一致后，再扩大到 1,000 个及完整数据规模。每轮使用新的空输出目录；保存 generation-plan、batch-report、metrics 和失败清单作为同一轮验收证据。
+## 100 个真实样本：第一道数据完整性门槛
+
+第一轮固定为 100 个计划样本；未通过前不得扩大到 1,000 个。运行 `run_mfinstseg_generator.ps1 -NumSamples 100`，生成后先检查 `preparation-report.json`：`complete_triplets` 必须为 100，`complete_triplet_rate` 必须为 1.0。三件套指同一 case_id 的非空 STEP、有效原始标签和由原始 `faces_list` 采集且通过结构校验的独立签名 sidecar。失败样本留在 generation-plan 分母内。
+
+Rust 批量评测后运行 `evaluate_features.py`，报告分别给出：
+- `coverage.face_mapping_success_cases / planned_cases`：样本级独立面映射成功率；
+- `coverage.label_faces_mapped / label_faces_total`：面级映射覆盖率；
+- `coverage.face_mapping_full_coverage`：100 个样本均有可计数面数，且每个样本都完成全量一一映射；
+- `coverage.mapping_failures`：面映射失败样本及原因；
+- `coverage.failed_cases`：无法完成识别评分的样本。识别器尚未完整不应抹掉已成功的独立面映射证据。
+
+`acceptance_ready` 只在计划数恰好 100、三件套 100/100、样本级映射 100/100、面级映射 100% 且没有未知面数时为 true。该门槛只验收数据与映射完整性，不代表特征识别准确率达标；Precision/Recall/F1 等准确率仍单独报告。只有该门槛通过，才允许启动 1,000 样本阶段。
+
 ### 签名采集约束
 
 签名必须在 AAGNet `generate_shape()` 中由原始 `faces_list` 直接采集；不要从导出的 STEP 或 Drafton 的面遍历顺序反向生成标签签名。推荐使用上方补丁一次性接入，确保 STEP、原始标签与 sidecar 来自同一次生成。该辅助模块只运行于 AAGNet 的 PythonOCC 生成环境，不进入 Drafton Rust 编译或运行时依赖。
