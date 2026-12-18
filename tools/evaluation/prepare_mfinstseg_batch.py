@@ -33,7 +33,7 @@ def validate_signatures(data, case_id: str, expected_faces: int) -> None:
 
     adjacency = []
     for index, face in enumerate(faces):
-        if not isinstance(face, dict) or face.get("face_id") != index:
+        if not isinstance(face, dict) or type(face.get("face_id")) is not int or face["face_id"] != index:
             raise ValueError(f"signature face IDs must be contiguous at {index}")
         area = face.get("area_mm2")
         center = face.get("center_mm")
@@ -61,6 +61,8 @@ def validate_signatures(data, case_id: str, expected_faces: int) -> None:
             if type(shared_edges) is not int or shared_edges <= 0 or neighbour in row:
                 raise ValueError(f"invalid shared-edge count at face {index}")
             row[neighbour] = shared_edges
+        if sum(row.values()) > edge_count:
+            raise ValueError(f"shared-edge incidence exceeds edge count at face {index}")
         adjacency.append(row)
 
     for face_id, row in enumerate(adjacency):
