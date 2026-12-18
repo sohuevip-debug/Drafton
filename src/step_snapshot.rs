@@ -225,6 +225,7 @@ mod tests{
         assert!(brep.edges[0].is_topologically_degenerate());
         assert!(brep.edges[0].is_closed);
         assert_eq!(brep.wires[0].edge_uses.len(), 1);
+        assert!(BrepAag::index(&brep).is_ok());
     }
 
     #[test]
