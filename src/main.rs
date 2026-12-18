@@ -363,7 +363,7 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
     let mut ids=BTreeSet::new();let mut jobs=Vec::new();
     for c in cases{
         let id=c.get("case_id").and_then(|v|v.as_str()).ok_or("missing case_id")?;
-        if id.is_empty()||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')||!ids.insert(id){
+        if id.is_empty()||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')||!ids.insert(id.to_ascii_lowercase()){
             return Err("invalid or duplicate case_id".into());
         }
         let path=c.get("step").and_then(|v|v.as_str()).ok_or("missing step path")?;
@@ -374,6 +374,11 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
         jobs.push((id,base.join(path),reference));
     }
     std::fs::create_dir_all(output).map_err(|e|e.to_string())?;
+    // Require a fresh output directory so previous inventories or alignments
+    // cannot be mistaken for results of this run after an extraction failure.
+    if std::fs::read_dir(output).map_err(|e|e.to_string())?.next().is_some(){
+        return Err("evaluation output directory must be empty".into());
+    }
     let mut rows=Vec::new();let mut all_complete=true;
     for (id,path,reference) in jobs{
         let result=(||->Result<serde_json::Value,String>{
@@ -415,6 +420,7 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
         })();
         match result{
             Ok(mut export)=>{
+                let alignment_required=reference.is_some();
                 let mut alignment_file=None;let mut alignment_error=None;
                 if let Some(reference)=reference{
                     let alignment=(||->Result<serde_json::Value,String>{
@@ -434,17 +440,21 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
                     }
                 }
                 let file=format!("{id}.inventory.json");
-                let complete=export["complete"].as_bool()==Some(true);
+                let recognition_complete=export["complete"].as_bool()==Some(true);
+                let complete=recognition_complete&&(!alignment_required||alignment_file.is_some());
+                export["batch_case_complete"]=serde_json::json!(complete);
                 std::fs::write(output.join(&file),serde_json::to_vec_pretty(&export).map_err(|e|e.to_string())?)
                     .map_err(|e|e.to_string())?;
                 all_complete&=complete;
                 rows.push(serde_json::json!({"case_id":id,"inventory":file,"complete":complete,
+                    "recognition_complete":recognition_complete,"alignment_required":alignment_required,
                     "alignment":alignment_file,"alignment_error":alignment_error,
                     "dataset_face_alignment_verified":export["dataset_face_alignment_verified"]}));
             }
             Err(error)=>{
                 all_complete=false;
-                rows.push(serde_json::json!({"case_id":id,"complete":false,"error":error}));
+                rows.push(serde_json::json!({"case_id":id,"complete":false,"recognition_complete":false,
+                    "dataset_face_alignment_verified":false,"error":error}));
             }
         }
     }
