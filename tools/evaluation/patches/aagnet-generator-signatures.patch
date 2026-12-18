@@ -1,0 +1,36 @@
+diff --git a/dataset/main.py b/dataset/main.py
+index 0000000..0000000 100644
+--- a/dataset/main.py
++++ b/dataset/main.py
+@@
+ import occ_utils
+ import feature_creation
++from capture_mfinstseg_signatures import write_label_signatures
+@@
+         step_path = os.path.join(step_path, shape_name + '.step')
+         label_path = os.path.join(label_path, shape_name + '.json')
++        signature_path = os.path.join(dataset_dir, 'signatures', shape_name + '.json')
+         try:
+             save_shape(shape, step_path, seg_map)
+             save_label(shape_name, label_path, seg_label, relation_matrix, bottom_label)
++            # Use the exact same faces_list that produced seg/inst/bottom.
++            # This must happen before the worker releases the generated shape.
++            write_label_signatures(signature_path, shape_name, faces_list)
+         except Exception as e:
+             print('Fail to save:')
+             print(e)
++            # Keep STEP, labels and reference signatures as an all-or-nothing
++            # sample set. A partial sample must never enter the evaluation set.
++            for artifact in (step_path, label_path, signature_path):
++                if os.path.exists(artifact):
++                    os.remove(artifact)
+             continue
+@@
+     label_path = os.path.join(dataset_dir, 'labels')
++    signature_path = os.path.join(dataset_dir, 'signatures')
+     if not os.path.exists(step_path):
+         os.mkdir(step_path)
+     if not os.path.exists(label_path):
+         os.mkdir(label_path)
++    if not os.path.exists(signature_path):
++        os.mkdir(signature_path)
