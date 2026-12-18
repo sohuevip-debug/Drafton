@@ -103,7 +103,6 @@ if ($cases.Count -ne $NumSamples) {
 }
 
 $complete = 0
-$missing = [System.Collections.Generic.List[string]]::new()
 foreach ($case in $cases) {
     $caseId = [string]$case.case_id
     $stepPath = Join-Path $dataset ([string]$case.step)
@@ -113,8 +112,6 @@ foreach ($case in $cases) {
         (Test-Path $signaturePath -PathType Leaf) -and
         (Test-Path $labelPath -PathType Leaf)) {
         $complete++
-    } else {
-        $missing.Add($caseId)
     }
 }
 
