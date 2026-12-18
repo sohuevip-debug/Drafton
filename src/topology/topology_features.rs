@@ -394,6 +394,9 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
     let mut features = Vec::new();
     let faces: HashMap<_, _> = brep.faces.iter().map(|face| (face.id, face)).collect();
     let edge_adjacencies=graph.dihedrals();
+    // The graph's face domain is authoritative: partial AAG analysis must
+    // never emit topology features for faces excluded by strict validation.
+    let valid_face_ids:BTreeSet<_>=graph.components().keys().copied().collect();
 
     // Structural entities are first-class topology, not machining features.
     // Their related IDs are Face IDs so the UI can highlight the exact underlying geometry.
@@ -404,12 +407,17 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
     let mut vertex_faces = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
     for edge in &brep.edges {
         let incident_faces = graph.edge_faces(edge.id).to_vec();
+        if incident_faces.is_empty(){continue;}
         for vertex in &edge.vertices {
             vertex_edges.entry(*vertex).or_default().insert(edge.id);
             vertex_faces.entry(*vertex).or_default().extend(incident_faces.iter().copied());
         }
     }
     for vertex in &brep.vertices {
+        let related = vertex_faces.get(&vertex.id).map(|faces| faces.iter().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
+        if related.is_empty(){continue;}
+        let _ = related;
         let related = vertex_faces.get(&vertex.id).map(|faces| faces.iter().copied().collect())
             .unwrap_or_default();
         features.push(TopoGeomFeature {
@@ -426,7 +434,8 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         });
     }
     for shell in &brep.shells {
-        let mut related = shell.faces.clone();
+        let mut related:Vec<_> = shell.faces.iter().copied().filter(|id|valid_face_ids.contains(id)).collect();
+        if related.is_empty(){continue;}
         related.sort_unstable();
         related.dedup();
         features.push(TopoGeomFeature {
@@ -442,6 +451,8 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
             .filter_map(|id| shells_by_id.get(id))
             .flat_map(|shell| shell.faces.iter().copied())
             .collect::<Vec<_>>();
+        related.retain(|id|valid_face_ids.contains(id));
+        if related.is_empty(){continue;}
         related.sort_unstable();
         related.dedup();
         features.push(TopoGeomFeature {
@@ -460,6 +471,8 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
                 related.extend(shell.faces.iter().copied());
             }
         }
+        related.retain(|id|valid_face_ids.contains(id));
+        if related.is_empty(){continue;}
         related.sort_unstable();
         related.dedup();
         features.push(TopoGeomFeature {
@@ -492,6 +505,8 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
                 related.extend(shell.faces.iter().copied());
             }
         }
+        related.retain(|id|valid_face_ids.contains(id));
+        if related.is_empty(){continue;}
         related.sort_unstable();
         related.dedup();
         features.push(TopoGeomFeature {
@@ -521,6 +536,8 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
                 }
             }
         }
+        related.retain(|id|valid_face_ids.contains(id));
+        if related.is_empty(){continue;}
         related.sort_unstable();
         related.dedup();
         features.push(TopoGeomFeature {
@@ -536,6 +553,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
     }
 
     for face in &brep.faces {
+        if !valid_face_ids.contains(&face.id){continue;}
         let kind = face_surface_kind(&face.surface);
         let detail = match &face.surface {
             SurfaceGeometry::Cylinder { radius, .. } => format!("半径 {:.6}；Wire {}；周期 U={} V={}", radius, face.wires.len(), face.u_periodic, face.v_periodic),
@@ -552,6 +570,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
     }
 
     for edge in &brep.edges {
+        if graph.edge_faces(edge.id).is_empty(){continue;}
         let kind = curve_kind(&edge.curve);
         let detail = match &edge.curve {
             CurveGeometry::Circle { radius, .. } => format!("半径 {:.6}；闭合={}；端点数={}", radius, edge.is_closed, edge.vertices.len()),
@@ -566,6 +585,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
     }
 
     for boundary_loop in &brep.loops {
+        if !valid_face_ids.contains(&boundary_loop.face){continue;}
         let kind = if !boundary_loop.is_closed {
             TopoGeomFeatureKind::OpenLoop
         } else {
@@ -584,11 +604,13 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
 
     let mut wire_faces = BTreeMap::<TopologyId, BTreeSet<TopologyId>>::new();
     for face in &brep.faces {
+        if !valid_face_ids.contains(&face.id){continue;}
         for wire_id in &face.wires {
             wire_faces.entry(*wire_id).or_default().insert(face.id);
         }
     }
     for wire in &brep.wires {
+        if !wire_faces.contains_key(&wire.id){continue;}
         let kind = if wire.is_closed { TopoGeomFeatureKind::ClosedWire } else { TopoGeomFeatureKind::OpenWire };
         let edge_count = if wire.edge_uses.is_empty() { wire.edges.len() } else { wire.edge_uses.len() };
         features.push(TopoGeomFeature {
@@ -665,7 +687,8 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
             for j in (i + 1)..brep.faces.len() {
                 let first_id = brep.faces[i].id;
                 let second_id = brep.faces[j].id;
-                if face_components.get(&first_id) != face_components.get(&second_id) { continue; }
+                let (Some(component_a),Some(component_b))=(face_components.get(&first_id),face_components.get(&second_id))else{continue;};
+                if component_a != component_b { continue; }
                 let (id_a, id_b) = if first_id <= second_id {
                     (first_id, second_id)
                 } else {
@@ -701,7 +724,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
     let transition_vertices:HashMap<_,_>=brep.vertices.iter().map(|v|(v.id,v)).collect();
     let mut straight_transitions=Vec::new();
     for face in &brep.faces {
-        if ambiguous_transition_faces.contains(&face.id)||!face.tolerance.is_finite()||face.tolerance<0.0{continue;}
+        if !valid_face_ids.contains(&face.id)||ambiguous_transition_faces.contains(&face.id)||!face.tolerance.is_finite()||face.tolerance<0.0{continue;}
         let Some(boundaries)=transition_boundaries.get(&face.id) else{continue;};
         let smooth: BTreeMap<_,_>=boundaries.iter()
             .filter(|(_,edges)|!edges.is_empty()&&edges.iter().all(|e|edge_adjacencies.get(e)==Some(&crate::topology::EdgeAdjacencyKind::Smooth)))
