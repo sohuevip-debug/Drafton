@@ -634,7 +634,7 @@ fn verify_round_recess(brep:&BRepTopology,graph:&BrepAag,id:TopologyId,index:usi
         let outward=groove.axis.map(|v|if e==0{-v}else{v});
         let matching:Vec<_>=(0..2).filter(|&j|{
             let shaft_out=s.segment.axis.map(|v|if j==0{-v}else{v});
-            norm(sub(endpoint(&s.segment,j),groove.endpoint(e)))<=t&&dot(outward,shaft_out)<-1.0+1.0e-8
+            norm(sub(endpoint(&s.segment,j),groove.endpoint(e)))<=t&&dot(outward,shaft_out)< -1.0+1.0e-8
         }).collect();
         if matching.len()!=1{return None;}
         hosts[e]=Some(i);
@@ -710,7 +710,7 @@ fn verify_external_frustum(brep:&BRepTopology,graph:&BrepAag,id:TopologyId,index
             let cone_out=cone.axis.map(|v|if e==0{-v}else{v});
             let ends:Vec<_>=(0..2).filter(|&j|{
                 let shaft_out=s.segment.axis.map(|v|if j==0{-v}else{v});
-                norm(sub(endpoint(&s.segment,j),cone.endpoint(e)))<=t&&dot(cone_out,shaft_out)<-1.0+1.0e-8
+                norm(sub(endpoint(&s.segment,j),cone.endpoint(e)))<=t&&dot(cone_out,shaft_out)< -1.0+1.0e-8
             }).collect();
             if ends.len()!=1{return None;}
             shaft_ends[e]=Some((i,ends[0]));
