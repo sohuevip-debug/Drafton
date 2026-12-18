@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap,BTreeSet};
 use cad_ir::topology::{BRepTopology,CurveGeometry,TopologyId};
 use crate::topology::brep_aag::{BrepAag,AnalyticSurface,EdgeTopology};
-use crate::machining::feature_instances::{Inventory,Family,RelationKind};
+use crate::machining::feature_instances::{Inventory,Family,RelationKind,Disposition};
 use serde_json::Value;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 enum BoreKind{Through,Blind}
@@ -69,7 +69,7 @@ fn holes(brep:&BRepTopology,g:&BrepAag,inv:&Inventory,scale:f64)->Vec<Hole>{
     }
     let mut out=Vec::new();
     for (i,v) in inv.instances.iter().enumerate(){
-        if blocked.contains(&i)||v.inconsistent_duplicate||v.key.family!=Family::BoreWall||v.key.defining.len()!=1{continue;}
+        if inv.resolution.as_ref().and_then(|r|r.dispositions.get(i))!=Some(&Disposition::PrimaryCandidate)||blocked.contains(&i)||v.inconsistent_duplicate||v.key.family!=Family::BoreWall||v.key.defining.len()!=1{continue;}
         let p=&v.parameters;
         if p.get("interior_clear_sampled").and_then(Value::as_bool)!=Some(true){continue;}
         let kind=match p.get("bore_kind").and_then(Value::as_str){Some("through")=>BoreKind::Through,Some("flat_blind")=>BoreKind::Blind,_=>continue};
@@ -160,7 +160,9 @@ fn layout(points:&[[f64;3]],normal:[f64;3],diameter:f64,tol:f64)->Option<Layout>
     Some(Layout::Circular{center:add(origin,c),pitch_circle_diameter:2.0*radius,angle_deg:step.to_degrees()})
 }
 pub fn recognize(brep:&BRepTopology,g:&BrepAag,inv:&Inventory,scale:f64)->Patterns{
-    let mut out=Patterns{complete:inv.relations_complete,..Patterns::default()};
+    let complete=inv.producers_complete&&inv.relations_complete&&inv.resolution.as_ref().is_some_and(|r|r.complete&&r.dispositions.len()==inv.instances.len());
+    if !complete{return Patterns::default();}
+    let mut out=Patterns{complete:true,..Patterns::default()};
     let holes=holes(brep,g,inv,scale);
     let mut hosts=BTreeMap::<(TopologyId,TopologyId,BoreKind),Vec<Hole>>::new();
     for h in holes{hosts.entry((h.solid,h.host,h.kind)).or_default().push(h);}
@@ -242,13 +244,19 @@ mod tests{
         let mut brep=BRepTopology{vertices:Vec::new(),edges,wires,faces,loops:Vec::new(),coedges:Vec::new(),
             shells:vec![BRepShell{id:TopologyId(90),faces:[1,2,3,20,21].into_iter().map(TopologyId).collect(),is_closed:true}],
             solids:vec![BRepSolid{id:TopologyId(91),shells:vec![TopologyId(90)]}],regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()};
-        let mut inv=Inventory{instances,relations_complete:true,..Inventory::default()};
+        let mut inv=Inventory{instances,relations_complete:true,producers_complete:true,..Inventory::default()};
+        inv.resolution=Some(crate::machining::feature_instances::resolve(&inv,500_000));
         let check=|b:&BRepTopology,i:&Inventory|recognize(b,&BrepAag::index(b).unwrap(),i,1.);
         let found=check(&brep,&inv);
         assert_eq!(found.groups.len(),1);assert_eq!(found.groups[0].members,vec![0,1,2]);
         inv.relations.push(Relation{a:0,b:1,kind:RelationKind::UnresolvedOverlap,shared:vec![]});
         assert!(check(&brep,&inv).groups.is_empty());
         inv.relations.clear();
+        inv.resolution=Some(crate::machining::feature_instances::resolve(&inv,500_000));
+        inv.producers_complete=false;
+        assert!(!check(&brep,&inv).complete);
+        assert!(check(&brep,&inv).groups.is_empty());
+        inv.producers_complete=true;
         brep.faces[3].wire_roles[0]=WireRole::Outer;
         brep.faces[4].wire_roles[0]=WireRole::Outer;
         assert!(check(&brep,&inv).groups.is_empty());
