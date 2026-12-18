@@ -2878,13 +2878,6 @@ impl MyCadApp {
             self.status = self.feature_status.clone();
             return;
         }
-        if self.models.len() != 1 {
-            self.feature_status = "直接打开的 STEP 包含多个独立构件；请使用“导入”走 CAD-IR Definition/Occurrence 路线。".into();
-            self.status = self.feature_status.clone();
-            self.log(self.feature_status.clone());
-            return;
-        }
-
         self.feature_results.clear();
         self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
@@ -2915,13 +2908,14 @@ impl MyCadApp {
                     let mut file = File::open(&path).map_err(|error| format!("STEP 文件打开失败：{error}"))?;
                     let mut assembly = Solid::read_step_assembly(&mut file)
                         .map_err(|error| format!("OCCT STEP B-Rep 读取失败：{error:?}"))?;
-                    if assembly.solids.len() != 1 {
-                        return Err(format!("直接 STEP 分析要求一个独立 Solid，实际读取到 {} 个；请通过 CAD-IR 导入装配体。", assembly.solids.len()));
+                    if assembly.solids.is_empty() {
+                        return Err("STEP 中没有可用的原生 B-Rep Solid".into());
                     }
-                    let (_, solid) = assembly.solids.pop().ok_or("STEP 中没有可用 Solid")?;
+                    for (solid_index, (_, solid)) in assembly.solids.into_iter().enumerate() {
+                        let solid_result = (|| -> Result<(), String> {
                     let snapshot = step_snapshot::extract(&solid)
                         .map_err(|error| format!("原生拓扑快照提取失败：{error}"))?;
-                    let geometry_id = cad_ir::GeometryId(1);
+                    let geometry_id = cad_ir::GeometryId(solid_index as u64 + 1);
                     let brep = &snapshot.brep;
                     let mut graph = brep_aag::BrepAag::index(brep)
                         .map_err(|error| format!("B-Rep AAG 构建失败：{error}"))?;
@@ -3034,6 +3028,12 @@ impl MyCadApp {
                         rejected_candidate_count: rejected_count,
                         recognizer_failure_count: failure_count,
                     });
+                            Ok(())
+                        })();
+                        if let Err(error) = solid_result {
+                            diagnostics.push(format!("STEP 第 {} 个 Solid 原生 B-Rep 分析失败：{error}", solid_index + 1));
+                        }
+                    }
                     Ok(())
                 })();
 
