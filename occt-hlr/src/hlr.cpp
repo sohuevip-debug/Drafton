@@ -76,13 +76,23 @@ rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> paylo
         if(!sx.More())throw std::runtime_error("Missing solid");
         const TopoDS_Solid solid=TopoDS::Solid(sx.Current());sx.Next();
         if(sx.More()||!BRepCheck_Analyzer(solid).IsValid())throw std::runtime_error("Expected one valid solid");
-        TopExp_Explorer sh(solid,TopAbs_SHELL);
-        if(!sh.More()||!sh.Current().Closed())throw std::runtime_error("Missing closed shell");
-        sh.Next();if(sh.More())throw std::runtime_error("Multiple shells unsupported");
-        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> vs,es,fs;
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> vs,es,fs,ss;
         TopExp::MapShapes(solid,TopAbs_VERTEX,vs);
         TopExp::MapShapes(solid,TopAbs_EDGE,es);
         TopExp::MapShapes(solid,TopAbs_FACE,fs);
+        TopExp::MapShapes(solid,TopAbs_SHELL,ss);
+        if(ss.Extent()==0)throw std::runtime_error("Missing shell");
+        std::vector<int> face_shell(fs.Extent()+1,0);
+        for(int si=1;si<=ss.Extent();++si){
+            const auto shell=TopoDS::Shell(ss(si));
+            if(!shell.Closed())throw std::runtime_error("Open shell in solid");
+            for(TopExp_Explorer fx(shell,TopAbs_FACE);fx.More();fx.Next()){
+                const int fi=fs.FindIndex(fx.Current());
+                if(fi<=0||face_shell[fi]!=0)throw std::runtime_error("Invalid or ambiguous face shell membership");
+                face_shell[fi]=si;
+            }
+        }
+        for(int fi=1;fi<=fs.Extent();++fi)if(face_shell[fi]==0)throw std::runtime_error("Face without shell membership");
         rust::Vec<double> out;
         auto put=[&](double v){if(!std::isfinite(v))throw std::runtime_error("Nonfinite topology snapshot");out.push_back(v);};
         auto point=[&](const gp_Pnt& p){put(p.X());put(p.Y());put(p.Z());};
@@ -91,7 +101,7 @@ rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> paylo
             if(o!=TopAbs_FORWARD&&o!=TopAbs_REVERSED)throw std::runtime_error("Unsupported topology orientation");
             put(o==TopAbs_FORWARD?0:1);
         };
-        put(1);put(vs.Extent());put(es.Extent());put(fs.Extent());
+        put(2);put(vs.Extent());put(es.Extent());put(fs.Extent());put(ss.Extent());
         for(int i=1;i<=vs.Extent();++i){
             const auto v=TopoDS::Vertex(vs(i));point(BRep_Tool::Pnt(v));put(BRep_Tool::Tolerance(v));
         }
@@ -122,7 +132,9 @@ rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> paylo
             if(v2.IsNull())v2=v1;
             put(vs.FindIndex(v1));put(vs.FindIndex(v2));
         }
+        for(int si=1;si<=ss.Extent();++si)put(TopoDS::Shell(ss(si)).Closed()?1:0);
         for(int i=1;i<=fs.Extent();++i){
+            put(face_shell[i]);
             const auto f=TopoDS::Face(fs(i));BRepAdaptor_Surface a(f);
             int kind=0;gp_Pnt o;gp_Dir d(0,0,1);double p1=0,p2=0;
             switch(a.GetType()){
