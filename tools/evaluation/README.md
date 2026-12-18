@@ -51,6 +51,43 @@ cargo run --release --bin drafton -- --evaluate-batch batch.json output
 ```
 示例数值仅展示格式。neighbours 是 [标签面编号,共享边数]；包含全部面（包括背景面），编号从 0 连续。严格按几何签名及共享边邻接进行候选消解；对称歧义、缺失或超限一律拒绝，不使用类别或底面答案。成功输出 sample01.alignment.json；失败写入报告且返回非零退出码。已提供生成器侧独立签名采集辅助函数，尚未完成真实数据集回归。
 
+### 可复现的生成器闭环与整批评测
+
+生成器补丁针对 AAGNet `dataset/main.py` 当前上游版本（导入区和 `generate_shape()` 保存段按源文件上下文匹配）。先在 AAGNet 仓库根目录执行：
+
+```sh
+cp /path/to/Drafton/tools/evaluation/capture_mfinstseg_signatures.py dataset/
+git apply /path/to/Drafton/tools/evaluation/patches/aagnet-generator-signatures.patch
+```
+
+补丁会：
+- 在生成器中对同一个 `faces_list` 采集标签面独立几何签名；
+- 为每个计划样本保留 STEP、标签和签名 sidecar 三件套；
+- 写出包含全部计划 case（包括最终生成失败样本）的 `generation-plan.json`；
+- 固定随机种子并允许通过环境变量配置 pilot 样本量、数据目录和 worker 数；
+- 拒绝非空输出目录，避免旧文件混入本轮结果。
+
+Windows PowerShell 的小批量试跑示例：
+
+```powershell
+$env:MFINSTSEG_DATASET_DIR = "data\pilot"
+$env:MFINSTSEG_NUM_SAMPLES = "100"
+$env:MFINSTSEG_NUM_WORKERS = "1"
+$env:MFINSTSEG_SEED = "20261218"
+python dataset/main.py
+```
+
+完成生成后，在 Drafton 仓库中准备真值与评测清单：
+
+```sh
+python tools/evaluation/prepare_mfinstseg_batch.py /path/to/AAGNet/data/pilot
+cargo run --release --bin drafton -- --evaluate-batch /path/to/AAGNet/data/pilot/generation-plan.json /path/to/AAGNet/data/pilot/results
+python tools/evaluation/evaluate_features.py /path/to/AAGNet/data/pilot/evaluation-manifest.json --batch-report /path/to/AAGNet/data/pilot/results/batch-report.json --output /path/to/AAGNet/data/pilot/results/metrics.json
+```
+
+`prepare_mfinstseg_batch.py` 会转换所有已成功生成的原始标签；缺失标签不会从计划中删除，而是在 coverage 统计中作为失败样本。先用空 `class_map` 做端到端结构与面映射验证时，语义类别不会被自动猜测；正式准确率回归前，必须依据 MFInstSeg 类别定义和实际几何语义建立 `native_family -> mfinstseg:NN` 映射，并通过 `--class-map mapping.json` 提供。不要为了提高分数把未知类别强行映射。
+
+建议先用 100 个样本验证完整闭环，确认计划数、生成成功数、签名数、对齐成功数和评分覆盖率一致后，再扩大到 1,000 个及完整数据规模。每轮使用新的空输出目录；保存 generation-plan、batch-report、metrics 和失败清单作为同一轮验收证据。
 ### 生成器侧独立签名采集
 
 在原版 AAGNet 的 dataset/main.py 中，使用 generate_shape 内实际用于生成 seg、inst、bottom 的同一个 faces_list，在 STEP 导出之前调用：
