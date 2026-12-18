@@ -49,4 +49,15 @@ cargo run --release --bin drafton -- --evaluate-batch batch.json output
 ```json
 {"schema":"drafton.label-face-signatures.v1","case_id":"sample01","units":"mm","faces":[{"face_id":0,"area_mm2":4,"center_mm":[1,2,3],"surface_kind":"plane","edge_count":4,"neighbours":[[1,1]]},{"face_id":1,"area_mm2":4,"center_mm":[2,2,3],"surface_kind":"plane","edge_count":4,"neighbours":[[0,1]]}]}
 ```
-示例数值仅展示格式。neighbours 是 [标签面编号,共享边数]；包含全部面（包括背景面），编号从 0 连续。严格按几何签名及共享边邻接进行候选消解；对称歧义、缺失或超限一律拒绝，不使用类别或底面答案。成功输出 sample01.alignment.json；失败写入报告且返回非零退出码。尚未实现从 MFInstSeg 原始遍历自动生成独立参考签名，也未完成真实数据集回归。
+示例数值仅展示格式。neighbours 是 [标签面编号,共享边数]；包含全部面（包括背景面），编号从 0 连续。严格按几何签名及共享边邻接进行候选消解；对称歧义、缺失或超限一律拒绝，不使用类别或底面答案。成功输出 sample01.alignment.json；失败写入报告且返回非零退出码。已提供生成器侧独立签名采集辅助函数，尚未完成真实数据集回归。
+
+### 生成器侧独立签名采集
+
+在原版 AAGNet 的 dataset/main.py 中，使用 generate_shape 内实际用于生成 seg、inst、bottom 的同一个 faces_list，在 STEP 导出之前调用：
+
+```python
+from capture_mfinstseg_signatures import write_label_signatures
+write_label_signatures(signature_path, str(f_name), faces_list)
+```
+
+将 tools/evaluation/capture_mfinstseg_signatures.py 放入原生成器可导入的路径；signature_path 由调用方设为新 sidecar 文件路径。仅用于评估，不参与 Drafton 编译，不增加 Drafton 依赖。使用 PythonOCC 与原生成器相同的几何环境；按原标签顺序采集面积、重心、曲面类型和真实共享边计数，禁止使用类别或底面信息推断映射。须保持同一生成样本的 STEP、标签与 sidecar 成套保存。旧数据集只有 STEP 和标签时，不能据此补造原始签名；仍需要独立编号证据。批量输出目录必须为空，避免旧库存及对齐文件污染当前运行。
