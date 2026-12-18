@@ -129,7 +129,7 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Candidate>
     if owned.len()!=3+arc_count||openings.iter().flatten().any(|id|owned.contains(id)){return None;}
     let first=rectangle(b,g,c.walls[0],o,[y,f.normal],t)?;
     let z=if near(first.bounds[1][0],0.,t)&&first.bounds[1][1]>100.*t{f.normal}
-        else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]<-100.*t{mul(f.normal,-1.)}else{return None;};
+        else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]< -100.*t{mul(f.normal,-1.)}else{return None;};
     let depth=first.bounds[1][1]-first.bounds[1][0];
     if !depth.is_finite()||depth<=100.*t||t>=depth*0.005{return None;}
     let mut vertical=[[TopologyId(0);2];2];let mut upper=Vec::new();let mut host=None;
