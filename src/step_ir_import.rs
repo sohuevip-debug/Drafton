@@ -19,8 +19,8 @@ fn tessellated_mesh(solid: &Solid) -> Result<TriangleMesh, String> {
     // for the initial viewport mesh and dominated STEP open time on large files.
     // Keep exact B-Rep untouched; use a display-only tessellation tolerance.
     let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation {
-        deflection_linear: 0.05,
-        deflection_angular: 0.20,
+        deflection_linear: 0.20,
+        deflection_angular: 0.35,
         relative_linear: true,
     }).map_err(|error| format!("OCCT STEP tessellation failed: {error:?}"))?;
     let indices = mesh.indices.iter().map(|index| u32::try_from(*index)
