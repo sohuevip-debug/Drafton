@@ -22,7 +22,7 @@ alignment.json 示例：
 {"schema":"drafton.face-alignment.v1","case_id":"sample01","geometry_id":1,"pairs":[[10,0],[20,1],[30,2]]}
 ```
 
-以上数字仅为示例，必须与实际导出、真实标签和独立核对后的面映射一致。所有面（含背景）必须一一对应。禁止假设 CAD-IR source_index 等于数据集 STEP 面索引。已支持 MFInstSeg 原始标注转换；尚无自动几何面映射或批量 STEP 识别入口。class_map 由实际标签语义确定，不预设孔壁等于任意数据集孔类；未映射预测计入独立类别及 FP。
+以上数字仅为示例，必须与实际导出、真实标签和独立核对后的面映射一致。所有面（含背景）必须一一对应。禁止假设 CAD-IR source_index 等于数据集 STEP 面索引。已支持 MFInstSeg 原始标注转换、Rust 批量 STEP 识别及独立签名几何对齐。class_map 由实际标签语义确定，不预设孔壁等于任意数据集孔类；未映射预测计入独立类别及 FP。
 
 raw 统计全部实例，primary 只统计无冲突、非局部、独立几何候选；排除数量单独记录。匹配使用同类面集合 IoU 阈值和最大基数一对一匹配（确定性 IoU 优先遍历，非全局最大 IoU 权重）。报告实例 TP/FP/FN、Precision/Recall/F1、逐类面集合 IoU、匹配及误漏识别的面 ID，跨模型总体指标按实例微平均。空分母为 null。默认拒绝未完成搜索的库存；显式 override 只用于诊断，不作为验收。底面及语义标签完整时另报底面 IoU、Precision/Recall/F1、准确率和语义混淆矩阵；并非官方 MFInstSeg 全套指标。
 
@@ -61,3 +61,9 @@ write_label_signatures(signature_path, str(f_name), faces_list)
 ```
 
 将 tools/evaluation/capture_mfinstseg_signatures.py 放入原生成器可导入的路径；signature_path 由调用方设为新 sidecar 文件路径。仅用于评估，不参与 Drafton 编译，不增加 Drafton 依赖。使用 PythonOCC 与原生成器相同的几何环境；按原标签顺序采集面积、重心、曲面类型和真实共享边计数，禁止使用类别或底面信息推断映射。须保持同一生成样本的 STEP、标签与 sidecar 成套保存。旧数据集只有 STEP 和标签时，不能据此补造原始签名；仍需要独立编号证据。批量输出目录必须为空，避免旧库存及对齐文件污染当前运行。
+
+### 联合验证与逐类汇总
+
+MFInstSeg 评分必须使用本版 Rust 批量入口生成的 inventory 与对应 alignment：inventory 内的 dataset_face_alignment_verified 必须为 true，内嵌 dataset_face_alignment 必须与独立 alignment 文件完全一致，case_id 必须与真值一致。仅提供一个编号双射不足以验收。旧版库存须重新导出；普通人工标注评分仍可使用独立人工核对的映射。batch_case_complete 为 false 时默认拒绝，--allow-incomplete 仅用于诊断，不能绕过 MFInstSeg 对齐核验。
+
+总报告新增 per_class：按类别跨样本累加 TP/FP/FN、面交集/并集，计算微平均 Precision/Recall/F1 和面 IoU；represented_cases 为该类在预测或真值中出现的样本数，evaluated_cases 为实际评分样本总数。此总数不是原始数据集覆盖率；完整数据集验收必须另行核对批量报告中的全部计划样本及失败样本，不得只选成功库存。
