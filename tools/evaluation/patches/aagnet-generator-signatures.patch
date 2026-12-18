@@ -2,6 +2,12 @@ diff --git a/dataset/main.py b/dataset/main.py
 index ff79f592..00000000 100644
 --- a/dataset/main.py
 +++ b/dataset/main.py
+@@ -7,4 +7,5 @@
+ import random
++import json
+ import os
+ import gc
+ import pickle
 @@ -29,5 +29,6 @@ from OCC.Extend.DataExchange import STEPControl_Writer
  import Utils.occ_utils as occ_utils
  import feature_creation
@@ -28,7 +34,18 @@ index ff79f592..00000000 100644
 +                if os.path.exists(artifact):
 +                    os.remove(artifact)
              continue
-@@ -187,10 +187,14 @@
+@@ -228,3 +228,6 @@
+         file_name = now_time + '_' + str(idx)
+         combos.append((file_name, combo))
+ 
++    plan = {"cases": [{"case_id": name, "step": os.path.join("steps", name + ".step"),
++                       "face_signatures": os.path.join("signatures", name + ".json")} for name, _ in combos]}
++    with open(os.path.join(dataset_dir, "generation-plan.json"), "w", encoding="utf-8") as plan_file:
++        json.dump(plan, plan_file, indent=2)
++        plan_file.write("\n")
++
+     if num_workers == 1:
+@@ -187,10 +190,14 @@
 -    dataset_scale = 'large' # or large
 +    dataset_scale = os.environ.get('MFINSTSEG_DATASET_SCALE', 'large')
      num_features = 24 # for large dataset, use full classes
