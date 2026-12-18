@@ -127,6 +127,8 @@ pub struct BrepAag {
     source:DihedralSource,
 }
 impl BrepAag {
+    /// Builds the strict AAG for the complete source B-Rep.
+    /// Invalid source topology is never repaired or silently downgraded.
     pub fn build(brep:&BRepTopology)->Result<Self,String>{
         if brep.faces.is_empty() || brep.edges.is_empty(){
             return Err("B-Rep has no usable Face/Edge topology".into());
@@ -188,6 +190,153 @@ impl BrepAag {
         }
         Self::index(brep)
     }
+    /// Builds a partial AAG by isolating faces implicated by strict validation
+    /// errors. The source B-Rep is never mutated. Face/Edge IDs and original
+    /// face indices are retained so downstream geometric analysis can trace
+    /// every result to the source document. Machining recognition must remain
+    /// disabled whenever this report contains exclusions.
+    pub fn build_isolated_components(
+        brep:&BRepTopology,
+    )->Result<(Self,Vec<String>),String>{
+        let errors=brep.validate_for_topology_analysis().err().unwrap_or_default();
+        if errors.is_empty(){return Self::build(brep).map(|graph|(graph,Vec::new()));}
+
+        let mut excluded=BTreeSet::<TopologyId>::new();
+        let mut diagnostics=Vec::new();
+        let mut global_blocker=false;
+        let edge_faces:BTreeMap<_,BTreeSet<_>>=brep.edge_face_uses().into_iter()
+            .fold(BTreeMap::new(),|mut map,use_|{map.entry(use_.edge).or_insert_with(BTreeSet::new).insert(use_.face);map});
+        let faces_for_edge=|edge:TopologyId|edge_faces.get(&edge).cloned().unwrap_or_default();
+        for error in &errors{
+            let mut affected=BTreeSet::new();
+            match error{
+                cad_ir::topology::TopologyError::InvalidLoop(id)
+                |cad_ir::topology::TopologyError::DiscontinuousLoop(id)=>{
+                    if let Some(item)=brep.loops.iter().find(|item|item.id==*id){affected.insert(item.face);}
+                }
+                cad_ir::topology::TopologyError::InvalidCoedge(id)=>{
+                    for item in &brep.loops{
+                        if item.coedges.contains(id){affected.insert(item.face);}
+                    }
+                }
+                cad_ir::topology::TopologyError::InvalidWire(id)=>{
+                    for face in &brep.faces{if face.wires.contains(id){affected.insert(face.id);}}
+                }
+                cad_ir::topology::TopologyError::InvalidEdge(id)=>{
+                    affected.extend(faces_for_edge(*id));
+                }
+                cad_ir::topology::TopologyError::InvalidVertex(id)=>{
+                    for edge in &brep.edges{if edge.vertices.contains(id){affected.extend(faces_for_edge(edge.id));}}
+                }
+                cad_ir::topology::TopologyError::InvalidFace(id)=>{affected.insert(*id);}
+                cad_ir::topology::TopologyError::InvalidShell(id)=>{
+                    if let Some(shell)=brep.shells.iter().find(|item|item.id==*id){affected.extend(shell.faces.iter().copied());}
+                }
+                cad_ir::topology::TopologyError::InvalidSolid(id)=>{
+                    if let Some(solid)=brep.solids.iter().find(|item|item.id==*id){
+                        for shell_id in &solid.shells{if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}}
+                    }
+                }
+                cad_ir::topology::TopologyError::InvalidRegion(id)=>{
+                    if let Some(region)=brep.regions.iter().find(|item|item.id==*id){
+                        for shell_id in std::iter::once(&region.outer_shell).chain(region.void_shells.iter()){
+                            if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}
+                        }
+                    }
+                }
+                cad_ir::topology::TopologyError::InvalidBody(id)=>{
+                    if let Some(body)=brep.bodies.iter().find(|item|item.id==*id){
+                        for region_id in &body.regions{if let Some(region)=brep.regions.iter().find(|r|r.id==*region_id){
+                            for shell_id in std::iter::once(&region.outer_shell).chain(region.void_shells.iter()){
+                                if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}
+                            }
+                        }}
+                        for shell_id in &body.shells{if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}}
+                    }
+                }
+                cad_ir::topology::TopologyError::InvalidCompound(id)=>{
+                    if let Some(compound)=brep.compounds.iter().find(|item|item.id==*id){
+                        affected.extend(compound.faces.iter().copied());
+                        for shell_id in &compound.shells{if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}}
+                        for solid_id in &compound.solids{if let Some(solid)=brep.solids.iter().find(|s|s.id==*solid_id){
+                            for shell_id in &solid.shells{if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}}
+                        }}
+                    }
+                }
+                cad_ir::topology::TopologyError::DuplicateId(_)
+                |cad_ir::topology::TopologyError::InvalidParametricTolerance=>{global_blocker=true;}
+            }
+            affected.retain(|id|brep.faces.iter().any(|face|face.id==*id));
+            if affected.is_empty() && !matches!(error,
+                cad_ir::topology::TopologyError::InvalidShell(_)
+                |cad_ir::topology::TopologyError::InvalidSolid(_)
+                |cad_ir::topology::TopologyError::InvalidRegion(_)
+                |cad_ir::topology::TopologyError::InvalidBody(_)
+                |cad_ir::topology::TopologyError::InvalidCompound(_)){
+                global_blocker=true;
+            }
+            excluded.extend(affected);
+        }
+        if global_blocker{
+            return Err(format!("B-Rep contains non-local topology errors that cannot be safely isolated; strict errors: {}",errors.len()));
+        }
+        let valid_faces:BTreeSet<_>=brep.faces.iter().map(|face|face.id)
+            .filter(|id|!excluded.contains(id)).collect();
+        if valid_faces.is_empty(){
+            return Err(format!("all {} faces are implicated by {} strict topology errors",brep.faces.len(),errors.len()));
+        }
+
+        let mut partial=brep.clone();
+        partial.faces.retain(|face|valid_faces.contains(&face.id));
+        partial.loops.retain(|item|valid_faces.contains(&item.face));
+        let retained_coedges:BTreeSet<_>=partial.loops.iter().flat_map(|item|item.coedges.iter().copied()).collect();
+        partial.coedges.retain(|item|retained_coedges.contains(&item.id));
+        for shell in &mut partial.shells{
+            let original=shell.faces.len();
+            shell.faces.retain(|id|valid_faces.contains(id));
+            if shell.faces.len()!=original{shell.is_closed=false;}
+        }
+        partial.shells.retain(|shell|!shell.faces.is_empty());
+        // Volume ownership cannot be asserted after cutting away a defective
+        // face. Preserve source shell identity, but do not claim a valid solid.
+        partial.solids.clear();
+        partial.regions.clear();
+        partial.bodies.clear();
+        partial.compounds.clear();
+
+        let mut graph=Self::index(&partial)?;
+        graph.face_indices=brep.faces.iter().enumerate()
+            .filter_map(|(index,face)|valid_faces.contains(&face.id).then_some((face.id,index)))
+            .collect();
+        // Connected components are computed from all shared-edge incidences,
+        // not only reliable manifold arcs. A bad/non-manifold edge still joins
+        // its incident faces for fault-isolation accounting.
+        let mut connectivity:BTreeMap<TopologyId,BTreeSet<TopologyId>>=
+            valid_faces.iter().map(|id|(*id,BTreeSet::new())).collect();
+        for edge in graph.edges.values(){
+            let faces:Vec<_>=edge.faces.iter().copied().filter(|id|valid_faces.contains(id)).collect();
+            for &a in &faces{for &b in &faces{if a!=b{connectivity.get_mut(&a).unwrap().insert(b);}}}
+        }
+        graph.components.clear();
+        let mut component=0usize;
+        for &start in &valid_faces{
+            if graph.components.contains_key(&start){continue;}
+            let mut stack=vec![start];
+            while let Some(id)=stack.pop(){
+                if graph.components.contains_key(&id){continue;}
+                graph.components.insert(id,component);
+                stack.extend(connectivity.get(&id).into_iter().flatten().copied());
+            }
+            component+=1;
+        }
+        diagnostics.push(format!(
+            "Strict topology validation found {} errors; isolated {} invalid Face(s), retained {} valid Face(s) in {} connected component(s).",
+            errors.len(),excluded.len(),valid_faces.len(),component
+        ));
+        for error in &errors{diagnostics.push(format!("strict topology error: {error:?}"));}
+        Ok((graph,diagnostics))
+    }
+
     // Kept separate for legacy unit fixtures and callers that already validated.
     pub(crate) fn index(brep:&BRepTopology)->Result<Self,String>{
         let face_indices:HashMap<_,_>=brep.faces.iter().enumerate().map(|(i,f)|(f.id,i)).collect();
