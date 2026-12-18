@@ -103,6 +103,7 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
     missing_signatures = []
     invalid_signatures = []
     complete_triplets = 0
+    complete_triplet_case_ids = []
 
     for case_id, row in rows:
         target = truth_dir / f"{case_id}.json"
@@ -142,6 +143,7 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
                 continue
             if step_path.is_file() and step_path.stat().st_size > 0:
                 complete_triplets += 1
+                complete_triplet_case_ids.append(case_id)
 
     class_map = {}
     if class_map_path is not None:
@@ -167,6 +169,8 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
         "truth_converted": converted,
         "complete_triplets": complete_triplets,
         "complete_triplet_rate": complete_triplets / len(rows),
+        "complete_triplet_case_ids": complete_triplet_case_ids,
+        "planned_case_ids": [case_id for case_id, _ in rows],
         "missing_step_files": missing_steps,
         "missing_label_files": missing_labels,
         "invalid_label_files": invalid_labels,
