@@ -45,7 +45,8 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
         let mut mapped=Vec::new();
         let mut shafts=Vec::new();
         let solid_faces:HashSet<_>=faces.iter().filter_map(|f|reverse.get(&f.id()).copied()).collect();
-        for segment in segments {
+        let mut flat_bottoms=HashMap::<TopologyId,TopologyId>::new();
+        for mut segment in segments {
             let native_face = faces.get(segment.face_index).ok_or("Native cylinder source out of range")?;
             let id = *reverse.get(&native_face.id()).ok_or("Native cylinder has no CAD-IR Face ID")?;
             let (index, source) = source_face(id).ok_or("Native cylinder source absent from CAD-IR")?;
@@ -60,6 +61,22 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             // Verify the analytic carrier independently of the traversal ordinal.
             if !cylinder_carrier_matches(origin.0, axis.0, *radius, &segment, tolerance)
                 || !seen.insert(id) { return Err("Native cylinder carrier or identity mismatch".into()); }
+            // A material-side flat-cap claim is not sufficient for ownership.
+            // Resolve the exact terminal disk before publishing a blind hole.
+            let mut bottom=None;
+            if segment.kind==CylindricalKind::BoreWall&&segment.interior_clear {
+                for end in 0..2 {
+                    if segment.ends[end]!=CylinderEnd::FlatCap{continue;}
+                    let cap=verified_bore_bottom(brep,graph,id,&segment,end,tolerance,&solid_faces);
+                    if let Some(cap)=cap{
+                        if segment.ends[1-end]!=CylinderEnd::FlatCap{
+                            bottom=Some(cap);
+                        }
+                    }else{segment.ends[end]=CylinderEnd::Unknown;}
+                }
+                if let Some(cap)=bottom{flat_bottoms.insert(id,cap);}
+            }
+            let bottom_indices=bottom.map(|id|graph.face_index(id).ok_or("missing bore bottom index")).transpose()?;
             let (family, family_slot) = match segment.kind {
                 occt_hlr::CylindricalKind::BoreWall => ("native_bore_wall", 0),
                 occt_hlr::CylindricalKind::ShaftWall => ("native_shaft_wall", 1),
@@ -91,15 +108,16 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
                 "tolerance_mm": tolerance_mm,
                 "end_conditions": segment.ends.map(end_label),
                 "bore_kind": bore_kind,
+                "bottom_face_id": bottom.map(|id|id.0),
                 "interior_clear_sampled": segment.interior_clear,
                 "scope": "independent OCCT wall and conservative bore end evidence"
             });
             records.push(SupportingEvidenceRecord {
                 evidence_index: records.len(), family_record_index: family_counts[family_slot],
                 family:family.into(), record, defining_face_indices:vec![index],
-                constituent_face_indices:Vec::new(), host_face_indices:Vec::new(),
+                constituent_face_indices:bottom_indices.into_iter().collect(), host_face_indices:Vec::new(),
                 instance_face_group_indices:Vec::new(), defining_faces:vec![id],
-                constituent_faces:Vec::new(), host_faces:Vec::new(), instance_face_groups:Vec::new(),
+                constituent_faces:bottom.into_iter().collect(), host_faces:Vec::new(), instance_face_groups:Vec::new(),
             });
             family_counts[family_slot] += 1;
             // Publish only a complete simple cone/cylinder combination with
@@ -126,10 +144,11 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
                                 "cone_depth_mm":cone_depth,"included_angle_deg":angle,"mouth_diameter_mm":mouth_diameter,
                                 "cylinder_face_id":id.0,"cone_face_id":cone_id.0,
                                 "opposite_end":end_label(segment.ends[1-end]),
+                                "bottom_face_id":bottom.map(|id|id.0),
                                 "scope":"simple cone/cylinder combination; sampled interior and entry clearance"}),
-                            defining_face_indices:vec![index,cone_index],constituent_face_indices:Vec::new(),
+                            defining_face_indices:vec![index,cone_index],constituent_face_indices:bottom_indices.into_iter().collect(),
                             host_face_indices:Vec::new(),instance_face_group_indices:Vec::new(),
-                            defining_faces:vec![id,cone_id],constituent_faces:Vec::new(),host_faces:Vec::new(),
+                            defining_faces:vec![id,cone_id],constituent_faces:bottom.into_iter().collect(),host_faces:Vec::new(),
                             instance_face_groups:Vec::new(),
                         });
                         cone_counts[slot]+=1;
@@ -225,7 +244,14 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>()) {
             let ids: Vec<_>=profile.order.iter().map(|&(i,_)|mapped[i].id).collect();
             let indices: Vec<_>=profile.order.iter().map(|&(i,_)|mapped[i].index).collect();
-            let shoulder_indices: Vec<_>=profile.shoulders.iter().filter_map(|id|graph.face_index(*id)).collect();
+            let bottom=if profile.kind=="stepped_blind"{
+                let Some(&(last,_))=profile.order.last()else{continue;};
+                let Some(&cap)=flat_bottoms.get(&mapped[last].id)else{continue;};
+                Some(cap)
+            }else{None};
+            let mut parts=profile.shoulders.clone();
+            parts.extend(bottom);
+            let Some(part_indices)=parts.iter().map(|id|graph.face_index(*id)).collect::<Option<Vec<_>>>()else{continue;};
             let stages: Vec<_>=profile.order.iter().map(|&(i,entry)| {
                 let b=&mapped[i];
                 serde_json::json!({"diameter_mm":2.0*b.segment.radius*scale,
@@ -246,10 +272,11 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
                 record:serde_json::json!({"backend":"OCCT/CAD-IR","bore_kind":profile.kind,
                     "diameter_mm":2.0*mapped[i].segment.radius*scale,"axial_span_mm":span,
                     "axis":axis,"stages":stages,"shoulder_face_ids":profile.shoulders.iter().map(|id|id.0).collect::<Vec<_>>(),
+                    "bottom_face_id":bottom.map(|id|id.0),
                     "scope":"topology-linked annular shoulders; sampled clearance"}),
-                defining_face_indices:indices, constituent_face_indices:shoulder_indices,
+                defining_face_indices:indices, constituent_face_indices:part_indices,
                 host_face_indices:Vec::new(), instance_face_group_indices:Vec::new(),
-                defining_faces:ids, constituent_faces:profile.shoulders, host_faces:Vec::new(), instance_face_groups:Vec::new(),
+                defining_faces:ids, constituent_faces:parts, host_faces:Vec::new(), instance_face_groups:Vec::new(),
             });
             profile_counts[slot]+=1;
         }
@@ -811,6 +838,45 @@ fn annular_links(brep:&BRepTopology,graph:&BrepAag,bores:&[MappedBore])->Vec<Pro
 
 // A terminal disk must be an actual one-rim planar face, not a shoulder,
 // annular tube end, partial face, or coincident but disconnected plane.
+// A flat blind bottom is a unique planar disk on the native cylinder's
+// terminal circle, not an annular shoulder or a nearby coincident plane.
+fn verified_bore_bottom(b:&BRepTopology,g:&BrepAag,id:TopologyId,s:&CylindricalSegment,
+    end:usize,tolerance:f64,solid_faces:&HashSet<TopologyId>)->Option<TopologyId>{
+    if end>1||s.kind!=CylindricalKind::BoreWall||!s.interior_clear||
+        s.ends[end]!=CylinderEnd::FlatCap||s.cones[end].is_some()||
+        !solid_faces.contains(&id)||g.has_ambiguous_boundary(id){return None;}
+    let mut matches=Vec::new();
+    for &edge_id in g.face_edges(id){
+        let Some(attr)=g.edges().get(&edge_id)else{continue;};
+        if attr.topology!=EdgeTopology::Manifold||attr.faces.len()!=2{continue;}
+        let Some(&other)=attr.faces.iter().find(|&&f|f!=id)else{continue;};
+        if !solid_faces.contains(&other)||g.has_ambiguous_boundary(other){continue;}
+        let Some(face)=g.face(b,other)else{continue;};
+        let SurfaceGeometry::Plane{origin,normal}=&face.surface else{continue;};
+        if face.wires.len()!=1||!matches!(face.wire_roles.as_slice(),[WireRole::Outer])||
+            !face.tolerance.is_finite()||face.tolerance<0.0||
+            origin.0.iter().any(|v|!v.is_finite()){continue;}
+        let Some(wire)=g.wire(b,face.wires[0])else{continue;};
+        if !wire.is_closed||wire.edges.as_slice()!=[edge_id]{continue;}
+        let Some(edge)=g.edge(b,edge_id)else{continue;};
+        let CurveGeometry::Circle{center,axis,radius}=&edge.curve else{continue;};
+        let t=tolerance.max(face.tolerance).max(edge.tolerance)*4.0;
+        if !edge.tolerance.is_finite()||edge.tolerance<0.0||!t.is_finite()||t<=0.0||
+            t>=s.radius.min(s.length)*0.02||!edge.is_closed||
+            !edge.range.start.is_finite()||!edge.range.end.is_finite()||
+            ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()>1e-6||
+            !radius.is_finite()||(*radius-s.radius).abs()>t||
+            !parallel(axis.0,s.axis)||!parallel(normal.0,s.axis)||
+            center.0.iter().any(|v|!v.is_finite())||
+            norm(sub(center.0,endpoint(s,end)))>t||
+            dot(sub(center.0,origin.0),normal.0).abs()/norm(normal.0)>t{continue;}
+        if g.source()==crate::topology::brep_aag::DihedralSource::Occt&&
+            g.dihedrals().get(&edge_id)!=Some(&crate::topology::brep_aag::EdgeAdjacencyKind::Concave){continue;}
+        matches.push(other);
+    }
+    if matches.len()==1{Some(matches[0])}else{None}
+}
+
 fn shaft_caps(brep:&BRepTopology,graph:&BrepAag, shafts:&[MappedBore], solid_faces:&HashSet<TopologyId>)
     ->HashMap<ProfileEnd,Vec<TopologyId>> {
     let by_id:HashMap<_,_>=shafts.iter().enumerate().map(|(i,s)|(s.id,i)).collect();
