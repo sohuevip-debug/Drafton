@@ -65,6 +65,10 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             // Resolve the exact terminal disk before publishing a blind hole.
             let mut bottom=None;
             if segment.kind==CylindricalKind::BoreWall&&segment.interior_clear {
+                if segment.ends==[CylinderEnd::FlatCap;2]{
+                    // A closed cavity is not an accessible flat blind hole.
+                    segment.ends=[CylinderEnd::Unknown;2];
+                }
                 for end in 0..2 {
                     if segment.ends[end]!=CylinderEnd::FlatCap{continue;}
                     let cap=verified_bore_bottom(brep,graph,id,&segment,end,tolerance,&solid_faces);
@@ -391,7 +395,7 @@ pub fn cylindrical_evidence_with_aag(brep:&BRepTopology,graph:&BrepAag,solids:&[
             .filter(|(_,_,id)|solid_faces.contains(id)).collect::<Vec<_>>();
         for (slot,stages,connections) in [(0,&external_stages,&links),(1,&internal_stages,&inner_links)]{
             for profile in revolved_profile::assemble(brep,graph,stages,connections){
-                if let Some(record)=mixed_profile_record(graph,stages,&profile,scale,records.len(),mixed_profile_counts[slot]){
+                if let Some(record)=mixed_profile_record(graph,stages,&profile,&flat_bottoms,scale,records.len(),mixed_profile_counts[slot]){
                     records.push(record);mixed_profile_counts[slot]+=1;
                 }
             }
@@ -463,7 +467,7 @@ fn profile_cylinder(s:&MappedBore,side:Side)->Stage{
     Stage{face:s.id,side,shape:Shape::Cylinder,ends:[endpoint(&s.segment,0),endpoint(&s.segment,1)],
         radii:[s.segment.radius;2],tolerance:s.tolerance,terminal}
 }
-fn mixed_profile_record(graph:&BrepAag,stages:&[Stage],p:&revolved_profile::Profile,scale:f64,
+fn mixed_profile_record(graph:&BrepAag,stages:&[Stage],p:&revolved_profile::Profile,flat_bottoms:&HashMap<TopologyId,TopologyId>,scale:f64,
     evidence_index:usize,family_record_index:usize)->Option<SupportingEvidenceRecord>{
     let side=stages[p.order.first()?.0].side;
     let mut ids=Vec::new();let mut rows=Vec::new();
@@ -485,13 +489,17 @@ fn mixed_profile_record(graph:&BrepAag,stages:&[Stage],p:&revolved_profile::Prof
     }
     let shoulders:Vec<_>=p.joints.iter().filter_map(|j|match j{Joint::Shoulder(id)=>Some(*id),_=>None}).collect();
     let caps:Vec<_>=p.terminals.iter().filter_map(|t|match t{Terminal::Disk(id)=>Some(*id),_=>None}).collect();
-    let mut parts=shoulders.clone();parts.extend(caps.iter().copied());
+    let bottom=if side==Side::Internal&&p.terminals[1]==Terminal::FlatBottom{
+        let &(last,_)=p.order.last()?;
+        Some(*flat_bottoms.get(&stages.get(last)?.face)?)
+    }else{None};
+    let mut parts=shoulders.clone();parts.extend(caps.iter().copied());parts.extend(bottom);
     let distinct:HashSet<_>=ids.iter().chain(&parts).copied().collect();
     if distinct.len()!=ids.len()+parts.len(){return None;}
     let indices=ids.iter().map(|id|graph.face_index(*id)).collect::<Option<Vec<_>>>()?;
     let part_indices=parts.iter().map(|id|graph.face_index(*id)).collect::<Option<Vec<_>>>()?;
     let labels=p.terminals.map(|t|match t{Terminal::Disk(_)=>"disk",Terminal::Open=>"open",
-        Terminal::FlatBottom=>"flat_bottom_unmapped",Terminal::Unknown=>"unknown"});
+        Terminal::FlatBottom=>"flat_bottom",Terminal::Unknown=>"unknown"});
     let range=p.diameter_range.map(|v|v*scale);let span=p.length*scale;
     if range.iter().chain([span].iter()).any(|v|!v.is_finite()||*v<=0.0){return None;}
     let family=if side==Side::External{"native_mixed_external_profile"}else{"native_mixed_internal_profile"};
@@ -500,6 +508,7 @@ fn mixed_profile_record(graph:&BrepAag,stages:&[Stage],p:&revolved_profile::Prof
             "diameter_mm":range[1],"small_diameter_mm":range[0],"axial_span_mm":span,"axis":p.axis,
             "stages":rows,"end_conditions":labels,"shoulder_face_ids":shoulders.iter().map(|id|id.0).collect::<Vec<_>>(),
             "cap_face_ids":caps.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "bottom_face_id":bottom.map(|id|id.0),
             "joints":p.joints.iter().map(|j|match j{Joint::Rim(id)=>serde_json::json!({"kind":"rim","edge_id":id.0}),
                 Joint::Shoulder(id)=>serde_json::json!({"kind":"shoulder","face_id":id.0})}).collect::<Vec<_>>(),
             "scope":"verified axial chain of native material-side stages; not whole-solid rotational symmetry or machining intent"}),
@@ -871,7 +880,7 @@ fn verified_bore_bottom(b:&BRepTopology,g:&BrepAag,id:TopologyId,s:&CylindricalS
             norm(sub(center.0,endpoint(s,end)))>t||
             dot(sub(center.0,origin.0),normal.0).abs()/norm(normal.0)>t{continue;}
         if g.source()==crate::topology::brep_aag::DihedralSource::Occt&&
-            g.dihedrals().get(&edge_id)!=Some(&crate::topology::brep_aag::EdgeAdjacencyKind::Concave){continue;}
+            g.dihedrals().get(&edge_id)!=Some(&crate::topology::EdgeAdjacencyKind::Concave){continue;}
         matches.push(other);
     }
     if matches.len()==1{Some(matches[0])}else{None}
