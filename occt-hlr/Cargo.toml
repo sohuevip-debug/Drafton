@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 cxx = "1"
-cadrum = { version = "0.9.3", git = "https://github.com/sohuevip-debug/cadrum", rev = "b789c27bb4915f8f4379d97d9cd8342d34d09512", features = ["source"] }
+cadrum = { version = "0.9.3", git = "https://github.com/sohuevip-debug/cadrum", rev = "4db8a10baff73318b1c4f87a395ed1f95eba7a50", features = ["source"] }
 
 [build-dependencies]
 cxx-build = "1"
