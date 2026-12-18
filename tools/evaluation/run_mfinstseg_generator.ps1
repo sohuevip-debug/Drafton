@@ -120,17 +120,22 @@ foreach ($case in $cases) {
 
 # Prepare truth for every planned case. Missing or malformed labels remain
 # explicit coverage failures; they are never removed from the generation plan.
-python $prepare $dataset
+$prepareOutput = python $prepare $dataset
 if ($LASTEXITCODE -ne 0) {
     throw "MFInstSeg truth preparation failed with exit code $LASTEXITCODE"
 }
+$prepared = ($prepareOutput -join [Environment]::NewLine) | ConvertFrom-Json
 
 $result = [ordered]@{
     dataset_dir = $dataset
     planned_cases = $cases.Count
-    complete_triplets = $complete
-    incomplete_triplets = $missing.Count
-    incomplete_case_ids = @($missing)
+    triplet_files_present = $complete
+    complete_triplets = $prepared.complete_triplets
+    missing_step_files = @($prepared.missing_step_files)
+    missing_label_files = @($prepared.missing_label_files)
+    invalid_label_files = @($prepared.invalid_label_files)
+    missing_signature_files = @($prepared.missing_signature_files)
+    invalid_signature_files = @($prepared.invalid_signature_files)
     truth_manifest = (Join-Path $dataset "evaluation-manifest.json")
     next_command = ('cargo run --release --bin drafton -- --evaluate-batch "' + $planPath + '" "' + (Join-Path $dataset "results") + '"')
 }
