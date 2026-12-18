@@ -212,6 +212,22 @@ mod tests{
     }
 
     #[test]
+    fn preserves_degenerate_edge_as_one_vertex_topology() {
+        let mut raw = vec![2., 1., 1., 1., 1.];
+        raw.extend([0., 0., 0., 1e-7]);
+        // Degenerate pole edge: one endpoint vertex, non-analytic carrier, valid range.
+        raw.extend([4., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 1., 1.]);
+        raw.extend([1.]); // one closed shell
+        raw.extend([1., 6., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 0., 0., 1., 0., 0., 0., 1.]);
+        raw.extend([0., 1., 1., 1., 0., 1., 1.]);
+        let (brep, _) = read(&raw).expect("degenerate edge must remain in the B-Rep graph");
+        assert_eq!(brep.edges[0].vertices, vec![id(VERT, 1)]);
+        assert!(brep.edges[0].is_topologically_degenerate());
+        assert!(brep.edges[0].is_closed);
+        assert_eq!(brep.wires[0].edge_uses.len(), 1);
+    }
+
+    #[test]
     fn preserves_multiple_shell_membership_for_solid_voids() {
         let mut raw = vec![2., 4., 2., 2., 2.];
         for point in [[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[3.,0.,0.]] {
