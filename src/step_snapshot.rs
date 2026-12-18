@@ -30,7 +30,7 @@ const VERT:u64=1_000_000_000;
 const EDGE:u64=2_000_000_000;
 const FACE:u64=3_000_000_000;
 const WIRE:u64=4_000_000_000;
-const SHELL:TopologyId=TopologyId(5_000_000_001);
+const SHELL_BASE:u64=5_000_000_000;
 const SOLID:TopologyId=TopologyId(6_000_000_001);
 #[derive(Clone)]
 struct FaceSignature{area:f64,center:[f64;3]}
@@ -112,7 +112,7 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
     if r.i!=raw.len(){return Err("unexpected trailing snapshot data".into());}
     for (index,faces) in shell_faces.into_iter().enumerate(){
         if faces.is_empty(){return Err("empty shell in native topology snapshot".into());}
-        b.shells.push(BRepShell{id:id(SHELL.0,index+1),faces,is_closed:shell_closed[index]});
+        b.shells.push(BRepShell{id:id(SHELL_BASE,index+1),faces,is_closed:shell_closed[index]});
     }
     b.solids.push(BRepSolid{id:SOLID,shells:b.shells.iter().map(|shell|shell.id).collect()});
     Ok((b,signatures))
