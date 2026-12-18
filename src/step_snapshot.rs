@@ -33,7 +33,7 @@ const WIRE:u64=4_000_000_000;
 const SHELL_BASE:u64=5_000_000_000;
 const SOLID:TopologyId=TopologyId(6_000_000_001);
 #[derive(Clone)]
-struct FaceSignature{area:f64,center:[f64;3]}
+struct FaceSignature{area:f64,center:[f64;3],source_u_periodic:bool,source_v_periodic:bool}
 fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
     let mut r=Reader{v:raw,i:0};
     if r.n(2)?!=2{return Err("unsupported topology snapshot version".into());}
@@ -73,6 +73,7 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
         let kind=r.n(6)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
         let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;let orientation=r.orientation()?;
         let u_periodic=r.flag()?;let v_periodic=r.flag()?;
+        let source_u_periodic=u_periodic;let source_v_periodic=v_periodic;
         let area=r.f()?;let center=r.p()?;
         if tolerance<0.||area<=0.{return Err("invalid face tolerance or area".into());}
         let surface=match kind{
@@ -105,9 +106,14 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
         if roles.iter().filter(|&&r|r==WireRole::Outer).count()!=1{return Err("ambiguous face outer wire".into());}
         let face_id=id(FACE,i);
         shell_faces[shell_index-1].push(face_id);
+        // CAD-IR only accepts periodic flags when the carrier exposes a known
+        // parameterization. OCCT's non-analytic bucket also contains periodic
+        // BSpline/offset surfaces, but SurfaceGeometry::Other has no period
+        // domain. Preserve source flags in the signature; never invent a domain.
+        let (u_periodic,v_periodic)=if kind==6{(false,false)}else{(u_periodic,v_periodic)};
         b.faces.push(BRepFace{id:face_id,wires,wire_roles:roles,edge_curves:Vec::new(),uv_bounds:None,
             u_periodic,v_periodic,surface,orientation,tolerance,material_index:None});
-        signatures.push(FaceSignature{area,center});
+        signatures.push(FaceSignature{area,center,source_u_periodic,source_v_periodic});
     }
     if r.i!=raw.len(){return Err("unexpected trailing snapshot data".into());}
     for (index,faces) in shell_faces.into_iter().enumerate(){
@@ -175,7 +181,8 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
             for &other in graph.edge_faces(e){if other!=f.id{*neighbours.entry(other.0).or_default()+=1;}}
         }
         serde_json::json!({"face_id":f.id.0,"area_mm2":s.area,"center_mm":s.center,
-            "surface_kind":surface_kind,"edge_count":graph.face_edges(f.id).len(),
+            "surface_kind":surface_kind,"source_u_periodic":s.source_u_periodic,
+            "source_v_periodic":s.source_v_periodic,"edge_count":graph.face_edges(f.id).len(),
             "neighbours":neighbours.into_iter().map(|(id,n)|serde_json::json!([id,n])).collect::<Vec<_>>(),
             "edge_ids":graph.face_edges(f.id).iter().map(|e|e.0).collect::<Vec<_>>() })
     }).collect();
@@ -209,6 +216,23 @@ mod tests{
         assert!(matches!(&brep.faces[0].surface, SurfaceGeometry::Other { .. }));
         assert!(matches!(&brep.edges[0].curve, CurveGeometry::Other { .. }));
         assert!(BrepAag::index(&brep).is_ok());
+    }
+
+    #[test]
+    fn non_analytic_periodic_surface_keeps_source_flags_without_invalidating_neutral_face(){
+        let mut raw = vec![2., 2., 1., 1., 1.];
+        raw.extend([0.,0.,0.,1e-7, 1.,0.,0.,1e-7]);
+        raw.extend([4.,0.,0.,0.,0.,0.,1.,0.,0.,1e-7,0.,1.,1.,2.]);
+        raw.extend([1.]);
+        // kind=6 is non-analytic; OCCT reports both parameter directions periodic,
+        // but CAD-IR Other has no declared parameter periods.
+        raw.extend([1.,6.,0.,0.,0.,0.,0.,1.,0.,0.,1e-7,0.,1.,1.,0.5,0.,0.,1.]);
+        raw.extend([0.,1.,2.,1.,0.,1.,1.]);
+        let (brep, signatures) = read(&raw).unwrap();
+        assert!(matches!(brep.faces[0].surface,SurfaceGeometry::Other{..}));
+        assert!(!brep.faces[0].u_periodic && !brep.faces[0].v_periodic);
+        assert!(signatures[0].source_u_periodic && signatures[0].source_v_periodic);
+        assert!(brep.validate().is_ok());
     }
 
     #[test]
