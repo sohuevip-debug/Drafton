@@ -1,15 +1,72 @@
 #!/usr/bin/env python3
-"""Prepare an end-to-end MFInstSeg evaluation run from generator outputs.
-
-Run after applying the AAGNet generator patch and generating samples:
-  python tools/evaluation/prepare_mfinstseg_batch.py DATASET_DIR
-Then run Drafton's --evaluate-batch against DATASET_DIR/generation-plan.json.
-"""
+"""Prepare and validate an end-to-end MFInstSeg evaluation batch."""
 import argparse
 import json
+import math
 from pathlib import Path
 
 from convert_mfinstseg import convert
+
+
+def _planned_path(dataset: Path, raw_path, field: str, case_id: str) -> Path:
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError(f"{field} path missing for {case_id}")
+    relative = Path(raw_path)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"{field} path escapes dataset directory for {case_id}")
+    resolved = (dataset / relative).resolve()
+    if dataset != resolved and dataset not in resolved.parents:
+        raise ValueError(f"{field} path escapes dataset directory for {case_id}")
+    return resolved
+
+
+def validate_signatures(data, case_id: str, expected_faces: int) -> None:
+    if not isinstance(data, dict):
+        raise ValueError("signature sidecar must be a JSON object")
+    if data.get("schema") != "drafton.label-face-signatures.v1":
+        raise ValueError("unsupported signature schema")
+    if data.get("case_id") != case_id or data.get("units") != "mm":
+        raise ValueError("signature case ID or units mismatch")
+    faces = data.get("faces")
+    if not isinstance(faces, list) or len(faces) != expected_faces or not faces:
+        raise ValueError("signature face count does not match source labels")
+
+    adjacency = []
+    for index, face in enumerate(faces):
+        if not isinstance(face, dict) or face.get("face_id") != index:
+            raise ValueError(f"signature face IDs must be contiguous at {index}")
+        area = face.get("area_mm2")
+        center = face.get("center_mm")
+        if type(area) not in (int, float) or not math.isfinite(area) or area <= 0:
+            raise ValueError(f"invalid signature area at face {index}")
+        if not isinstance(center, list) or len(center) != 3 or any(
+            type(value) not in (int, float) or not math.isfinite(value) for value in center
+        ):
+            raise ValueError(f"invalid signature center at face {index}")
+        if not isinstance(face.get("surface_kind"), str) or not face["surface_kind"]:
+            raise ValueError(f"invalid surface kind at face {index}")
+        edge_count = face.get("edge_count")
+        if type(edge_count) is not int or edge_count <= 0:
+            raise ValueError(f"invalid edge count at face {index}")
+        neighbours = face.get("neighbours")
+        if not isinstance(neighbours, list):
+            raise ValueError(f"invalid neighbours at face {index}")
+        row = {}
+        for pair in neighbours:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError(f"invalid neighbour pair at face {index}")
+            neighbour, shared_edges = pair
+            if type(neighbour) is not int or not 0 <= neighbour < expected_faces or neighbour == index:
+                raise ValueError(f"invalid neighbour face ID at face {index}")
+            if type(shared_edges) is not int or shared_edges <= 0 or neighbour in row:
+                raise ValueError(f"invalid shared-edge count at face {index}")
+            row[neighbour] = shared_edges
+        adjacency.append(row)
+
+    for face_id, row in enumerate(adjacency):
+        for neighbour, shared_edges in row.items():
+            if adjacency[neighbour].get(face_id) != shared_edges:
+                raise ValueError(f"asymmetric neighbour relation between faces {face_id} and {neighbour}")
 
 
 def prepare(dataset: Path, class_map_path=None) -> dict:
@@ -22,7 +79,7 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
     if not isinstance(cases, list) or not cases:
         raise ValueError("generation plan has no cases")
 
-    ids = []
+    rows = []
     seen = set()
     for row in cases:
         case_id = row.get("case_id") if isinstance(row, dict) else None
@@ -33,28 +90,56 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
         if case_id.lower() in seen:
             raise ValueError(f"duplicate case_id: {case_id}")
         seen.add(case_id.lower())
-        ids.append(case_id)
+        rows.append((case_id, row))
 
     truth_dir = dataset / "truth"
     truth_dir.mkdir(parents=True, exist_ok=True)
     converted = 0
-    missing = []
-    invalid = []
-    for case_id in ids:
-        source = dataset / "labels" / f"{case_id}.json"
+    missing_labels = []
+    invalid_labels = []
+    missing_steps = []
+    missing_signatures = []
+    invalid_signatures = []
+    complete_triplets = 0
+
+    for case_id, row in rows:
         target = truth_dir / f"{case_id}.json"
         if target.exists():
             target.unlink()
-        if not source.is_file():
-            missing.append(case_id)
+
+        step_path = _planned_path(dataset, row.get("step"), "STEP", case_id)
+        signature_path = _planned_path(dataset, row.get("face_signatures"),
+                                        "signature", case_id)
+        label_path = _planned_path(dataset, f"labels/{case_id}.json", "label", case_id)
+
+        if not step_path.is_file() or step_path.stat().st_size == 0:
+            missing_steps.append(case_id)
+        if not signature_path.is_file():
+            missing_signatures.append(case_id)
+        if not label_path.is_file():
+            missing_labels.append(case_id)
             continue
+
         try:
-            truth = convert(json.loads(source.read_text(encoding="utf-8-sig")), case_id)
+            truth = convert(json.loads(label_path.read_text(encoding="utf-8-sig")), case_id)
             target.write_text(json.dumps(truth, ensure_ascii=False, indent=2, allow_nan=False),
                               encoding="utf-8")
             converted += 1
-        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
-            invalid.append({"case_id": case_id, "error": str(error)})
+        except (ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as error:
+            invalid_labels.append({"case_id": case_id, "error": str(error)})
+            continue
+
+        if signature_path.is_file():
+            try:
+                validate_signatures(
+                    json.loads(signature_path.read_text(encoding="utf-8-sig")),
+                    case_id, len(truth["face_ids"])
+                )
+            except (ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError) as error:
+                invalid_signatures.append({"case_id": case_id, "error": str(error)})
+                continue
+            if step_path.is_file() and step_path.stat().st_size > 0:
+                complete_triplets += 1
 
     class_map = {}
     if class_map_path is not None:
@@ -76,10 +161,14 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
                              encoding="utf-8")
     return {
-        "planned_cases": len(ids),
+        "planned_cases": len(rows),
         "truth_converted": converted,
-        "missing_label_files": missing,
-        "invalid_label_files": invalid,
+        "complete_triplets": complete_triplets,
+        "missing_step_files": missing_steps,
+        "missing_label_files": missing_labels,
+        "invalid_label_files": invalid_labels,
+        "missing_signature_files": missing_signatures,
+        "invalid_signature_files": invalid_signatures,
         "manifest": str(manifest_path),
         "batch_plan": str(plan_path),
     }
