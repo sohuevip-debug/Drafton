@@ -531,17 +531,19 @@ pub fn clean_curves(
         if curve.points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
             return Err(format!("投影源 {:?} 包含 NaN/Inf 坐标。", curve.source));
         }
+        // Classify before consuming the point vector; moving curve.points first
+        // would leave curve partially moved and make source classification invalid.
+        let class = classify(&curve);
         let mut points = Vec::with_capacity(curve.points.len());
-        for point in curve.points {
-            if points.last().is_none_or(|last| distance(*last, point) >= tolerance.minimum_segment_mm) {
-                points.push(point);
+        for point in &curve.points {
+            if points.last().is_none_or(|last| distance(*last, *point) >= tolerance.minimum_segment_mm) {
+                points.push(*point);
             }
         }
         if points.len() < 2 || points.windows(2).all(|pair| distance(pair[0], pair[1]) < tolerance.minimum_segment_mm) {
             diagnostics.removed_degenerate += 1;
             continue;
         }
-        let class = classify(&curve);
         let key = canonical_polyline_key(&points, tolerance.duplicate_mm)?;
         if let Some(&existing_index) = seen.get(&(class, key.clone())) {
             diagnostics.removed_duplicates += 1;
