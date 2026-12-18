@@ -68,7 +68,7 @@ index ff79f592..00000000 100644
 +    os.makedirs(step_path, exist_ok=True)
 +    os.makedirs(label_path, exist_ok=True)
 +    os.makedirs(signature_path, exist_ok=True)
-@@ -228,4 +242,9 @@ if __name__ == '__main__':
+@@ -228,4 +242,10 @@ if __name__ == '__main__':
          file_name = now_time + '_' + str(idx)
          combos.append((file_name, combo))
  
