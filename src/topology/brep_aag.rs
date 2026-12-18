@@ -161,7 +161,7 @@ impl BrepAag {
                 .take(16).map(|item|{
                     let face=brep.faces.iter().find(|face|face.id==item.face);
                     let uses=item.coedges.iter().map(|id|{
-                        let coedge=brep.coedges.iter().find(|entry|entry.id==id);
+                        let coedge=brep.coedges.iter().find(|entry|entry.id==*id);
                         match coedge {
                             Some(use_)=>{
                                 let pcurve_refs=face.map(|face|{
@@ -215,7 +215,7 @@ impl BrepAag {
             match error{
                 cad_ir::topology::TopologyError::InvalidLoop(id)
                 |cad_ir::topology::TopologyError::DiscontinuousLoop(id)=>{
-                    if let Some(item)=brep.loops.iter().find(|item|item.id==id){affected.insert(item.face);}
+                    if let Some(item)=brep.loops.iter().find(|item|item.id==*id){affected.insert(item.face);}
                 }
                 cad_ir::topology::TopologyError::InvalidCoedge(id)=>{
                     for item in &brep.loops{
@@ -226,29 +226,29 @@ impl BrepAag {
                     for face in &brep.faces{if face.wires.contains(&id){affected.insert(face.id);}}
                 }
                 cad_ir::topology::TopologyError::InvalidEdge(id)=>{
-                    affected.extend(faces_for_edge(id));
+                    affected.extend(faces_for_edge(*id));
                 }
                 cad_ir::topology::TopologyError::InvalidVertex(id)=>{
                     for edge in &brep.edges{if edge.vertices.contains(&id){affected.extend(faces_for_edge(edge.id));}}
                 }
-                cad_ir::topology::TopologyError::InvalidFace(id)=>{affected.insert(id);}
+                cad_ir::topology::TopologyError::InvalidFace(id)=>{affected.insert(*id);}
                 cad_ir::topology::TopologyError::InvalidShell(id)=>{
-                    if let Some(shell)=brep.shells.iter().find(|item|item.id==id){affected.extend(shell.faces.iter().copied());}
+                    if let Some(shell)=brep.shells.iter().find(|item|item.id==*id){affected.extend(shell.faces.iter().copied());}
                 }
                 cad_ir::topology::TopologyError::InvalidSolid(id)=>{
-                    if let Some(solid)=brep.solids.iter().find(|item|item.id==id){
+                    if let Some(solid)=brep.solids.iter().find(|item|item.id==*id){
                         for shell_id in &solid.shells{if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}}
                     }
                 }
                 cad_ir::topology::TopologyError::InvalidRegion(id)=>{
-                    if let Some(region)=brep.regions.iter().find(|item|item.id==id){
+                    if let Some(region)=brep.regions.iter().find(|item|item.id==*id){
                         for shell_id in std::iter::once(&region.outer_shell).chain(region.void_shells.iter()){
                             if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}
                         }
                     }
                 }
                 cad_ir::topology::TopologyError::InvalidBody(id)=>{
-                    if let Some(body)=brep.bodies.iter().find(|item|item.id==id){
+                    if let Some(body)=brep.bodies.iter().find(|item|item.id==*id){
                         for region_id in &body.regions{if let Some(region)=brep.regions.iter().find(|r|r.id==*region_id){
                             for shell_id in std::iter::once(&region.outer_shell).chain(region.void_shells.iter()){
                                 if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}
@@ -258,7 +258,7 @@ impl BrepAag {
                     }
                 }
                 cad_ir::topology::TopologyError::InvalidCompound(id)=>{
-                    if let Some(compound)=brep.compounds.iter().find(|item|item.id==id){
+                    if let Some(compound)=brep.compounds.iter().find(|item|item.id==*id){
                         affected.extend(compound.faces.iter().copied());
                         for shell_id in &compound.shells{if let Some(shell)=brep.shells.iter().find(|s|s.id==*shell_id){affected.extend(shell.faces.iter().copied());}}
                         for solid_id in &compound.solids{if let Some(solid)=brep.solids.iter().find(|s|s.id==*solid_id){
@@ -269,7 +269,7 @@ impl BrepAag {
                 cad_ir::topology::TopologyError::DuplicateId(_)
                 |cad_ir::topology::TopologyError::InvalidParametricTolerance=>{global_blocker=true;}
             }
-            affected.retain(|id|brep.faces.iter().any(|face|face.id==id));
+            affected.retain(|id|brep.faces.iter().any(|face|face.id==*id));
             // Unowned/orphan topology records are retained in the diagnostic
             // report but do not poison unrelated face components. Duplicate IDs
             // and invalid global tolerances remain hard blockers above.
