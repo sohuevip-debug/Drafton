@@ -1042,8 +1042,14 @@ mod tests {
         let transform_after = |label: &str| -> (f64, f64, f64) {
             let label_marker = format!(">{label}</text>");
             let label_at = svg.find(&label_marker).unwrap();
+            // The curve transform is local to the enclosing view cell.
+            let prefix = r#"<g transform="translate("#;
+            let (_, cell) = svg[..label_at].rsplit_once(prefix).unwrap();
+            let mut offsets = cell.split_once(')').unwrap().0.split_whitespace();
+            let ox = offsets.next().unwrap().parse::<f64>().unwrap();
+            let oy = offsets.next().unwrap().parse::<f64>().unwrap();
             let remainder = &svg[label_at + label_marker.len()..];
-            let transform_at = remainder.find("<g transform=\\"translate(").unwrap();
+            let transform_at = remainder.find(prefix).unwrap();
             let transform = &remainder[transform_at..];
             let translate_start = transform.find("translate(").unwrap() + "translate(".len();
             let translate_end = transform[translate_start..].find(')').unwrap() + translate_start;
@@ -1056,7 +1062,7 @@ mod tests {
             let scale = scales.next().unwrap().parse::<f64>().unwrap();
             let inverse_scale = scales.next().unwrap().parse::<f64>().unwrap();
             assert!((scale + inverse_scale).abs() < 1.0e-9);
-            (x, y, scale)
+            (ox + x, oy + y, scale)
         };
 
         let (top_x, top_y, top_scale) = transform_after("俯视图");
