@@ -30,18 +30,30 @@ fn vector(v:&serde_json::Value,key:&str)->Option<[f64;3]>{
 fn wall(g:&BrepAag,v:&Instance,scale:f64)->Option<Wall>{
     let partial=v.key.family==Family::PartialBoreWallCandidate;
     if v.inconsistent_duplicate||(!partial&&v.key.family!=Family::BoreWall)||
-        v.key.defining.len()!=1||!v.key.constituent.is_empty()||!v.key.hosts.is_empty(){return None;}
+        v.key.defining.len()!=1||!v.key.hosts.is_empty()||
+        (partial&&!v.key.constituent.is_empty())||
+        (!partial&&v.key.constituent!=v.key.bottom)||v.key.bottom.len()>1{return None;}
     let id=v.key.defining[0];let node=g.nodes().get(&id)?;
     let AnalyticSurface::Cylinder{origin,axis,radius}=node.analytic? else{return None;};
     if !node.closed_solid||node.solids.as_slice()!=[v.key.solid]||node.shells.len()!=1||
         g.has_ambiguous_boundary(id){return None;}
+    if let Some(&bottom)=v.key.bottom.first(){
+        if partial||!g.nodes().get(&bottom).is_some_and(|n|n.closed_solid&&n.solids==node.solids&&n.shells==node.shells&&matches!(n.analytic,Some(AnalyticSurface::Plane{..}))){
+            return None;
+        }
+        let rims=g.shared_edges(id,bottom);
+        if rims.len()!=1||g.face_edges(bottom)!=rims||
+            !g.edges().get(&rims[0]).is_some_and(|e|e.topology==EdgeTopology::Manifold&&e.closed&&e.analytic_valid)||
+            g.dihedrals().get(&rims[0])!=Some(&EdgeAdjacencyKind::Concave){return None;}
+    }
     let p=&v.parameters;
     let tol=(number(p,"tolerance_mm")?/scale).max(node.tolerance).max(1e-8);
     let diameter=number(p,if partial{"carrier_diameter_mm"}else{"diameter_mm"})?/scale;
     let span=number(p,if partial{"axial_bounds_span_mm"}else{"axial_span_mm"})?/scale;
     let center=vector(p,"center_mm")?.map(|x|x/scale);
     let measured_axis=unit(vector(p,"axis")?)?;
-    if !tol.is_finite()||!span.is_finite()||!diameter.is_finite()||radius<=200.*tol||span<=200.*tol||
+    if !tol.is_finite()||!span.is_finite()||!diameter.is_finite()||!radius.is_finite()||
+        center.iter().any(|x|!x.is_finite())||radius<=200.*tol||span<=200.*tol||
         (diameter-2.*radius).abs()>8.*tol||norm(cross(axis,measured_axis))>1e-6||
         norm(cross(sub(center,origin),axis))>4.*tol{return None;}
     Some(Wall{id,solid:v.key.solid,origin,axis,radius,center,span,tol,partial})
@@ -130,14 +142,31 @@ fn contact_edges(b:&BRepTopology,g:&BrepAag,a:Wall,c:Wall,kind:EdgeAdjacencyKind
     }
     Some(es.to_vec())
 }
+// Closest axial stations, relative to the measured finite wall centers.
+// Using arbitrary analytic carrier origins would make this translation
+// along the axis dependent.
+fn transverse_stations(a:Wall,b:Wall)->Option<(f64,f64,f64,f64)>{
+    let n=cross(a.axis,b.axis);let sin=norm(n);
+    if !sin.is_finite()||sin<=1e-4{return None;}
+    let d=sub(b.center,a.center);
+    let cos=dot(a.axis,b.axis);
+    let aa=dot(d,a.axis);let bb=dot(d,b.axis);
+    let u=(aa-cos*bb)/(sin*sin);
+    let v=(cos*aa-bb)/(sin*sin);
+    let distance=dot(d,n).abs()/sin;
+    [u,v,distance,cos].iter().all(|x|x.is_finite()).then_some((u,v,distance,sin))
+}
 fn transverse(a:Wall,b:Wall)->bool{
     if a.solid!=b.solid||a.id==b.id||(!a.partial&&!b.partial){return false;}
-    let n=cross(a.axis,b.axis);let s=norm(n);
-    if !s.is_finite()||s<=1e-4{return false;}
-    // Infinite axes must pass within the sum of the two radii. The
-    // actual native common edge and finite wall bounds are checked separately.
-    let distance=dot(sub(b.origin,a.origin),n).abs()/s;
-    distance.is_finite()&&distance<a.radius+b.radius
+    let Some((u,v,d,sin))=transverse_stations(a,b)else{return false;};
+    let t=4.*a.tol.max(b.tol);
+    let cos=dot(a.axis,b.axis).abs();
+    // Necessary bounds for a point on both cylinder carriers: the radial
+    // offsets can move the axial contact station, especially at oblique angles.
+    // The actual shared native edge remains mandatory in contact_edges.
+    d<a.radius+b.radius-t&&
+        u.abs()<=a.span*0.5+(b.radius+a.radius*cos)/sin+t&&
+        v.abs()<=b.span*0.5+(a.radius+b.radius*cos)/sin+t
 }
 fn interrupted(a:Wall,b:Wall,c:Wall)->bool{
     if !same_carrier(a,b)||!a.partial||!b.partial||!c.partial||
@@ -147,7 +176,8 @@ fn interrupted(a:Wall,b:Wall,c:Wall)->bool{
     // must straddle the cutter axis station and fit its radial envelope.
     let mut spans=[interval(a,a),interval(b,a)];
     spans.sort_by(|a,b|a[0].total_cmp(&b[0]));
-    let station=dot(sub(c.origin,a.origin),a.axis);
+    let Some((u,_,_,_))=transverse_stations(a,c)else{return false;};
+    let station=dot(sub(a.center,a.origin),a.axis)+u;
     let gap=spans[1][0]-spans[0][1];
     gap>t&&station>=spans[0][1]-t&&station<=spans[1][0]+t&&
         spans[0][1]>=station-c.radius-t&&spans[1][0]<=station+c.radius+t
@@ -299,7 +329,7 @@ fn recess_family(f:Family)->bool{
     use Family::*;
     matches!(f,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|
         RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|PerforatedPocketCandidate|
-        RoundedThroughSlotCandidate|FoldedRectangularPocketCandidate|ParallelWallRecess|AxialKeyseatCandidate|PerforatedPocketCandidate|NestedPocketCandidate|MixedPocketCandidate)
+        RoundedThroughSlotCandidate|FoldedRectangularPocketCandidate|ParallelWallRecess|AxialKeyseatCandidate|NestedPocketCandidate|MixedPocketCandidate)
 }
 // For a planar floor require a coaxial circular rim; for a planar wall
 // require a true axial generator on a secant plane. Only native convex
@@ -502,6 +532,21 @@ mod tests{
         let mut bad_g=BrepAag::index(&b).unwrap();bad_g.set_dihedrals(&labels,DihedralSource::Occt);
         let contacts=recess_contacts(&b,&bad_g,&inv,1.,100).unwrap();
         assert_eq!(contacts.len(),1);assert_eq!(contacts[0].kind,BoreRecessKind::SideOpening);
+    }
+
+    #[test]
+    fn transverse_requires_finite_wall_reach_and_is_carrier_origin_invariant(){
+        let a=w(1,[0.;3],[0.,0.,1.],3.,[0.,0.,0.],10.);
+        let b=w(2,[0.;3],[1.,0.,0.],2.,[0.,0.,0.],10.);
+        assert!(transverse(a,b));
+        let mut shifted=b;shifted.origin[0]=1e6;
+        assert!(transverse(a,shifted));
+        shifted.center[0]=100.;
+        assert!(!transverse(a,shifted),"infinite axes alone cannot establish a contact");
+        let mut tangent=b;tangent.center[1]=5.;tangent.origin[1]=5.;
+        assert!(!transverse(a,tangent));
+        let mut reverse=b;reverse.axis=[-1.,0.,0.];
+        assert!(transverse(a,reverse));
     }
 
     #[test]
