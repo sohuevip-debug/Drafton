@@ -128,6 +128,9 @@ pub struct BrepAag {
 }
 impl BrepAag {
     pub fn build(brep:&BRepTopology)->Result<Self,String>{
+        if brep.faces.is_empty() || brep.edges.is_empty(){
+            return Err("B-Rep has no usable Face/Edge topology".into());
+        }
         if let Err(errors)=brep.validate_for_topology_analysis(){
             let mut counts=BTreeMap::<String,usize>::new();
             let examples=errors.iter().map(|e|format!("{e:?}")).collect::<BTreeSet<_>>();

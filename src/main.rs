@@ -16,6 +16,7 @@ mod drawing_engine;
 mod step_snapshot;
 mod step_ir_import;
 mod face_alignment;
+mod aag_audit;
 
 use topology::{brep_aag, aag_fold, aag_rules, topology_features};
 use machining::{legacy_quiddity, native_machining, feature_instances, hole_patterns, planar_recess, recess_seed};
@@ -503,6 +504,13 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
 
 fn main() -> eframe::Result<()> {
     let args:Vec<_>=std::env::args_os().collect();
+    if args.get(1).is_some_and(|v| v=="--audit-aag") {
+        let result=if args.len()==4 {
+            aag_audit::run(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]))
+        } else { Err("usage: drafton --audit-aag manifest.json output.json".into()) };
+        if let Err(error)=result { eprintln!("{error}"); std::process::exit(1); }
+        return Ok(());
+    }
     if args.get(1).is_some_and(|v|v=="--evaluate-batch"){
         let result=if args.len()==4{
             evaluate_batch(std::path::Path::new(&args[2]),std::path::Path::new(&args[3]))

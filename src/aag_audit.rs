@@ -1,0 +1,269 @@
+//! Headless AAG acceptance for STEP/XDE and the native CAD-IR adapters.
+//! Never infer labels from ordinals or count incomplete recognition as accuracy.
+use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Write, path::Path, sync::Arc};
+use cad_ir::{Document, GeometryData, GeometryId, UnitSystem};
+use cad_ir::topology::{BRepParameterFrames, BRepTopology, TopologyId};
+use cadrum::Solid;
+use serde_json::{json, Value};
+use crate::{NativeHlrInput, native_feature_pipeline, verify_recovered_native_identity};
+use crate::drawing_engine::classify_occt_adjacencies;
+use crate::machining::feature_instances;
+use crate::topology::{brep_aag::{BrepAag, DihedralSource, EdgeTopology}, topology_features, EdgeAdjacencyKind};
+
+fn audit_graph(brep: &BRepTopology, graph: &BrepAag) -> Result<(), String> {
+    let source: BTreeSet<_> = brep.edge_face_uses().into_iter().map(|entry| (entry.edge, entry.face)).collect();
+    let actual: BTreeSet<_> = graph.edges().iter().flat_map(|(&edge, attribute)|
+        attribute.faces.iter().map(move |&face| (edge, face))).collect();
+    if source != actual { return Err("source/AAG incidence mismatch".into()); }
+    let expected_faces: BTreeSet<_> = brep.faces.iter().map(|face| face.id).collect();
+    let expected_edges: BTreeSet<_> = brep.edges.iter().map(|edge| edge.id).collect();
+    if expected_faces != graph.nodes().keys().copied().collect::<BTreeSet<_>>()
+        || expected_edges != graph.edges().keys().copied().collect::<BTreeSet<_>>() {
+        return Err("source/AAG identity domain mismatch".into());
+    }
+
+    // Independently reconstruct the reliable graph from manifold incidence.
+    let mut expected_pairs = BTreeMap::<(TopologyId, TopologyId), Vec<TopologyId>>::new();
+    let mut adjacency: BTreeMap<_, BTreeSet<_>> = expected_faces.iter().map(|&id| (id, BTreeSet::new())).collect();
+    for (&edge, attribute) in graph.edges() {
+        if attribute.topology != EdgeTopology::Manifold { continue; }
+        let [a, b] = attribute.faces.as_slice() else {
+            return Err(format!("manifold Edge {} does not have two faces", edge.0));
+        };
+        let (a, b) = ((*a).min(*b), (*a).max(*b));
+        expected_pairs.entry((a, b)).or_default().push(edge);
+        adjacency.get_mut(&a).ok_or("missing manifold face")?.insert(b);
+        adjacency.get_mut(&b).ok_or("missing manifold face")?.insert(a);
+    }
+    if &expected_pairs != graph.pairs() { return Err("manifold face-pair mismatch".into()); }
+    let mut visited = BTreeSet::new();
+    let mut used_components = BTreeSet::new();
+    for &start in &expected_faces {
+        if visited.contains(&start) { continue; }
+        let component = *graph.components().get(&start).ok_or("missing connected component")?;
+        if !used_components.insert(component) { return Err("disconnected faces share a component".into()); }
+        let mut stack = vec![start];
+        while let Some(face) = stack.pop() {
+            if !visited.insert(face) { continue; }
+            if graph.components().get(&face) != Some(&component) {
+                return Err(format!("connected Face {} has a different component", face.0));
+            }
+            stack.extend(adjacency[&face].iter().copied());
+        }
+    }
+    Ok(())
+}
+
+fn failure(id: u64, reason: String) -> Value {
+    json!({"geometry_id": id, "structure_pass": false, "native_identity_verified": false,
+        "native_adjacency_complete": false, "error": reason,
+        "topology_recognition": null, "machining_recognition": null})
+}
+
+fn geometry(
+    id: GeometryId, brep: &BRepTopology, scale: Option<f64>,
+    get_native: impl FnOnce() -> Result<NativeHlrInput, String>,
+) -> Value {
+    let mut graph = match BrepAag::build(brep) {
+        Ok(graph) => graph,
+        Err(reason) => {
+            let mut row = failure(id.0, reason);
+            row["structural_errors"] = json!(brep.validate_for_topology_analysis().err()
+                .unwrap_or_default().iter().map(|error| format!("{error:?}")).collect::<Vec<_>>());
+            return row;
+        }
+    };
+    if let Err(error) = audit_graph(brep, &graph) { return failure(id.0, error); }
+    let coverage = brep.parameter_curve_coverage();
+    let strict_errors = brep.validate().err().unwrap_or_default();
+    let strict_findings: Vec<_> = strict_errors.iter().map(|error| format!("{error:?}")).collect();
+
+    let mut diagnostics = Vec::new();
+    let native = get_native().and_then(|native| {
+        verify_recovered_native_identity(brep, &native)?;
+        Ok(native)
+    });
+    let native = match native {
+        Ok(native) => Some(native),
+        Err(reason) => { diagnostics.push(format!("native identity/recovery: {reason}")); None }
+    };
+    let mut native_complete = false;
+    if let Some(native) = &native {
+        match classify_occt_adjacencies(&native.solids, &native.shells, &native.occt_edge_ids) {
+            Ok(values) if values.len() == graph.edges().len()
+                && graph.edges().keys().all(|key| values.contains_key(key)) => {
+                graph.set_dihedrals(&values, DihedralSource::Occt);
+                native_complete = true;
+            }
+            Ok(_) => diagnostics.push("native edge classification coverage is incomplete".into()),
+            Err(reason) => diagnostics.push(format!("native edge classification: {reason}")),
+        }
+    }
+
+    let topology = topology_features::recognize_with_aag(brep, &graph);
+    let mut topology_counts = BTreeMap::<String, usize>::new();
+    let topology_features: Vec<_> = topology.iter().map(|feature| {
+        let class = format!("{:?}", feature.kind);
+        *topology_counts.entry(class.clone()).or_default() += 1;
+        json!({"class": class, "entity_kind": feature.entity_kind, "entity_id": feature.entity_id.0,
+            "related_ids": feature.related_entity_ids.iter().map(|id| id.0).collect::<Vec<_>>(),
+            "detail": feature.detail})
+    }).collect();
+    let graph = Arc::new(graph);
+    let machining = if native_complete {
+        if let (Some(native), Some(scale)) = (native.as_ref(), scale.filter(|v| v.is_finite() && *v > 0.0)) {
+            let (inventory, _, _, _, _, _) = native_feature_pipeline(
+                brep, &graph, id, scale, Some(native), true, &mut diagnostics);
+            feature_instances::evaluation_export(&graph, &inventory, Some(id.0))
+        } else {
+            diagnostics.push("manufacturing recognition requires verified native identities and known units".into());
+            Value::Null
+        }
+    } else { Value::Null };
+    let mut edge_counts = BTreeMap::<String, usize>::new();
+    for attribute in graph.edges().values() {
+        *edge_counts.entry(format!("{:?}", attribute.topology)).or_default() += 1;
+    }
+    let mut dihedral_counts = BTreeMap::<String, usize>::new();
+    if native_complete {
+        for kind in graph.dihedrals().values() {
+            *dihedral_counts.entry(format!("{kind:?}")).or_default() += 1;
+        }
+    }
+    let unknown_manifold: Vec<_> = graph.edges().iter().filter_map(|(&id, edge)| {
+        (edge.topology == EdgeTopology::Manifold &&
+            graph.dihedrals().get(&id).copied().unwrap_or(EdgeAdjacencyKind::Unknown) == EdgeAdjacencyKind::Unknown)
+            .then_some(id.0)
+    }).collect();
+    let source_face_ids: Vec<_> = graph.nodes().keys().map(|id| id.0).collect();
+    let source_edge_ids: Vec<_> = graph.edges().keys().map(|id| id.0).collect();
+    let native_face_pairs = native.as_ref().map(|model| {
+        graph.nodes().keys().map(|id| json!({"source_id":id.0,"occt_session_id":model.occt_face_ids[id]}))
+            .collect::<Vec<_>>()
+    });
+    let native_edge_pairs = native.as_ref().map(|model| {
+        graph.edges().keys().map(|id| json!({"source_id":id.0,"occt_session_id":model.occt_edge_ids[id]}))
+            .collect::<Vec<_>>()
+    });
+    json!({
+        "geometry_id": id.0, "structure_pass": true, "native_identity_verified": native.is_some(),
+        "native_adjacency_complete": native_complete,
+        "faces": source_face_ids, "edges": source_edge_ids,
+        "native_face_identity_session_only": native_face_pairs,
+        "native_edge_identity_session_only": native_edge_pairs,
+        "edge_topology_counts": edge_counts, "dihedral_counts": dihedral_counts,
+        "unknown_manifold_edge_ids": unknown_manifold,
+        "connected_components": graph.components().values().copied().collect::<BTreeSet<_>>().len(),
+        "face_pairs": graph.pairs().iter().map(|(&(a,b), edges)| json!({"a":a.0,"b":b.0,
+            "edge_ids":edges.iter().map(|id|id.0).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+        "uv": {"explicit_uses":coverage.explicit_uses,"missing_uses":coverage.missing_uses,
+            "unevaluable_uses":coverage.unevaluable_uses,"legacy_faces":coverage.legacy_faces,
+            "strict_validation_findings":strict_findings},
+        "topology_recognition": {"class_counts":topology_counts,"features":topology_features},
+        "machining_recognition": machining, "diagnostics": diagnostics,
+        "accuracy_metrics": null
+    })
+}
+
+fn recover(document: &Document, id: GeometryId, brep: &BRepTopology) -> Result<NativeHlrInput, String> {
+    let frames = BRepParameterFrames::from_document(document, id)?;
+    let recovered = cad_ir_consumer::kernel_neutral_brep::recover_brep_with_frames(
+        brep, &frames, cad_ir_consumer::kernel_neutral_brep::RecoveryOptions::default())?;
+    Ok(NativeHlrInput { solids: recovered.solids, shells: recovered.shells,
+        occt_face_ids: recovered.face_ids, occt_edge_ids: recovered.edge_ids })
+}
+
+fn audit_case(path: &Path) -> Result<Vec<Value>, String> {
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if extension == "stp" || extension == "step" {
+        let mut file = File::open(path).map_err(|e| e.to_string())?;
+        let xde = Solid::read_step_assembly_instances(&mut file).map_err(|e| format!("STEP/XDE: {e:?}"))?;
+        let mut rows = Vec::new();
+        let mut next_id = 1_u64;
+        for definition in &xde.definitions {
+            for (solid_index, solid) in definition.solids.iter().enumerate() {
+                let id = GeometryId(next_id);
+                next_id += 1;
+                let mut row = match crate::step_snapshot::extract(solid) {
+                    Ok(snapshot) => geometry(id, &snapshot.brep, Some(1.0), || Ok(NativeHlrInput {
+                        solids: vec![solid.shallow()], shells: vec![],
+                        occt_face_ids: snapshot.faces.clone(), occt_edge_ids: snapshot.edges.clone(),
+                    })),
+                    Err(error) => failure(id.0, error),
+                };
+                row["step_definition_id"] = json!(definition.id);
+                row["step_solid_index"] = json!(solid_index);
+                rows.push(row);
+            }
+        }
+        return Ok(rows);
+    }
+
+    let document = match extension.as_str() {
+        "sldprt" | "sldasm" => cad_ir::adapters::solidworks::import_solidworks_file(path)
+            .map_err(|e| format!("SolidWorks: {e}"))?,
+        "ipt" | "iam" => cad_ir::adapters::inventor::read_file_document(path)
+            .map_err(|e| format!("Inventor: {e}"))?,
+        _ => return Err(format!("unsupported format: {extension}")),
+    };
+    let scale = document.units.convert_length(1.0, UnitSystem::Millimeter);
+    let mut entries: Vec<_> = document.geometries.iter().collect();
+    entries.sort_by_key(|(id, _)| id.0);
+    Ok(entries.into_iter().map(|(&id, source)| {
+        let (GeometryData::BRep(brep) | GeometryData::Hybrid { brep, .. }) = &source.data else {
+            return failure(id.0, "no exact B-Rep; mesh/faceted recognition prohibited".into());
+        };
+        geometry(id, brep, scale, || recover(&document, id, brep))
+    }).collect())
+}
+
+pub(crate) fn run(manifest: &Path, output: &Path) -> Result<(), String> {
+    if output.exists() { return Err("audit output already exists; choose a fresh path".into()); }
+    let data: Value = serde_json::from_slice(&std::fs::read(manifest).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let cases = data.get("cases").and_then(Value::as_array).ok_or("expected cases array")?;
+    if cases.is_empty() { return Err("no cases".into()); }
+    let base = manifest.parent().unwrap_or_else(|| Path::new("."));
+    let mut seen = BTreeSet::new();
+    let mut jobs = Vec::new();
+    for case in cases {
+        let id = case.get("case_id").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or("missing case_id")?;
+        if !seen.insert(id) { return Err(format!("duplicate case_id: {id}")); }
+        let path = case.get("path").and_then(Value::as_str).ok_or("missing path")?;
+        jobs.push((id, base.join(path)));
+    }
+    let mut reports = Vec::new();
+    let (mut total, mut passed, mut native_verified, mut native_adjacency) = (0usize, 0usize, 0usize, 0usize);
+    let mut failed_cases = 0usize;
+    for (case_id, path) in jobs {
+        match audit_case(&path) {
+            Ok(rows) if !rows.is_empty() => {
+                let structure_pass = rows.iter().all(|row| row["structure_pass"].as_bool() == Some(true));
+                if !structure_pass { failed_cases += 1; }
+                total += rows.len();
+                passed += rows.iter().filter(|row| row["structure_pass"].as_bool() == Some(true)).count();
+                native_verified += rows.iter().filter(|row| row["native_identity_verified"].as_bool() == Some(true)).count();
+                native_adjacency += rows.iter().filter(|row| row["native_adjacency_complete"].as_bool() == Some(true)).count();
+                reports.push(json!({"case_id":case_id,"path":path,"structure_pass":structure_pass,"geometries":rows}));
+            }
+            Ok(_) => {
+                failed_cases += 1;
+                reports.push(json!({"case_id":case_id,"path":path,"structure_pass":false,"error":"no geometry definitions"}));
+            }
+            Err(error) => {
+                failed_cases += 1;
+                reports.push(json!({"case_id":case_id,"path":path,"structure_pass":false,"error":error}));
+            }
+        }
+    }
+    let result = json!({"schema":"drafton.aag-audit.v1","geometry_total":total,"structure_passed":passed,
+        "native_identity_verified":native_verified,"native_adjacency_complete":native_adjacency,
+        "failed_cases":failed_cases,"all_structure_pass":total>0 && failed_cases==0 && passed==total,
+        "all_native_adjacency_complete":total>0 && failed_cases==0 && native_adjacency==total,
+        "accuracy_metrics":null,"cases":reports});
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut file, &result).map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    if failed_cases == 0 && passed == total && native_adjacency == total && total > 0 { Ok(()) }
+    else { Err("AAG structure or native evidence incomplete; inspect audit JSON".into()) }
+}
