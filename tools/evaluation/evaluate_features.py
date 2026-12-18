@@ -287,8 +287,6 @@ def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, th
         failed_cases=len(failures),
         fraction=len(reports)/planned_count,
         full_coverage=not failures and batch.get("all_complete") is True,
-        triplet_complete_cases=None,
-        triplet_complete_rate=None,
         face_mapping_success_cases=mapping_success_cases,
         face_mapping_success_rate=mapping_success_cases/planned_count,
         label_faces_total=total_label_faces,
@@ -378,7 +376,7 @@ def main():
     if coverage is not None:
         result["all_complete"] = coverage["full_coverage"]
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-    if coverage is not None and not coverage["full_coverage"]:
+    if coverage is not None and not result["acceptance_ready"]:
         raise SystemExit(1)
 
 
