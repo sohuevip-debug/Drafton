@@ -2,15 +2,14 @@ diff --git a/dataset/main.py b/dataset/main.py
 index ff79f592..00000000 100644
 --- a/dataset/main.py
 +++ b/dataset/main.py
-@@ -29,6 +29,7 @@ import occ_utils
+@@ -29,6 +29,7 @@ from OCC.Extend.DataExchange import STEPControl_Writer
+ import Utils.occ_utils as occ_utils
  import feature_creation
 +from capture_mfinstseg_signatures import write_label_signatures
  
  
  
-@@ -158,12 +159,19 @@ def generate_shape(args):
-         step_path = os.path.join(dataset_dir, 'steps')
-         label_path = os.path.join(dataset_dir, 'labels')
+@@ -158,12 +158,19 @@ def generate_shape(args):
          step_path = os.path.join(step_path, shape_name + '.step')
          label_path = os.path.join(label_path, shape_name + '.json')
 +        signature_path = os.path.join(dataset_dir, 'signatures', shape_name + '.json')
@@ -31,7 +30,7 @@ index ff79f592..00000000 100644
              continue
          print('SUCCESS')
          break # success
-@@ -198,10 +206,13 @@ if __name__ == '__main__':
+@@ -198,10 +198,13 @@ if __name__ == '__main__':
          os.mkdir(dataset_dir)
      step_path = os.path.join(dataset_dir, 'steps')
      label_path = os.path.join(dataset_dir, 'labels')
