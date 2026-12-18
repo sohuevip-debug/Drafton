@@ -258,7 +258,9 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
         definition.occurrences.push(occurrence_id);
     }
 
-    document.validate().map_err(|errors| format!("STEP/XDE 转 CAD-IR 校验失败：{errors:#?}"))?;
+    // The single format-neutral Consumer performs the authoritative full
+    // Document validation immediately after this adapter returns. Validating
+    // here as well repeated the entire topology walk for every imported STEP.
     document.diagnostics.push(cad_ir::Diagnostic {
         severity: cad_ir::DiagnosticSeverity::Info,
         code: "step.import.performance".into(),
