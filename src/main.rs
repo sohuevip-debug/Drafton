@@ -2274,7 +2274,7 @@ impl MyCadApp {
                     let mut batch_meshes = Vec::with_capacity(BATCH_SIZE);
                     let mut batch_vertices = Vec::with_capacity(BATCH_SIZE);
                     for (index, solid) in solids.iter().enumerate() {
-                        let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation { deflection_linear: 0.0005, deflection_angular: 0.10, relative_linear: true })
+                        let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation { deflection_linear: 0.20, deflection_angular: 0.35, relative_linear: true })
                             .map_err(|e| format!("实体 {} 网格生成失败：{e:?}", index + 1))?;
                         let vertices = Self::build_model_vertices(&mesh, index, Some(0), None, &std::collections::HashSet::new(), None, &[], None, false);
                         batch_meshes.push(mesh);
