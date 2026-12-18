@@ -7,7 +7,7 @@
 use std::{collections::HashMap, fs::File, path::Path};
 
 use cad_ir::{
-    Document, Geometry, GeometryData, GeometryId, SourceDocument, SourceFormat,
+    Document, Geometry, GeometryData, GeometryId, SourceDocument, SourceFormat, TriangleMesh, MeshQuality,
     Transform, UnitSystem,
     products::{ComponentOccurrence, OccurrenceId, ProductDefinition,
         ProductDefinitionId, ProductDefinitionKind},
@@ -69,15 +69,55 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                     product.geometries.push(geometry_id);
                 }
                 Err(error) => {
-                    document.diagnostics.push(cad_ir::Diagnostic {
-                        severity: cad_ir::DiagnosticSeverity::Warning,
-                        code: "step.definition_brep_not_representable".into(),
-                        message: format!(
-                            "Definition {} ('{}'), solid {}: exact CAD-IR B-Rep snapshot was not emitted: {}",
-                            definition.id, definition.name, solid_index + 1, error
-                        ),
-                        source_id: None,
-                    });
+                    // Keep the component visible even when the current exact
+                    // topology bridge cannot yet express a NURBS/degenerate case.
+                    // Mesh fallback is display-only and is never sent to B-Rep
+                    // feature recognition.
+                    match Solid::mesh(std::iter::once(solid), cadrum::Tessellation {
+                        deflection_linear: 0.0005,
+                        deflection_angular: 0.10,
+                        relative_linear: true,
+                    }) {
+                        Ok(mesh) => {
+                            let indices = mesh.indices.iter().map(|index| u32::try_from(*index)
+                                .map_err(|_| "STEP mesh index exceeds CAD-IR u32 range"))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            let geometry_id = GeometryId(next_geometry_id);
+                            next_geometry_id = next_geometry_id.checked_add(1)
+                                .ok_or("geometry ID space exhausted")?;
+                            document.geometries.insert(geometry_id, Geometry {
+                                source_id: Some(cad_ir::SourceId {
+                                    namespace: "step.xde.display-mesh".into(),
+                                    value: format!("{}:{solid_index}", definition.id),
+                                }),
+                                material: None,
+                                name: Some(format!("{} / Solid {} (display mesh only)", definition.name, solid_index + 1)),
+                                data: GeometryData::TriangleMesh(TriangleMesh {
+                                    positions: mesh.vertices.iter().map(|point| point.to_array()).collect(),
+                                    normals: mesh.normals.iter().map(|normal| normal.to_array()).collect(),
+                                    indices,
+                                    source_face_ids: mesh.face_ids.clone(),
+                                    triangle_materials: vec![None; mesh.face_ids.len()],
+                                    edges: Vec::new(),
+                                    quality: MeshQuality::UNKNOWN,
+                                    lods: Vec::new(),
+                                }),
+                                properties: Vec::new(),
+                            });
+                            product.geometries.push(geometry_id);
+                        }
+                        Err(mesh_error) => {
+                            document.diagnostics.push(cad_ir::Diagnostic {
+                                severity: cad_ir::DiagnosticSeverity::Warning,
+                                code: "step.definition_geometry_unavailable".into(),
+                                message: format!(
+                                    "Definition {} ('{}'), solid {}: B-Rep bridge failed ({}) and display meshing failed ({:?})",
+                                    definition.id, definition.name, solid_index + 1, error, mesh_error
+                                ),
+                                source_id: None,
+                            });
+                        }
+                    }
                 }
             }
         }
