@@ -40,7 +40,7 @@ python tools/evaluation/convert_mfinstseg.py dataset/labels/sample01.json --outp
 cargo run --release --bin drafton -- --evaluate-batch batch.json output
 ```
 
-输入 `{"cases":[{"case_id":"sample01","step":"models/sample01.step"}]}`。输出每个样本的 inventory JSON 与 batch-report.json；失败保留记录并返回非零退出码。与 GUI 共用原生识别管线，不初始化 wgpu 或投影，STEP 批量入口现直接使用 OCCT STEP/XDE 读取，不经不支持 STEP 的 CAD-IR formats 入口，不生成显示网格。首批仅支持单一有效闭合实体、单壳和非退化解析曲线/曲面；保留源线框和真实边使用，按面积、重心、面边关联及端点范围校验双射；非解析载体和歧义明确报错。此双射并非 MFInstSeg 标签的 STEP 面遍历编号；仍需独立标签面映射。
+输入 `{"cases":[{"case_id":"sample01","step":"models/sample01.step"}]}`。输出每个样本的 inventory JSON 与 batch-report.json；失败保留记录并返回非零退出码。与 GUI 共用原生识别管线，不初始化 wgpu 或投影，STEP 批量入口现直接使用 OCCT STEP/XDE 读取，不经不支持 STEP 的 CAD-IR formats 入口，不生成显示网格。首批 STEP 快照仍以单一有效闭合实体、单壳和可验证拓扑为安全边界；保留源线框和真实边使用，按面积、重心、面边关联及端点范围校验双射。AAG 已开始保留有理/非有理 B-spline 曲面的阶数、控制点网格规模、参数域、周期性与 rational 标志，并验证 B-spline 曲线的有效参数域；退化边独立标记且不作为有效解析曲线证据。复杂周期样条、退化边周边的加工语义仍需真实样本回归，不能据此宣称全部 NURBS 已完成。此双射并非 MFInstSeg 标签的 STEP 面遍历编号；仍需独立标签面映射。
 
 快照为识别专用 CAD-IR 拓扑子集，尚未恢复完整 p-curve/NURBS 基础及 STEP 实体号，不作为通用 CAD 导入。导出 `step_face_signatures` 供独立标签对齐核验；`dataset_face_alignment_verified` 仅在下述独立参考映射成功时为 true，不能将快照编号直接当作 MFInstSeg 面编号。
 
@@ -60,7 +60,7 @@ from capture_mfinstseg_signatures import write_label_signatures
 write_label_signatures(signature_path, str(f_name), faces_list)
 ```
 
-将 tools/evaluation/capture_mfinstseg_signatures.py 放入原生成器可导入的路径；signature_path 由调用方设为新 sidecar 文件路径。仅用于评估，不参与 Drafton 编译，不增加 Drafton 依赖。使用 PythonOCC 与原生成器相同的几何环境；按原标签顺序采集面积、重心、曲面类型和真实共享边计数，禁止使用类别或底面信息推断映射。须保持同一生成样本的 STEP、标签与 sidecar 成套保存。旧数据集只有 STEP 和标签时，不能据此补造原始签名；仍需要独立编号证据。批量输出目录必须为空，避免旧库存及对齐文件污染当前运行。
+将 tools/evaluation/capture_mfinstseg_signatures.py 复制到 AAGNet 的 dataset/ 目录（与 main.py 同级），然后在 AAGNet 仓库根目录应用 `git apply /path/to/Drafton/tools/evaluation/patches/aagnet-generator-signatures.patch`。该补丁在 `generate_shape()` 中复用生成 seg/inst/bottom 的同一 `faces_list`，并将 STEP、标签、签名 sidecar 作为一组产物；任一保存失败会清理该样本的部分文件。仅用于数据集生成与离线评估，不参与 Drafton 编译，不增加 Drafton 运行时依赖。使用 PythonOCC 与原生成器相同的几何环境；按原标签顺序采集面积、重心、曲面类型和真实共享边计数，禁止使用类别或底面信息推断映射。须保持同一生成样本的 STEP、标签与 sidecar 成套保存。旧数据集只有 STEP 和标签时，不能据此补造原始签名；仍需要独立编号证据。批量输出目录必须为空，避免旧库存及对齐文件污染当前运行。
 
 ### 联合验证与逐类汇总
 
