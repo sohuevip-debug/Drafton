@@ -213,7 +213,8 @@ def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, th
     for case in planned:
         case_id = case["case_id"]
         truth_path = truth_dir / (case_id + ".json")
-        signature_path = batch_dir.parent / case.get("face_signatures", "")
+        signature_name = case.get("face_signatures")
+        signature_path = batch_dir.parent / signature_name if isinstance(signature_name, str) else batch_dir.parent / "__missing_signature__"
         face_count = None
         try:
             if truth_path.is_file():
