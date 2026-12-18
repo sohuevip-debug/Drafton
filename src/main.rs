@@ -2910,7 +2910,7 @@ impl MyCadApp {
 
                 let analysis = (|| -> Result<(), String> {
                     let mut file = File::open(&path).map_err(|error| format!("STEP 文件打开失败：{error}"))?;
-                    let mut assembly = Solid::read_step_assembly(&mut file)
+                    let assembly = Solid::read_step_assembly(&mut file)
                         .map_err(|error| format!("OCCT STEP B-Rep 读取失败：{error:?}"))?;
                     if assembly.solids.is_empty() {
                         return Err("STEP 中没有可用的原生 B-Rep Solid".into());
@@ -5728,8 +5728,7 @@ impl MyCadApp {
                             }
                         }
                         ConsumedModelRef::Occurrence { occurrence_id, definition_id, .. } => {
-                            ui.label(format!("Definition {}  /  Occurrence {}", definition_id.0, occurrence_id.0))
-                                .weak();
+                            ui.label(egui::RichText::new(format!("Definition {}  /  Occurrence {}", definition_id.0, occurrence_id.0)).weak());
                             if let Some(definition) = document.product_definitions.iter()
                                 .find(|definition| definition.id == *definition_id)
                             {
