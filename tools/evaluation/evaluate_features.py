@@ -360,15 +360,18 @@ def main():
                                  face_intersection=intersection, face_union=union,
                                  face_iou=intersection/union if union else None,
                                  represented_cases=len(rows))
-    triplets_complete = coverage is not None and coverage.get("complete_triplet_cases") == coverage.get("planned_cases")
+    sample_count_pass = coverage is not None and coverage.get("planned_cases") == 100
+    triplets_complete = coverage is not None and coverage.get("complete_triplet_cases") == 100
     mapping_complete = coverage is not None and coverage.get("face_mapping_full_coverage") is True
     result = dict(schema="drafton.feature-evaluation.v1", mode=args.mode,
                   per_class=per_class, evaluated_cases=len(reports),
                   bottom=aggregate["bottom"], semantic=aggregate["semantic"],
                   threshold=float(args.iou), all_complete=all(r["complete"] for r in reports),
                   overall=metrics(*counts), cases=reports, coverage=coverage,
-                  acceptance_ready=(coverage is not None and triplets_complete and mapping_complete),
-                  acceptance_gate=dict(required_samples=coverage.get("planned_cases") if coverage else None,
+                  acceptance_ready=(sample_count_pass and triplets_complete and mapping_complete),
+                  acceptance_gate=dict(required_samples=100,
+                                       planned_samples=coverage.get("planned_cases") if coverage else None,
+                                       sample_count_pass=sample_count_pass,
                                        triplets_pass=triplets_complete,
                                        independent_face_mapping_pass=mapping_complete,
                                        accuracy_gate_separate=True))
