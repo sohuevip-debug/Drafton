@@ -2696,7 +2696,8 @@ impl MyCadApp {
                             continue;
                         }
                     };
-                    let (mut graph, isolation_diagnostics, topology_incomplete)=if let Some(cached)=cached_aags.get(&geometry_id){
+                    let (mut graph, isolation_diagnostics, topology_incomplete)=if let Some(cached)=cached_aags.get(&geometry_id).filter(|cached|
+                        brep.validate_incidence().is_ok() && cached.nodes().len()==brep.faces.len()){
                         (cached.clone(),Vec::new(),false)
                     }else{
                         match brep_aag::BrepAag::build_isolated_components(brep){
