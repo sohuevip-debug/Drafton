@@ -92,7 +92,20 @@ def evaluate(inventory, truth, alignment, class_map, mode, threshold, allow_inco
     require(alignment["schema"] == "drafton.face-alignment.v1", "unsupported alignment schema")
     require(inventory["geometry_id"] == alignment["geometry_id"], "geometry mismatch")
     require(truth["case_id"] == alignment["case_id"], "case mismatch")
-    require(inventory["complete"] or allow_incomplete, "incomplete inventory; use explicit override for diagnostics")
+    if "case_id" in inventory:
+        require(inventory["case_id"] == truth["case_id"], "inventory case mismatch")
+    # Dataset scoring needs geometry-verified evidence bound to this inventory.
+    # A complete ID bijection alone cannot establish that the faces correspond.
+    dataset = truth.get("dataset") == "MFInstSeg" or truth.get("label_space") == "original-25"
+    if dataset or inventory.get("dataset_face_alignment_verified") is True:
+        require(inventory.get("dataset_face_alignment_verified") is True,
+                "dataset face alignment is not verified")
+        require(inventory.get("case_id") == truth["case_id"], "dataset inventory case mismatch")
+        require(alignment.get("method") == "independent_geometry_and_shared_edge_adjacency"
+                and inventory.get("dataset_face_alignment") == alignment,
+                "alignment does not match verified inventory evidence")
+    complete = inventory["complete"] is True and inventory.get("batch_case_complete", True) is True
+    require(complete or allow_incomplete, "incomplete inventory; use explicit override for diagnostics")
     source = face_set([v["id"] for v in inventory["faces"]])
     target = face_set(truth["face_ids"])
     rows = alignment["pairs"]
@@ -168,7 +181,7 @@ def evaluate(inventory, truth, alignment, class_map, mode, threshold, allow_inco
                         accuracy=sum(chosen[i] == expected[i] for i in target)/len(target),
                         ambiguous=sum(v == "ambiguous" for v in chosen.values()),
                         confusion={k:dict(v) for k,v in sorted(confusion.items())})
-    return dict(case_id=truth["case_id"], mode=mode, complete=inventory["complete"],
+    return dict(case_id=truth["case_id"], mode=mode, complete=complete,
                 bottom=bottom_scores, semantic=semantic,
                 threshold=float(threshold), excluded=dict(excluded),
                 overall=metrics(len(hits), len(pred)-len(hits), len(actual)-len(hits)),
@@ -217,7 +230,18 @@ def main():
             aggregate[name] = dict(correct=correct,total=total,ambiguous=ambiguous,
                 accuracy=correct/total if total else None, annotated_cases=len(rows),
                 confusion={k:dict(v) for k,v in sorted(confusion.items())})
+    per_class = {}
+    for family in sorted({c for r in reports for c in r["per_class"]}):
+        rows = [r["per_class"][family] for r in reports if family in r["per_class"]]
+        tp, fp, fn, intersection, union = (
+            sum(row[k] for row in rows)
+            for k in ("tp", "fp", "fn", "face_intersection", "face_union"))
+        per_class[family] = dict(**metrics(tp, fp, fn),
+                                 face_intersection=intersection, face_union=union,
+                                 face_iou=intersection/union if union else None,
+                                 represented_cases=len(rows))
     result = dict(schema="drafton.feature-evaluation.v1", mode=args.mode,
+                  per_class=per_class, evaluated_cases=len(reports),
                   bottom=aggregate["bottom"], semantic=aggregate["semantic"],
                   threshold=float(args.iou), all_complete=all(r["complete"] for r in reports),
                   overall=metrics(*counts), cases=reports)
