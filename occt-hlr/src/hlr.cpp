@@ -97,19 +97,29 @@ rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> paylo
         }
         for(int i=1;i<=es.Extent();++i){
             const auto e=TopoDS::Edge(es(i).Oriented(TopAbs_FORWARD));
-            if(BRep_Tool::Degenerated(e))throw std::runtime_error("Degenerated edge not supported by analytic snapshot");
-            BRepAdaptor_Curve a(e);
-            int kind=0;gp_Pnt o;gp_Dir d(0,0,1);double p1=0,p2=0;
-            switch(a.GetType()){
-            case GeomAbs_Line:{auto q=a.Line();kind=1;o=q.Location();d=q.Direction();break;}
-            case GeomAbs_Circle:{auto q=a.Circle();kind=2;o=q.Location();d=q.Axis().Direction();p1=q.Radius();break;}
-            case GeomAbs_Ellipse:{auto q=a.Ellipse();kind=3;o=q.Location();d=q.Axis().Direction();p1=q.MajorRadius();p2=q.MinorRadius();break;}
-            default:kind=4;break;
+            const bool degenerated=BRep_Tool::Degenerated(e);
+            int kind=0;gp_Pnt o;gp_Dir d(0,0,1);double p1=0,p2=0,first=0,last=0;
+            if(degenerated){
+                // A degenerated edge (typically a pole of a sphere/cone) is still
+                // a real topological edge. Preserve its vertex and parameter range.
+                kind=4;
+                BRep_Tool::Range(e,first,last);
+            }else{
+                BRepAdaptor_Curve a(e);
+                switch(a.GetType()){
+                case GeomAbs_Line:{auto q=a.Line();kind=1;o=q.Location();d=q.Direction();break;}
+                case GeomAbs_Circle:{auto q=a.Circle();kind=2;o=q.Location();d=q.Axis().Direction();p1=q.Radius();break;}
+                case GeomAbs_Ellipse:{auto q=a.Ellipse();kind=3;o=q.Location();d=q.Axis().Direction();p1=q.MajorRadius();p2=q.MinorRadius();break;}
+                default:kind=4;break;
+                }
+                first=a.FirstParameter();last=a.LastParameter();
             }
             put(kind);point(o);dir(d);put(p1);put(p2);put(BRep_Tool::Tolerance(e));
-            put(a.FirstParameter());put(a.LastParameter());
+            put(first);put(last);
             TopoDS_Vertex v1,v2;TopExp::Vertices(e,v1,v2);
-            if(v1.IsNull()||v2.IsNull())throw std::runtime_error("Missing edge vertices");
+            if(v1.IsNull()&&v2.IsNull())throw std::runtime_error("Missing edge vertices");
+            if(v1.IsNull())v1=v2;
+            if(v2.IsNull())v2=v1;
             put(vs.FindIndex(v1));put(vs.FindIndex(v2));
         }
         for(int i=1;i<=fs.Extent();++i){
