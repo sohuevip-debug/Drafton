@@ -415,7 +415,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         }
     }
     for vertex in &brep.vertices {
-        let related = vertex_faces.get(&vertex.id).map(|faces| faces.iter().copied().collect())
+        let related: Vec<TopologyId> = vertex_faces.get(&vertex.id).map(|faces| faces.iter().copied().collect())
             .unwrap_or_default();
         if related.is_empty(){continue;}
         features.push(TopoGeomFeature {
