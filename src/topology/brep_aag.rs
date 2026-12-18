@@ -233,7 +233,16 @@ impl BrepAag {
                 }
                 cad_ir::topology::TopologyError::InvalidFace(id)=>{affected.insert(*id);}
                 cad_ir::topology::TopologyError::InvalidShell(id)=>{
-                    if let Some(shell)=brep.shells.iter().find(|item|item.id==*id){affected.extend(shell.faces.iter().copied());}
+                    match shell_local_fault_faces(brep,*id) {
+                        Some((faces,detail)) => {
+                            affected.extend(faces);
+                            diagnostics.push(format!("InvalidShell {}：仅隔离局部违规 Face；{}",id.0,detail));
+                        }
+                        None => {
+                            global_blocker=true;
+                            diagnostics.push(format!("InvalidShell {}：缺少可定位的边界证据，禁止猜测性隔离",id.0));
+                        }
+                    }
                 }
                 cad_ir::topology::TopologyError::InvalidSolid(id)=>{
                     if let Some(solid)=brep.solids.iter().find(|item|item.id==*id){
@@ -568,6 +577,47 @@ impl BrepAag {
     }
 }
 
+/// Attribute shell-level incidence/orientation failures to the smallest
+/// face set supported by boundary evidence. Unknown/global failures stay blocked.
+fn shell_local_fault_faces(brep:&BRepTopology,shell_id:TopologyId)->Option<(BTreeSet<TopologyId>,String)>{
+    let shell=brep.shells.iter().find(|item|item.id==shell_id)?;
+    if shell.faces.is_empty(){return None;}
+    let existing:BTreeSet<_>=brep.faces.iter().map(|face|face.id).collect();
+    let mut affected=BTreeSet::new();
+    let mut details=Vec::new();
+    let mut seen=BTreeSet::new();
+    for face in &shell.faces {
+        if !existing.contains(face){return None;}
+        if !seen.insert(*face){
+            affected.insert(*face);
+            details.push(format!("重复 Face 引用 {}",face.0));
+        }
+    }
+    let closure=brep.shell_closure_report(shell_id)?;
+    for edge in &closure.edges {
+        if matches!(edge.classification,
+            cad_ir::topology::ShellEdgeUseKind::Open
+            | cad_ir::topology::ShellEdgeUseKind::NonManifold
+            | cad_ir::topology::ShellEdgeUseKind::InvalidMultiplicity)
+        {
+            affected.extend(edge.faces.iter().copied().filter(|id|existing.contains(id)));
+            details.push(format!("Edge {} {:?} uses={} faces={:?}",edge.edge.0,
+                edge.classification,edge.use_count,edge.faces.iter().map(|id|id.0).collect::<Vec<_>>()));
+        }
+    }
+    if let Some(orientation)=brep.shell_orientation_report(shell_id){
+        for edge_id in &orientation.conflicting_edges {
+            if let Some(edge)=orientation.edges.iter().find(|edge|edge.edge==*edge_id){
+                affected.extend(edge.uses.iter().map(|usage|usage.face).filter(|id|existing.contains(id)));
+                details.push(format!("Edge {} 两侧方向冲突 faces={:?}",edge_id.0,
+                    edge.uses.iter().map(|usage|usage.face.0).collect::<Vec<_>>()));
+            }
+        }
+    }
+    if affected.is_empty(){return None;}
+    Some((affected,details.join("；")))
+}
+
 fn partial_shell_count(brep:&BRepTopology,valid_faces:&BTreeSet<TopologyId>)->usize{
     brep.shells.iter().filter(|shell|shell.faces.iter().any(|id|valid_faces.contains(id))).count()
 }
@@ -622,6 +672,29 @@ mod tests{
         assert_eq!(graph.face_index(TopologyId(2)),Some(1));
         assert!(graph.components().contains_key(&TopologyId(2)));
         assert!(brep.faces.iter().any(|face|face.id==TopologyId(1)));
+    }
+
+    #[test]
+    fn invalid_shell_isolated_by_faulty_edges_not_entire_shell(){
+        use cad_ir::topology::BRepShell;
+        let mut brep=fixture();
+        let edge=|id:u64|BRepEdge{id:TopologyId(id),vertices:Vec::new(),
+            curve:CurveGeometry::Line{origin:Point3([0.0;3]),direction:Direction3([1.0,0.0,0.0])},
+            range:ParameterRange{start:0.0,end:1.0},orientation:Orientation::Forward,tolerance:1.0e-7,is_closed:false};
+        brep.edges.extend((16..19).map(edge));
+        brep.wires.push(BRepWire{id:TopologyId(23),edges:vec![16,17,18].into_iter().map(TopologyId).collect(),edge_uses:Vec::new(),is_closed:true});
+        brep.wires.push(BRepWire{id:TopologyId(24),edges:vec![16,17,18].into_iter().map(TopologyId).collect(),edge_uses:Vec::new(),is_closed:true});
+        brep.faces[3]=face(4,vec![TopologyId(23)],false);
+        let mut fifth=face(5,vec![TopologyId(24)],false);
+        fifth.orientation=Orientation::Reversed;
+        brep.faces.push(fifth);
+        brep.shells.push(BRepShell{id:TopologyId(60),faces:(1..=5).map(TopologyId).collect(),is_closed:true});
+        let (graph,report)=BrepAag::build_isolated_components(&brep).unwrap();
+        assert!(report.iter().any(|item|item.contains("InvalidShell 60")));
+        for id in 1..=3 {assert!(!graph.nodes().contains_key(&TopologyId(id)));}
+        assert!(graph.nodes().contains_key(&TopologyId(4)));
+        assert!(graph.nodes().contains_key(&TopologyId(5)));
+        assert_eq!(graph.face_index(TopologyId(4)),Some(3));
     }
 
     #[test]
