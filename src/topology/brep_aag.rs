@@ -267,14 +267,9 @@ impl BrepAag {
                 |cad_ir::topology::TopologyError::InvalidParametricTolerance=>{global_blocker=true;}
             }
             affected.retain(|id|brep.faces.iter().any(|face|face.id==*id));
-            if affected.is_empty() && !matches!(error,
-                cad_ir::topology::TopologyError::InvalidShell(_)
-                |cad_ir::topology::TopologyError::InvalidSolid(_)
-                |cad_ir::topology::TopologyError::InvalidRegion(_)
-                |cad_ir::topology::TopologyError::InvalidBody(_)
-                |cad_ir::topology::TopologyError::InvalidCompound(_)){
-                global_blocker=true;
-            }
+            // Unowned/orphan topology records are retained in the diagnostic
+            // report but do not poison unrelated face components. Duplicate IDs
+            // and invalid global tolerances remain hard blockers above.
             excluded.extend(affected);
         }
         if global_blocker{
@@ -588,6 +583,26 @@ mod tests{
                 face(3,vec![TopologyId(22)],false),face(4,Vec::new(),false)],
             loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()}
     }
+    #[test]
+    fn isolated_aag_excludes_invalid_loop_face_and_preserves_source_indices(){
+        let mut brep=fixture();
+        brep.coedges=vec![BRepCoedge{
+            id:TopologyId(40),edge:TopologyId(10),orientation:Orientation::Forward,
+            pcurve_indices:vec![99],
+        }];
+        brep.loops.push(BRepLoop{
+            id:TopologyId(50),face:TopologyId(1),role:WireRole::Outer,
+            coedges:vec![TopologyId(40)],is_closed:false,
+        });
+        let (graph,report)=BrepAag::build_isolated_components(&brep).unwrap();
+        assert!(!report.is_empty());
+        assert!(!graph.nodes().contains_key(&TopologyId(1)));
+        assert!(graph.nodes().contains_key(&TopologyId(2)));
+        assert_eq!(graph.face_index(TopologyId(2)),Some(1));
+        assert!(graph.components().contains_key(&TopologyId(2)));
+        assert!(brep.faces.iter().any(|face|face.id==TopologyId(1)));
+    }
+
     #[test]
     fn semantic_carrier_never_claims_invalid_geometry(){
         let mut brep=fixture();
