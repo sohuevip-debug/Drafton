@@ -2696,11 +2696,42 @@ impl MyCadApp {
                             continue;
                         }
                     };
-                    let mut graph=if let Some(cached)=cached_aags.get(&geometry_id){cached.clone()}else{
-                        match brep_aag::BrepAag::build(brep){Ok(graph)=>Arc::new(graph),Err(error)=>{
-                            diagnostics.push(format!("Geometry {}：AAG 构建拒绝无效拓扑：{error}",geometry_id.0));continue;
-                        }}
+                    let (mut graph, isolation_diagnostics, topology_incomplete)=if let Some(cached)=cached_aags.get(&geometry_id){
+                        (cached.clone(),Vec::new(),false)
+                    }else{
+                        match brep_aag::BrepAag::build_isolated_components(brep){
+                            Ok((graph,report))=>{
+                                let incomplete=!report.is_empty();
+                                (Arc::new(graph),report,incomplete)
+                            }
+                            Err(error)=>{
+                                diagnostics.push(format!("Geometry {}：AAG 无法安全隔离拓扑错误：{error}",geometry_id.0));
+                                continue;
+                            }
+                        }
                     };
+                    for detail in isolation_diagnostics{
+                        diagnostics.push(format!("Geometry {}：{}",geometry_id.0,detail));
+                    }
+                    if topology_incomplete{
+                        let topo_features=topology_features::recognize_with_aag(brep,&graph);
+                        let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
+                        diagnostics.push(format!(
+                            "Geometry {}：部分 B-Rep 拓扑分析完成；有效 Face={}，有效 Edge={}，几何拓扑特征={}；加工特征识别=跳过（源拓扑不完整，禁止不完整输入进入加工识别）。",
+                            geometry_id.0,graph.nodes().len(),graph.edges().values().filter(|edge|!edge.faces.is_empty()).count(),topo_features.len()
+                        ));
+                        for model_index in model_indices{
+                            topology_results.push(ModelGeometryTopology{
+                                model_index,geometry_id:Some(geometry_id),aag:Some(graph.clone()),
+                                folded_aag:None,native_instances:None,hole_patterns:None,
+                                summary:summary.clone(),topo_features:topo_features.clone(),
+                                supporting_evidence:Arc::new(Vec::new()),candidate_count:0,
+                                rejected_candidate_count:0,projection_views:Arc::new(Vec::new()),
+                                recognizer_failure_count:0,
+                            });
+                        }
+                        continue;
+                    }
                     let uv = brep.parameter_curve_coverage();
                     let components = graph.components().values().copied()
                         .collect::<std::collections::BTreeSet<_>>().len();
