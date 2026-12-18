@@ -42,6 +42,8 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
     for case_id in ids:
         source = dataset / "labels" / f"{case_id}.json"
         target = truth_dir / f"{case_id}.json"
+        if target.exists():
+            target.unlink()
         if not source.is_file():
             missing.append(case_id)
             continue
