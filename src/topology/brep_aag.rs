@@ -327,9 +327,11 @@ impl BrepAag {
             }
             component+=1;
         }
+        let shell_count=partial_shell_count(brep,&valid_faces);
+        let invalid_ratio=excluded.len() as f64/brep.faces.len().max(1) as f64;
         diagnostics.push(format!(
-            "Strict topology validation found {} errors; isolated {} invalid Face(s), retained {} valid Face(s) in {} connected component(s).",
-            errors.len(),excluded.len(),valid_faces.len(),component
+            "Strict topology validation found {} errors; isolated {} invalid Face(s), retained {} valid Face(s) across {} retained Shell(s) and {} face-connected component(s); invalid-face coverage {:.2}%.",
+            errors.len(),excluded.len(),valid_faces.len(),shell_count,component,invalid_ratio*100.0
         ));
         for error in &errors{diagnostics.push(format!("strict topology error: {error:?}"));}
         Ok((graph,diagnostics))
@@ -552,6 +554,10 @@ impl BrepAag {
         }
         result
     }
+}
+
+fn partial_shell_count(brep:&BRepTopology,valid_faces:&BTreeSet<TopologyId>)->usize{
+    brep.shells.iter().filter(|shell|shell.faces.iter().any(|id|valid_faces.contains(id))).count()
 }
 
 fn incidence_multiplicity(edges:&[TopologyId])->BTreeMap<TopologyId,usize>{
