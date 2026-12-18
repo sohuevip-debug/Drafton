@@ -2850,7 +2850,7 @@ impl MyCadApp {
 
 
     fn start_step_feature_recognition(&mut self) {
-        if self.step_receiver.is_some() {
+        if self.pending_load.is_some() {
             self.feature_status = "模型仍在加载，请等待加载完成后再执行特征识别。".into();
             self.status = self.feature_status.clone();
             return;
@@ -2988,7 +2988,9 @@ impl MyCadApp {
                 };
                 self.status = self.feature_status.clone();
                 self.log(self.feature_status.clone());
-                for diagnostic in self.feature_diagnostics.iter().take(20) {
+                let diagnostics_to_log: Vec<String> =
+                    self.feature_diagnostics.iter().take(20).cloned().collect();
+                for diagnostic in diagnostics_to_log {
                     self.log(format!("特征识别诊断：{diagnostic}"));
                 }
                 if self.feature_diagnostics.len() > 20 {
