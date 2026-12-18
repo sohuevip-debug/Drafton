@@ -736,6 +736,8 @@ mod tests{
             assert_eq!(graph.edges()[&TopologyId(id)].topology,kind);
         }
         assert!(graph.neighbours()[&TopologyId(3)].is_empty());
+        assert_eq!(graph.components()[&TopologyId(1)],graph.components()[&TopologyId(3)]);
+        assert_ne!(graph.components()[&TopologyId(1)],graph.components()[&TopologyId(4)]);
         let allowed=BTreeSet::from([TopologyId(2),TopologyId(3),TopologyId(4)]);
         assert_eq!(graph.subgraph_components(&allowed),vec![vec![TopologyId(2)],vec![TopologyId(3)],vec![TopologyId(4)]]);
         assert_eq!(graph.pairs().len(),1);
