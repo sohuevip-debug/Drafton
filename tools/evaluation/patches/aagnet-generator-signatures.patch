@@ -48,7 +48,7 @@ index ff79f592..00000000 100644
 +        raise ValueError('invalid MFInstSeg generation configuration')
 +    random.seed(seed)
 +
-+@@ -198,8 +202,7 @@ if __name__ == '__main__':
+@@ -198,8 +202,7 @@ if __name__ == '__main__':
 -    if not os.path.exists(dataset_dir):
 -        os.mkdir(dataset_dir)
 +    os.makedirs(dataset_dir, exist_ok=True)
