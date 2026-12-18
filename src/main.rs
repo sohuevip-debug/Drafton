@@ -435,6 +435,8 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
                                 .map_err(|e|e.to_string())?;
                             alignment_file=Some(name);
                             export["dataset_face_alignment_verified"]=serde_json::json!(true);
+                            // Bind the verified mapping to this inventory, not only to a sidecar.
+                            export["dataset_face_alignment"]=value;
                         }
                         Err(error)=>{alignment_error=Some(error);all_complete=false;}
                     }
