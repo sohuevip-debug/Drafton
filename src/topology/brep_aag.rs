@@ -690,7 +690,24 @@ mod tests{
         let mut fifth=face(5,vec![TopologyId(24)],false);
         fifth.orientation=Orientation::Reversed;
         brep.faces.push(fifth);
+        // The strict CAD-IR shell validator only checks closure when every
+        // face has explicit coedge loops. Wire-only fixtures cannot trigger it.
+        for (face_id,edges) in [(1,vec![10,11,12,12,13,15]),(2,vec![10,11,15]),
+            (3,vec![15]),(4,vec![16,17,18]),(5,vec![16,17,18])] {
+            let mut coedges=Vec::new();
+            for (index,edge_id) in edges.into_iter().enumerate(){
+                let id=TopologyId(100+face_id*10+index as u64);
+                brep.coedges.push(BRepCoedge{id,edge:TopologyId(edge_id),
+                    orientation:if face_id==2 {Orientation::Reversed}else{Orientation::Forward},
+                    pcurve_indices:vec![]});
+                coedges.push(id);
+            }
+            brep.loops.push(BRepLoop{id:TopologyId(200+face_id),face:TopologyId(face_id),
+                role:WireRole::Outer,coedges,is_closed:false});
+        }
         brep.shells.push(BRepShell{id:TopologyId(60),faces:(1..=5).map(TopologyId).collect(),is_closed:true});
+        assert!(brep.validate_incidence().unwrap_err().iter().any(|error|
+            matches!(error,cad_ir::topology::TopologyError::InvalidShell(id) if *id==TopologyId(60))));
         let (graph,report)=BrepAag::build_isolated_components(&brep).unwrap();
         assert!(report.iter().any(|item|item.contains("InvalidShell 60")));
         for id in 1..=3 {assert!(!graph.nodes().contains_key(&TopologyId(id)));}
