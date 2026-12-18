@@ -92,7 +92,7 @@ fn geometry(
             "geometry_id":id.0,"structure_pass":false,"partial_analysis":true,
             "native_identity_verified":false,"native_adjacency_complete":false,
             "source_face_count":total_faces,"valid_face_count":valid_faces,"excluded_face_count":excluded_faces,
-            "failure_coverage":if total_faces>0 {excluded_faces as f64/total_faces as f64} else {1.0},
+            "invalid_face_coverage":if total_faces>0 {excluded_faces as f64/total_faces as f64} else {1.0},
             "connected_components":graph.components().values().copied().collect::<BTreeSet<_>>().len(),
             "structural_errors":errors.iter().map(|error|format!("{error:?}")).collect::<Vec<_>>(),
             "isolation_diagnostics":isolation_report,
@@ -294,7 +294,9 @@ pub(crate) fn run(manifest: &Path, output: &Path) -> Result<(), String> {
     }
     let result = json!({"schema":"drafton.aag-audit.v1","geometry_total":total,"structure_passed":passed,
         "native_identity_verified":native_verified,"native_adjacency_complete":native_adjacency,
-        "failed_cases":failed_cases,"all_structure_pass":total>0 && failed_cases==0 && passed==total,
+        "failed_cases":failed_cases,
+        "failure_coverage":if total>0 {(total.saturating_sub(passed)) as f64/total as f64} else {1.0},
+        "all_structure_pass":total>0 && failed_cases==0 && passed==total,
         "all_native_adjacency_complete":total>0 && failed_cases==0 && native_adjacency==total,
         "accuracy_metrics":null,"cases":reports});
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(|e| e.to_string())?;
