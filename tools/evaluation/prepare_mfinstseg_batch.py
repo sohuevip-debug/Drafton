@@ -39,6 +39,7 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
     truth_dir.mkdir(parents=True, exist_ok=True)
     converted = 0
     missing = []
+    invalid = []
     for case_id in ids:
         source = dataset / "labels" / f"{case_id}.json"
         target = truth_dir / f"{case_id}.json"
@@ -47,10 +48,13 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
         if not source.is_file():
             missing.append(case_id)
             continue
-        truth = convert(json.loads(source.read_text(encoding="utf-8-sig")), case_id)
-        target.write_text(json.dumps(truth, ensure_ascii=False, indent=2, allow_nan=False),
-                          encoding="utf-8")
-        converted += 1
+        try:
+            truth = convert(json.loads(source.read_text(encoding="utf-8-sig")), case_id)
+            target.write_text(json.dumps(truth, ensure_ascii=False, indent=2, allow_nan=False),
+                              encoding="utf-8")
+            converted += 1
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+            invalid.append({"case_id": case_id, "error": str(error)})
 
     class_map = {}
     if class_map_path is not None:
@@ -72,6 +76,7 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
         "planned_cases": len(ids),
         "truth_converted": converted,
         "missing_label_files": missing,
+        "invalid_label_files": invalid,
         "manifest": str(manifest_path),
         "batch_plan": str(plan_path),
     }
