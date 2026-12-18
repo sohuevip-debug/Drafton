@@ -2818,6 +2818,25 @@ impl MyCadApp {
                     } else if graph.source()==brep_aag::DihedralSource::Occt {
                         Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
                     }
+                    // A valid incidence graph alone is not manufacturing evidence.
+                    // Keep geometry recognition independent of the native machining gate.
+                    if native_hlr.is_none() || native_adjacency.is_none() {
+                        Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
+                        let topo_features=topology_features::recognize_with_aag(brep,&graph);
+                        let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
+                        let projection_views=Arc::new(projection_views);
+                        diagnostics.push(format!("Geometry {}：几何拓扑特征={}；加工识别未执行（缺少完整核验的原生拓扑或逐边证据），不计为零候选成功。",geometry_id.0,topo_features.len()));
+                        for model_index in model_indices {
+                            topology_results.push(ModelGeometryTopology{
+                                model_index,geometry_id:Some(geometry_id),aag:Some(graph.clone()),
+                                folded_aag:None,native_instances:None,hole_patterns:None,
+                                summary:summary.clone(),topo_features:topo_features.clone(),
+                                supporting_evidence:Arc::new(Vec::new()),projection_views:projection_views.clone(),
+                                candidate_count:0,rejected_candidate_count:0,recognizer_failure_count:0,
+                            });
+                        }
+                        continue;
+                    }
                     let (inventory,native_evidence,recess_candidates,native_topo,folded_aag,folded_features)=
                         native_feature_pipeline(brep,&graph,geometry_id,unit_scale,native_hlr,native_adjacency.is_some(),&mut diagnostics);
                     let native_instances=Arc::new(inventory);
