@@ -47,7 +47,7 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
         b.vertices.push(BRepVertex{id:id(VERT,i),point,tolerance});
     }
     for i in 1..=ne{
-        let kind=r.n(3)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
+        let kind=r.n(4)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
         let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;
         let range=ParameterRange{start:r.f()?,end:r.f()?};
         let (u,v)=(r.n(nv)?,r.n(nv)?);
@@ -56,6 +56,7 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
             1=>CurveGeometry::Line{origin:o,direction:a},
             2 if p1>0.=>CurveGeometry::Circle{center:o,axis:a,radius:p1},
             3 if p1>=p2&&p2>0.=>CurveGeometry::Ellipse{center:o,axis:a,major_radius:p1,minor_radius:p2},
+            4=>CurveGeometry::Other{type_name:"OCCT non-analytic curve".into()},
             _=>return Err("invalid edge carrier".into())
         };
         let mut vertices=vec![id(VERT,u)];if u!=v{vertices.push(id(VERT,v));}
@@ -64,7 +65,7 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
     }
     let mut signatures=Vec::new();
     for i in 1..=nf{
-        let kind=r.n(5)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
+        let kind=r.n(6)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
         let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;let orientation=r.orientation()?;
         let u_periodic=r.flag()?;let v_periodic=r.flag()?;
         let area=r.f()?;let center=r.p()?;
@@ -75,6 +76,7 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
             3 if p1.abs()>0.&&p1.abs()<std::f64::consts::FRAC_PI_2=>SurfaceGeometry::Cone{origin:o,axis:a,semi_angle:p1},
             4 if p1>0.=>SurfaceGeometry::Sphere{center:o,radius:p1},
             5 if p1>p2&&p2>0.=>SurfaceGeometry::Torus{center:o,axis:a,major_radius:p1,minor_radius:p2},
+            6=>SurfaceGeometry::Other{type_name:"OCCT non-analytic surface".into()},
             _=>return Err("invalid face carrier".into()),
         };
         let count=r.n(4096)?;let mut wires=Vec::new();let mut roles=Vec::new();
