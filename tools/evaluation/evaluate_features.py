@@ -192,7 +192,7 @@ def evaluate(inventory, truth, alignment, class_map, mode, threshold, allow_inco
 
 
 def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, threshold):
-    """Score only verified successful rows; retain every planned failure."""
+    """Score verified cases and report sample- and face-level alignment coverage."""
     require(batch.get("schema") == "drafton.batch-recognition.v1", "unsupported batch schema")
     planned = plan.get("cases")
     require(isinstance(planned, list) and planned, "empty batch plan")
@@ -204,9 +204,37 @@ def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, th
     require(isinstance(rows, list), "invalid batch rows")
     by_id = {row["case_id"]: row for row in rows}
     require(len(by_id) == len(rows) and set(by_id) <= set(ids), "duplicate or unexpected batch cases")
-    reports, failures = [], []
-    for case_id in ids:
+
+    reports, failures, mapping_failures = [], [], []
+    mapping_success_cases = 0
+    mapped_label_faces = 0
+    total_label_faces = 0
+    face_count_known_cases = 0
+    for case in planned:
+        case_id = case["case_id"]
+        truth_path = truth_dir / (case_id + ".json")
+        signature_path = batch_dir.parent / case.get("face_signatures", "")
+        face_count = None
+        try:
+            if truth_path.is_file():
+                candidate_truth = load(truth_path)
+                if candidate_truth.get("case_id") == case_id:
+                    face_ids = candidate_truth.get("face_ids")
+                    if isinstance(face_ids, list) and all(type(value) is int for value in face_ids):
+                        face_count = len(face_ids)
+            if face_count is None and signature_path.is_file():
+                signatures = load(signature_path)
+                if signatures.get("case_id") == case_id and isinstance(signatures.get("faces"), list):
+                    face_count = len(signatures["faces"])
+        except (ValueError, KeyError, TypeError, OSError):
+            face_count = None
+        if face_count is not None and face_count > 0:
+            face_count_known_cases += 1
+            total_label_faces += face_count
+
         row = by_id.get(case_id)
+        mapping_ok = False
+        mapping_error = "missing batch result"
         try:
             require(row is not None, "missing batch result")
             require(row.get("complete") is True and row.get("dataset_face_alignment_verified") is True,
@@ -214,18 +242,59 @@ def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, th
             require(row.get("inventory") == case_id + ".inventory.json"
                     and row.get("alignment") == case_id + ".alignment.json", "unexpected batch artifact name")
             inv = load(batch_dir / row["inventory"])
-            truth = load(truth_dir / (case_id + ".json"))
+            truth = load(truth_path)
             alignment = load(batch_dir / row["alignment"])
             require(truth.get("case_id") == case_id and inv.get("case_id") == case_id,
                     "batch case identity mismatch")
             require(truth.get("dataset") == "MFInstSeg", "expected MFInstSeg truth")
+            source = face_set([value["id"] for value in inv["faces"]])
+            target = face_set(truth["face_ids"])
+            pairs = alignment.get("pairs")
+            require(alignment.get("method") == "independent_geometry_and_shared_edge_adjacency",
+                    "alignment method is not independently geometry-verified")
+            require(inv.get("dataset_face_alignment") == alignment,
+                    "alignment sidecar is not bound to inventory evidence")
+            require(isinstance(pairs, list)
+                    and all(isinstance(pair, list) and len(pair) == 2
+                            and all(type(value) is int for value in pair) for pair in pairs),
+                    "invalid face alignment pairs")
+            require(len(pairs) == len(source) == len(target)
+                    and {pair[0] for pair in pairs} == source
+                    and {pair[1] for pair in pairs} == target
+                    and len({pair[0] for pair in pairs}) == len(pairs)
+                    and len({pair[1] for pair in pairs}) == len(pairs),
+                    "independent face mapping is not a complete bijection")
+            mapping_ok = True
+            mapping_error = None
             reports.append(evaluate(inv, truth, alignment, class_map, mode, threshold))
         except (ValueError, KeyError, TypeError, OSError) as error:
-            failures.append(dict(case_id=case_id, error=str(error)))
-    coverage = dict(planned_cases=len(ids), scored_cases=len(reports),
-                    failed_cases=len(failures), fraction=len(reports)/len(ids),
-                    full_coverage=not failures and batch.get("all_complete") is True,
-                    failures=failures)
+            mapping_error = str(error)
+            failures.append(dict(case_id=case_id, error=mapping_error))
+        if mapping_ok:
+            mapping_success_cases += 1
+            mapped_label_faces += len(target)
+        else:
+            mapping_failures.append(dict(case_id=case_id, error=mapping_error))
+
+    planned_count = len(ids)
+    coverage = dict(
+        planned_cases=planned_count,
+        scored_cases=len(reports),
+        failed_cases=len(failures),
+        fraction=len(reports)/planned_count,
+        full_coverage=not failures and batch.get("all_complete") is True,
+        triplet_complete_cases=None,
+        triplet_complete_rate=None,
+        face_mapping_success_cases=mapping_success_cases,
+        face_mapping_success_rate=mapping_success_cases/planned_count,
+        label_faces_total=total_label_faces,
+        label_faces_mapped=mapped_label_faces,
+        face_mapping_coverage=(mapped_label_faces/total_label_faces if total_label_faces else None),
+        face_count_known_cases=face_count_known_cases,
+        face_count_unknown_cases=planned_count-face_count_known_cases,
+        mapping_failures=mapping_failures,
+        failures=failures,
+    )
     return reports, coverage
 
 
