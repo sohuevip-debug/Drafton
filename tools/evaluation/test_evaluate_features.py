@@ -1,6 +1,6 @@
 import unittest
 from fractions import Fraction
-from evaluate_features import evaluate, match
+from evaluate_features import evaluate, match, evaluate_batch_report
 
 
 class EvaluationTests(unittest.TestCase):
@@ -65,6 +65,52 @@ class EvaluationTests(unittest.TestCase):
         inv["batch_case_complete"] = False
         with self.assertRaisesRegex(ValueError, "incomplete inventory"):
             score()
+
+    def test_batch_coverage_retains_missing_and_failed_cases(self):
+        from pathlib import Path
+        plan = {"cases": [{"case_id": "missing"}, {"case_id": "failed"}]}
+        batch = dict(schema="drafton.batch-recognition.v1", all_complete=False,
+                     cases=[dict(case_id="failed", complete=False, error="unsupported carrier")])
+        reports, coverage = evaluate_batch_report(batch, Path("."), plan, Path("."),
+                                                  {}, "primary", Fraction(1,2))
+        self.assertEqual(reports, [])
+        self.assertEqual(coverage["planned_cases"], 2)
+        self.assertEqual(coverage["failed_cases"], 2)
+        self.assertEqual(coverage["fraction"], 0)
+        self.assertFalse(coverage["full_coverage"])
+        self.assertEqual([r["error"] for r in coverage["failures"]],
+                         ["missing batch result", "unsupported carrier"])
+        batch["cases"].append(dict(case_id="unexpected", complete=False))
+        with self.assertRaisesRegex(ValueError, "unexpected batch cases"):
+            evaluate_batch_report(batch, Path("."), plan, Path("."), {}, "primary", Fraction(1,2))
+
+    def test_batch_coverage_counts_verified_case(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            base = Path(folder)
+            alignment = dict(schema="drafton.face-alignment.v1", geometry_id=1,
+                             case_id="part", pairs=[[10,0]],
+                             method="independent_geometry_and_shared_edge_adjacency")
+            inv = dict(schema="drafton.feature-inventory.v1", geometry_id=1, case_id="part",
+                       complete=True, batch_case_complete=True, faces=[dict(id=10)], instances=[],
+                       dataset_face_alignment_verified=True, dataset_face_alignment=alignment)
+            truth = dict(schema="drafton.feature-truth.v1", dataset="MFInstSeg",
+                         case_id="part", face_ids=[0], instances=[])
+            for name, doc in [("part.inventory.json",inv), ("part.alignment.json",alignment), ("part.json",truth)]:
+                (base/name).write_text(json.dumps(doc), encoding="utf-8")
+            plan = {"cases":[{"case_id":"part"}]}
+            batch = dict(schema="drafton.batch-recognition.v1", all_complete=True,
+                         cases=[dict(case_id="part", complete=True, dataset_face_alignment_verified=True,
+                                     inventory="part.inventory.json", alignment="part.alignment.json")])
+            reports, coverage = evaluate_batch_report(batch, base, plan, base, {}, "primary", Fraction(1,2))
+            self.assertEqual(len(reports), 1)
+            self.assertTrue(coverage["full_coverage"])
+            (base/"part.alignment.json").unlink()
+            reports, coverage = evaluate_batch_report(batch, base, plan, base, {}, "primary", Fraction(1,2))
+            self.assertFalse(coverage["full_coverage"])
+            self.assertEqual(coverage["failed_cases"], 1)
 
 
 if __name__ == "__main__":
