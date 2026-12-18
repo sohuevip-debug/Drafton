@@ -28,13 +28,14 @@ index ff79f592..00000000 100644
 +                if os.path.exists(artifact):
 +                    os.remove(artifact)
              continue
-@@ -185,22 +195,30 @@ if __name__ == '__main__':
- if __name__ == '__main__':
-     # Parameters to be set before use
+@@ -187,13 +187,17 @@
 -    dataset_scale = 'large' # or large
 +    dataset_scale = os.environ.get('MFINSTSEG_DATASET_SCALE', 'large')
      num_features = 24 # for large dataset, use full classes
-@@
+     # for tiny dataset, only common features
+     # Through hole, Blind hole, Rectangular pocket, Rectangular through slot, Round, Chamfer
+     tiny_dataset_cand_feats = [1, 12, 14, 6, 0, 23]
+     cand_feat_weights = [0.6, 0.6, 1, 1, 0.3, 0.3]
 -    dataset_dir = 'data'
 +    dataset_dir = os.environ.get('MFINSTSEG_DATASET_DIR', 'data')
      combo_range = [5, 14]
@@ -50,16 +51,9 @@ index ff79f592..00000000 100644
 -    if not os.path.exists(dataset_dir):
 -        os.mkdir(dataset_dir)
 +    os.makedirs(dataset_dir, exist_ok=True)
-     step_path = os.path.join(dataset_dir, 'steps')
-     label_path = os.path.join(dataset_dir, 'labels')
--    if not os.path.exists(step_path):
--        os.mkdir(step_path)
--    if not os.path.exists(label_path):
--        os.mkdir(label_path)
++    step_path = os.path.join(dataset_dir, 'steps')
++    label_path = os.path.join(dataset_dir, 'labels')
 +    signature_path = os.path.join(dataset_dir, 'signatures')
 +    os.makedirs(step_path, exist_ok=True)
 +    os.makedirs(label_path, exist_ok=True)
 +    os.makedirs(signature_path, exist_ok=True)
-@@
--    gc.collect()
-+    gc.collect()
