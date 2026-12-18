@@ -359,6 +359,38 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     // arbitrary face sets as valid instances. Dimensions remain evidence.
     let d=&r.defining_faces;let p=&r.constituent_faces;let h=&r.host_faces;
     let types=|ids:&[TopologyId],kind:SurfaceKind|ids.iter().all(|id|g.nodes().get(id).is_some_and(|n|n.surface==kind));
+    // Explicit planar bottom IDs belong to the feature, never to its hosts.
+    // Recheck the terminal cylinder-to-disk incidence at the inventory boundary.
+    let flat_family=matches!(family,Family::BoreWall|Family::Countersink|Family::Counterbore|Family::SteppedBore|Family::MixedInternalProfile);
+    let flat_bottom=match r.record.get("bottom_face_id"){
+        None=>None,
+        Some(v) if v.is_null()=>None,
+        Some(v)=>{
+            if !flat_family{return None;}
+            let id=TopologyId(v.as_u64()?);
+            let terminal=if matches!(family,Family::BoreWall|Family::Countersink){*d.first()?}else{*d.last()?};
+            if !p.contains(&id)||!types(&[id],SurfaceKind::Plane)||!types(&[terminal],SurfaceKind::Cylinder){return None;}
+            let rims=g.shared_edges(terminal,id);
+            if rims.len()!=1||g.face_edges(id)!=rims||
+                !g.edges().get(&rims[0]).is_some_and(|e|e.topology==EdgeTopology::Manifold&&e.closed&&e.analytic_valid&&e.curve==crate::topology::brep_aag::CurveKind::Circle)||
+                (g.source()==DihedralSource::Occt&&g.dihedrals().get(&rims[0])!=Some(&EdgeAdjacencyKind::Concave)){return None;}
+            Some(id)
+        }
+    };
+    let kind=r.record.get("bore_kind").and_then(|v|v.as_str());
+    let expected_flat=match family{
+        Family::BoreWall=>kind==Some("flat_blind"),
+        Family::Countersink=>r.record.get("opposite_end").and_then(|v|v.as_str())==Some("flat_cap"),
+        Family::Counterbore|Family::SteppedBore=>kind==Some("stepped_blind"),
+        Family::MixedInternalProfile=>r.record.get("end_conditions").and_then(|v|v.as_array())
+            .and_then(|v|v.get(1)).and_then(|v|v.as_str())==Some("flat_bottom"),
+        _=>false,
+    };
+    // Bore wall may be a partial component with a verified cap but no open
+    // entry of its own (e.g. the deepest stage of a counterbore).
+    if (expected_flat&&flat_bottom.is_none())||
+        (flat_bottom.is_some()&&!expected_flat&&!(family==Family::BoreWall&&kind==Some("unresolved"))){return None;}
+    let flat_count=usize::from(flat_bottom.is_some());
     let valid=match family{
         Family::MixedPocketCandidate=>{
             use EdgeAdjacencyKind::{Concave,Convex};
@@ -499,12 +531,13 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
                 r.record.get("interior_trim_samples").and_then(|v|v.as_u64()).is_some_and(|n|(12..=81).contains(&n))&&
                 r.record.get("automation_eligible").and_then(|v|v.as_bool())==Some(false)
         }
-        Family::BoreWall|Family::ShaftWall=>d.len()==1&&p.is_empty()&&h.is_empty()&&types(d,SurfaceKind::Cylinder),
+        Family::BoreWall=>d.len()==1&&p.len()==flat_count&&h.is_empty()&&types(d,SurfaceKind::Cylinder),
+        Family::ShaftWall=>d.len()==1&&p.is_empty()&&h.is_empty()&&types(d,SurfaceKind::Cylinder),
         Family::ConicalBlind|Family::Countersink|Family::CompoundBlind=>{
             let expected=if family==Family::CompoundBlind{3}else{2};
-            d.len()==expected&&p.is_empty()&&h.is_empty()&&types(&d[..1],SurfaceKind::Cylinder)&&types(&d[1..],SurfaceKind::Cone)
+            d.len()==expected&&p.len()==flat_count&&h.is_empty()&&types(&d[..1],SurfaceKind::Cylinder)&&types(&d[1..],SurfaceKind::Cone)
         }
-        Family::Counterbore|Family::SteppedBore=>d.len()>=2&&p.len()+1==d.len()&&h.is_empty()&&
+        Family::Counterbore|Family::SteppedBore=>d.len()>=2&&p.len()+1==d.len()+flat_count&&h.is_empty()&&
             types(d,SurfaceKind::Cylinder)&&types(p,SurfaceKind::Plane),
         Family::SteppedShaft=>d.len()>=2&&p.len()==d.len()+1&&h.is_empty()&&types(d,SurfaceKind::Cylinder)&&types(p,SurfaceKind::Plane),
         Family::RectangularRing=>d.len()==1&&p.len()==2&&h.len()==2&&types(d,SurfaceKind::Cylinder)&&types(p,SurfaceKind::Plane)&&types(h,SurfaceKind::Cylinder),
@@ -696,12 +729,13 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     // Only native producer conventions explicitly identify a bottom. A flat
     // cap classification without its mapped source ID cannot fill this role.
     let bottom=match family{
+        _ if flat_bottom.is_some()=>flat_bottom.into_iter().collect(),
         Family::ConicalBlind if r.defining_faces.len()==2=>vec![r.defining_faces[1]],
         Family::CompoundBlind if r.defining_faces.len()==3=>vec![r.defining_faces[2]],
         Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::NestedPocketCandidate|Family::MixedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate=>vec![r.defining_faces[0]],
         _=>Vec::new(),
     };
-    let bottom_type=if matches!(family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::NestedPocketCandidate|Family::MixedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate){SurfaceKind::Plane}else{SurfaceKind::Cone};
+    let bottom_type=if flat_bottom.is_some()||matches!(family,Family::OpenStraightSlot|Family::BlindEndSlot|Family::RectangularPocket|Family::RoundedPocketCandidate|Family::RoundedBlindEndSlotCandidate|Family::ConvexPolygonPocket|Family::NonconvexPolygonPocket|Family::IslandPocketCandidate|Family::PerforatedPocketCandidate|Family::NestedPocketCandidate|Family::MixedPocketCandidate|Family::AxialKeyseatCandidate|Family::FoldedRectangularPocketCandidate){SurfaceKind::Plane}else{SurfaceKind::Cone};
     if bottom.iter().any(|id|g.nodes().get(id).map(|n|n.surface)!=Some(bottom_type)){return None;}
     let key=key(g,family,&r.defining_faces,&r.constituent_faces,&r.host_faces,&bottom)?;
     Some(Instance{key,parameters:r.record.clone(),evidence:vec![r.evidence_index],inconsistent_duplicate:false})
