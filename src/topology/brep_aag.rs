@@ -285,12 +285,14 @@ impl BrepAag {
             excluded.extend(affected);
         }
         if global_blocker{
-            return Err(format!("B-Rep contains non-local topology errors that cannot be safely isolated; strict errors: {}",errors.len()));
+            return Err(format!("B-Rep contains non-local topology errors that cannot be safely isolated; strict errors: {}; isolation evidence: {}",
+                errors.len(),diagnostics.join("；")));
         }
         let valid_faces:BTreeSet<_>=brep.faces.iter().map(|face|face.id)
             .filter(|id|!excluded.contains(id)).collect();
         if valid_faces.is_empty(){
-            return Err(format!("all {} faces are implicated by {} strict topology errors",brep.faces.len(),errors.len()));
+            return Err(format!("all {} faces are implicated by {} strict topology errors; localized evidence: {}",
+                brep.faces.len(),errors.len(),diagnostics.join("；")));
         }
 
         let mut partial=brep.clone();
