@@ -4,7 +4,7 @@
 //! occurrence placement and hierarchy are represented separately in the IR.
 //! Recognition therefore never has to infer a component from a run-wide OCCT
 //! Face ID. Unsupported B-Rep carriers are reported per definition, not guessed.
-use std::{collections::HashMap, fs::File, path::Path};
+use std::{collections::HashMap, fs::File, path::Path, time::Instant};
 
 use cad_ir::{
     Document, Geometry, GeometryData, GeometryId, SourceDocument, SourceFormat, TriangleMesh, MeshQuality,
@@ -15,9 +15,12 @@ use cad_ir::{
 use cadrum::Solid;
 
 fn tessellated_mesh(solid: &Solid) -> Result<TriangleMesh, String> {
+    // The previous 0.0005 mm absolute edge chord was unnecessarily tight
+    // for the initial viewport mesh and dominated STEP open time on large files.
+    // Keep exact B-Rep untouched; use a display-only tessellation tolerance.
     let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation {
-        deflection_linear: 0.0005,
-        deflection_angular: 0.10,
+        deflection_linear: 0.05,
+        deflection_angular: 0.20,
         relative_linear: true,
     }).map_err(|error| format!("OCCT STEP tessellation failed: {error:?}"))?;
     let indices = mesh.indices.iter().map(|index| u32::try_from(*index)
@@ -36,9 +39,12 @@ fn tessellated_mesh(solid: &Solid) -> Result<TriangleMesh, String> {
 }
 
 pub fn import_step(path: &Path) -> Result<Document, String> {
+    let import_started = Instant::now();
     let mut file = File::open(path).map_err(|error| format!("STEP 文件打开失败：{error}"))?;
+    let xde_started = Instant::now();
     let xde = Solid::read_step_assembly_instances(&mut file)
         .map_err(|error| format!("STEP/XDE Definition-Occurrence 解析失败：{error:?}"))?;
+    let xde_elapsed = xde_started.elapsed();
     if xde.nodes.is_empty() {
         return Err("STEP/XDE 没有装配节点。".into());
     }
@@ -56,6 +62,11 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
     let mut definition_ids = HashMap::<usize, ProductDefinitionId>::new();
     let mut next_definition_id = 1_u64;
     let mut next_geometry_id = 1_u64;
+    let mut snapshot_elapsed = std::time::Duration::ZERO;
+    let mut mesh_elapsed = std::time::Duration::ZERO;
+    let mut snapshot_count = 0usize;
+    let mut mesh_count = 0usize;
+    let mut mesh_triangles = 0usize;
 
     // Convert each unique XDE part definition exactly once. Geometry and face
     // identities are definition-local; repeated occurrences share these IDs.
@@ -72,13 +83,22 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
             value: definition.id.to_string(),
         });
         for (solid_index, solid) in definition.solids.iter().enumerate() {
-            match crate::step_snapshot::extract(solid) {
+            let snapshot_started = Instant::now();
+            let snapshot_result = crate::step_snapshot::extract(solid);
+            snapshot_elapsed += snapshot_started.elapsed();
+            snapshot_count += 1;
+            match snapshot_result {
                 Ok(snapshot) => {
                     // Keep the exact CAD-IR topology and a display mesh together.
                     // Triangle face IDs are mapped through the verified native-face
                     // bijection from this same local Definition solid.
-                    let data = match tessellated_mesh(solid) {
+                    let mesh_started = Instant::now();
+                    let mesh_result = tessellated_mesh(solid);
+                    mesh_elapsed += mesh_started.elapsed();
+                    mesh_count += 1;
+                    let data = match mesh_result {
                         Ok(mesh) => {
+                            mesh_triangles += mesh.indices.len() / 3;
                             let reverse_faces: HashMap<u64, cad_ir::topology::TopologyId> =
                                 snapshot.faces.iter().map(|(source, native)| (*native, *source)).collect();
                             let triangle_face_map = mesh.source_face_ids.iter()
@@ -122,8 +142,13 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                     // topology bridge cannot yet express a NURBS/degenerate case.
                     // Mesh fallback is display-only and is never sent to B-Rep
                     // feature recognition.
-                    match tessellated_mesh(solid) {
+                    let mesh_started = Instant::now();
+                    let mesh_result = tessellated_mesh(solid);
+                    mesh_elapsed += mesh_started.elapsed();
+                    mesh_count += 1;
+                    match mesh_result {
                         Ok(mesh) => {
+                            mesh_triangles += mesh.indices.len() / 3;
                             let geometry_id = GeometryId(next_geometry_id);
                             next_geometry_id = next_geometry_id.checked_add(1)
                                 .ok_or("geometry ID space exhausted")?;
@@ -234,6 +259,17 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
     }
 
     document.validate().map_err(|errors| format!("STEP/XDE 转 CAD-IR 校验失败：{errors:#?}"))?;
+    document.diagnostics.push(cad_ir::Diagnostic {
+        severity: cad_ir::DiagnosticSeverity::Info,
+        code: "step.import.performance".into(),
+        message: format!(
+            "STEP import timing: XDE={:.3}s; B-Rep snapshots={} / {:.3}s; tessellations={} / {:.3}s / {} triangles; total={:.3}s",
+            xde_elapsed.as_secs_f64(), snapshot_count, snapshot_elapsed.as_secs_f64(),
+            mesh_count, mesh_elapsed.as_secs_f64(), mesh_triangles,
+            import_started.elapsed().as_secs_f64()
+        ),
+        source_id: None,
+    });
     Ok(document)
 }
 
