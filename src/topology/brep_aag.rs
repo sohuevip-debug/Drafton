@@ -141,8 +141,50 @@ impl BrepAag {
             }
             let categories=counts.iter().map(|(kind,count)|format!("{kind}={count}"))
                 .collect::<Vec<_>>().join("，");
-            return Err(format!("CAD-IR B-Rep 结构校验失败：{} 项；类型：{}；实体示例：{}",
-                errors.len(),categories,examples.iter().take(12).cloned().collect::<Vec<_>>().join("；")));
+            // Preserve strict rejection, but expose enough source topology to diagnose
+            // importer defects without requiring the original CAD file to be uploaded.
+            let mut loop_ids=BTreeSet::new();
+            for error in &errors {
+                if let cad_ir::topology::TopologyError::InvalidLoop(id)=error {
+                    loop_ids.insert(*id);
+                }
+            }
+            let mut ownership=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
+            for boundary_loop in &brep.loops {
+                for coedge in &boundary_loop.coedges {
+                    ownership.entry(*coedge).or_default().push(boundary_loop.id);
+                }
+            }
+            let loop_details=brep.loops.iter().filter(|item|loop_ids.contains(&item.id))
+                .take(16).map(|item|{
+                    let face=brep.faces.iter().find(|face|face.id==item.face);
+                    let uses=item.coedges.iter().map(|id|{
+                        let coedge=brep.coedges.iter().find(|entry|entry.id==*id);
+                        match coedge {
+                            Some(use_)=>{
+                                let pcurve_refs=face.map(|face|{
+                                    use_.pcurve_indices.iter().map(|index|{
+                                        match face.edge_curves.get(*index as usize) {
+                                            Some(curve)=>format!("{}->Edge{}(ok)",index,curve.edge.0),
+                                            None=>format!("{}->MISSING",index),
+                                        }
+                                    }).collect::<Vec<_>>().join(",")
+                                }).unwrap_or_else(||"NO_FACE".into());
+                                let owners=ownership.get(id).map(|v|format!("{:?}",v)).unwrap_or_default();
+                                format!("CoEdge{}:Edge{},dir={:?},pcurves=[{}],owners={}",
+                                    id.0,use_.edge.0,use_.orientation,pcurve_refs,owners)
+                            }
+                            None=>format!("CoEdge{}:MISSING",id.0)
+                        }
+                    }).collect::<Vec<_>>().join(" | ");
+                    format!("Loop{}:Face{},face_exists={},role={:?},closed={},coedges=[{}],face_wires={:?},face_wire_roles={:?},face_edge_curves={}",
+                        item.id.0,item.face.0,face.is_some(),item.role,item.is_closed,uses,
+                        face.map(|f|f.wires.clone()),face.map(|f|f.wire_roles.clone()),
+                        face.map(|f|f.edge_curves.len()).unwrap_or(0))
+                }).collect::<Vec<_>>().join("；");
+            return Err(format!("CAD-IR B-Rep 结构校验失败：{} 项；类型：{}；实体示例：{}；Loop取证：{}",
+                errors.len(),categories,examples.iter().take(12).cloned().collect::<Vec<_>>().join("；"),
+                if loop_details.is_empty(){"无 InvalidLoop 明细".into()}else{loop_details}));
         }
         Self::index(brep)
     }
