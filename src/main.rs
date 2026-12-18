@@ -2633,7 +2633,11 @@ impl MyCadApp {
                 let started = Instant::now();
                 let mut results = Vec::new();
                 let mut topology_results = Vec::new();
-                let mut diagnostics = Vec::new();
+                let mut diagnostics: Vec<String> = document.diagnostics.iter()
+                    .filter(|diagnostic| diagnostic.code == "step.definition_brep_unavailable"
+                        || diagnostic.code == "step.definition_geometry_unavailable")
+                    .map(|diagnostic| format!("CAD-IR STEP 导入：{}", diagnostic.message))
+                    .collect();
                 for (geometry_id, model_indices, unit_scale) in jobs {
                     let Some(geometry) = document.geometries.get(&geometry_id) else {
                         diagnostics.push(format!("Geometry {}：CAD-IR 文档中不存在该几何定义。", geometry_id.0));
