@@ -65,6 +65,8 @@ class PrepareMfinstsegBatchTests(unittest.TestCase):
             self.assertEqual(result["planned_cases"], 4)
             self.assertEqual(result["truth_converted"], 2)
             self.assertEqual(result["complete_triplets"], 1)
+            self.assertEqual(result["complete_triplet_rate"], 0.25)
+            self.assertTrue((root / "preparation-report.json").is_file())
             self.assertEqual(result["missing_step_files"], ["sample_failed"])
             self.assertEqual(result["missing_label_files"], ["sample_failed"])
             self.assertEqual(result["invalid_label_files"][0]["case_id"], "sample_invalid_label")
