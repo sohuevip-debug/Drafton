@@ -6356,7 +6356,7 @@ impl eframe::App for MyCadApp {
                                                     if let Some(kind) = kinds.get(index) {
                                                         self.set_topology_kind_highlight(*kind);
                                                     }
-                                                    popup.close_menu();
+                                                    popup.close();
                                                 }
                                             }
                                         });
@@ -6403,9 +6403,9 @@ impl eframe::App for MyCadApp {
                                                     .on_hover_text(tip).clicked()
                                                 {
                                                     if let Some(family) = families.get(index) {
-                                                        self.set_feature_family_highlight(family);
+                                                        self.set_feature_family_highlight(*family);
                                                     }
-                                                    popup.close_menu();
+                                                    popup.close();
                                                 }
                                             }
                                         });
