@@ -12,7 +12,7 @@ use cad_ir::{
     products::{ComponentOccurrence, OccurrenceId, ProductDefinition,
         ProductDefinitionId, ProductDefinitionKind},
 };
-use cadrum::{DMat4, Solid};
+use cadrum::Solid;
 
 pub fn import_step(path: &Path) -> Result<Document, String> {
     let mut file = File::open(path).map_err(|error| format!("STEP 文件打开失败：{error}"))?;
@@ -76,6 +76,7 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                             "Definition {} ('{}'), solid {}: exact CAD-IR B-Rep snapshot was not emitted: {}",
                             definition.id, definition.name, solid_index + 1, error
                         ),
+                        source_id: None,
                     });
                 }
             }
