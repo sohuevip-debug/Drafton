@@ -2879,7 +2879,7 @@ impl MyCadApp {
             return;
         }
         if self.models.len() != 1 {
-            self.feature_status = "直接打开的 STEP 包含多个独立构件，当前 OCCT 路线没有可靠的 Quiddity Face→构件映射。请使用“导入”走 CAD-IR 路线，以按 Definition/Occurrence 分类识别。".into();
+            self.feature_status = "直接打开的 STEP 包含多个独立构件；请使用“导入”走 CAD-IR Definition/Occurrence 路线。".into();
             self.status = self.feature_status.clone();
             self.log(self.feature_status.clone());
             return;
@@ -2898,51 +2898,147 @@ impl MyCadApp {
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.feature_running = true;
-        self.feature_status = "正在读取 STEP B-Rep 并运行 Quiddity…".into();
+        self.feature_status = "正在提取 STEP 原生 B-Rep，构建 AAG 并执行拓扑几何分析…".into();
         self.status = self.feature_status.clone();
 
         let (sender, receiver) = mpsc::channel();
         self.feature_receiver = Some(receiver);
         let worker = thread::Builder::new()
-            .name("drafton-step-feature-recognition".into())
+            .name("drafton-step-native-brep-analysis".into())
             .spawn(move || {
                 let started = Instant::now();
                 let mut results = Vec::new();
                 let mut topology_results = Vec::new();
                 let mut diagnostics = Vec::new();
-                match legacy_quiddity::recognize_step_file(&path) {
-                    Ok(recognition) => {
-                        topology_results.push(ModelGeometryTopology {
-                            model_index: 0,
-                            geometry_id: None,
-                            aag: None,
-                            folded_aag: None,
-                            native_instances: None,
-                                    hole_patterns: None,
-                            summary: recognition.topology.clone(),
-                            topo_features: Vec::new(),
-                            supporting_evidence: Arc::new(recognition.supporting_evidence.clone()),
-                            projection_views: Arc::new(Vec::new()),
-                            candidate_count: recognition.candidate_count,
-                            rejected_candidate_count: recognition.rejected_candidate_count,
-                            recognizer_failure_count: recognition.recognizer_failure_count,
-                        });
-                        let feature_base = results.len();
-                        for mut feature in recognition.features {
-                            for relation in &mut feature.relations {
-                                for related in &mut relation.related_feature_indices {
-                                    *related += feature_base;
-                                }
-                            }
-                            results.push(ModelRecognizedFeature {
-                                model_index: 0,
-                                geometry_id: None,
-                                feature,
-                            });
-                        }
-                        diagnostics = recognition.diagnostics;
+
+                let analysis = (|| -> Result<(), String> {
+                    let mut file = File::open(&path).map_err(|error| format!("STEP 文件打开失败：{error}"))?;
+                    let mut assembly = Solid::read_step_assembly(&mut file)
+                        .map_err(|error| format!("OCCT STEP B-Rep 读取失败：{error:?}"))?;
+                    if assembly.solids.len() != 1 {
+                        return Err(format!("直接 STEP 分析要求一个独立 Solid，实际读取到 {} 个；请通过 CAD-IR 导入装配体。", assembly.solids.len()));
                     }
-                    Err(error) => diagnostics.push(error),
+                    let (_, solid) = assembly.solids.pop().ok_or("STEP 中没有可用 Solid")?;
+                    let snapshot = step_snapshot::extract(&solid)
+                        .map_err(|error| format!("原生拓扑快照提取失败：{error}"))?;
+                    let geometry_id = cad_ir::GeometryId(1);
+                    let brep = &snapshot.brep;
+                    let mut graph = brep_aag::BrepAag::index(brep)
+                        .map_err(|error| format!("B-Rep AAG 构建失败：{error}"))?;
+                    verify_native_identity(
+                        graph.nodes().keys().copied(),
+                        &snapshot.faces,
+                        solid.iter_face().map(|face| face.id()),
+                    ).map_err(|error| format!("Face 原生身份核验失败：{error}"))?;
+                    verify_native_identity(
+                        graph.edges().keys().copied(),
+                        &snapshot.edges,
+                        solid.iter_edge().map(|edge| edge.id()),
+                    ).map_err(|error| format!("Edge 原生身份核验失败：{error}"))?;
+
+                    let native = NativeHlrInput {
+                        solids: vec![solid],
+                        shells: Vec::new(),
+                        occt_face_ids: snapshot.faces,
+                        occt_edge_ids: snapshot.edges,
+                    };
+                    let adjacency = drawing_engine::classify_occt_adjacencies(
+                        &native.solids, &native.shells, &native.occt_edge_ids,
+                    ).map_err(|error| format!("OCCT 原生边邻接分类失败：{error}"))?;
+                    if graph.edges().keys().any(|id| !adjacency.contains_key(id)) {
+                        return Err("OCCT 原生边邻接分类不完整；拒绝继续发布拓扑结果".into());
+                    }
+                    graph.set_dihedrals(&adjacency, brep_aag::DihedralSource::Occt);
+                    let graph = Arc::new(graph);
+                    let mut pipeline_diagnostics = Vec::new();
+                    let (inventory, native_evidence, recess_candidates, native_topo, folded_aag, folded_features) =
+                        native_feature_pipeline(
+                            brep, &graph, geometry_id, 1.0, Some(&native), true,
+                            &mut pipeline_diagnostics,
+                        );
+                    diagnostics.extend(pipeline_diagnostics);
+
+                    let hole_patterns = Arc::new(hole_patterns::recognize(
+                        brep, &graph, &Arc::new(inventory.clone()), 1.0,
+                    ));
+                    if !hole_patterns.complete {
+                        diagnostics.push("孔阵列搜索未完整完成；未发布部分阵列。".into());
+                    }
+                    if !inventory.relations_complete {
+                        diagnostics.push("原生实例关系搜索未完整完成；未发布部分关系。".into());
+                    }
+
+                    let mut topo_features = native_topo.unwrap_or_else(|| {
+                        topology_features::recognize_with_aag(brep, &graph)
+                    });
+                    if let Some(fold) = folded_aag.as_ref() {
+                        topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
+                    }
+                    topo_features.extend(folded_features);
+                    topo_features.extend(recess_candidates);
+                    let summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
+                    let projection_views = Arc::new(project_geometry_views(
+                        brep, 1.0, geometry_id, Some(&native), &mut diagnostics,
+                    ));
+
+                    let recognition = legacy_quiddity::recognize_brep_with_aag(
+                        brep, &graph, 1.0, Some(&adjacency),
+                    );
+                    let (supporting_evidence, candidate_count, rejected_count, failure_count) =
+                        match recognition {
+                            Ok(mut recognition) => {
+                                topology_features::append_verified_transitions(
+                                    &mut topo_features, &recognition.features,
+                                );
+                                let offset = recognition.supporting_evidence.iter()
+                                    .map(|item| item.evidence_index).max()
+                                    .map_or(0, |value| value.saturating_add(1));
+                                recognition.supporting_evidence.extend(
+                                    native_evidence.into_iter().enumerate().map(|(index, mut item)| {
+                                        item.evidence_index = offset.saturating_add(index);
+                                        item
+                                    })
+                                );
+                                for feature in recognition.features {
+                                    results.push(ModelRecognizedFeature {
+                                        model_index: 0,
+                                        geometry_id: Some(geometry_id),
+                                        feature,
+                                    });
+                                }
+                                (
+                                    Arc::new(recognition.supporting_evidence),
+                                    recognition.candidate_count,
+                                    recognition.rejected_candidate_count,
+                                    recognition.recognizer_failure_count,
+                                )
+                            }
+                            Err(error) => {
+                                diagnostics.push(format!("加工特征识别未完成（不影响已完成的原生拓扑分析）：{error}"));
+                                (Arc::new(native_evidence), 0, 0, 1)
+                            }
+                        };
+
+                    topology_results.push(ModelGeometryTopology {
+                        model_index: 0,
+                        geometry_id: Some(geometry_id),
+                        aag: Some(graph),
+                        folded_aag,
+                        native_instances: Some(Arc::new(inventory)),
+                        hole_patterns: Some(hole_patterns),
+                        summary,
+                        topo_features,
+                        supporting_evidence,
+                        projection_views,
+                        candidate_count,
+                        rejected_candidate_count: rejected_count,
+                        recognizer_failure_count: failure_count,
+                    });
+                    Ok(())
+                })();
+
+                if let Err(error) = analysis {
+                    diagnostics.push(format!("STEP 原生 B-Rep 分析失败：{error}"));
                 }
                 let _ = sender.send(FeatureRecognitionMessage::Completed {
                     results,
@@ -2954,7 +3050,7 @@ impl MyCadApp {
         if let Err(error) = worker {
             self.feature_receiver = None;
             self.feature_running = false;
-            self.feature_status = format!("无法启动 STEP 特征识别线程：{error}");
+            self.feature_status = format!("无法启动 STEP 原生 B-Rep 分析线程：{error}");
             self.status = self.feature_status.clone();
             self.log(self.feature_status.clone());
         }
