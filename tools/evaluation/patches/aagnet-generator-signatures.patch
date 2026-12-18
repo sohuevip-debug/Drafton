@@ -19,7 +19,7 @@ index ff79f592..00000000 100644
 +    random.seed(int(os.environ.get('MFINSTSEG_SEED', '20261218')) +
 +                int(str(f_name).rsplit('_', 1)[-1]))
 +
-+@@ -160,11 +164,20 @@ def generate_shape(args):
+@@ -160,11 +164,20 @@ def generate_shape(args):
          step_path = os.path.join(dataset_dir, 'steps')
          label_path = os.path.join(dataset_dir, 'labels')
          step_path = os.path.join(step_path, shape_name + '.step')
