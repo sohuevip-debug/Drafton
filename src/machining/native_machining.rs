@@ -510,7 +510,9 @@ fn conical_identity_matches(brep:&BRepTopology,graph:&BrepAag,cylinder:TopologyI
     if !tol.is_finite()||tol>=s.radius*0.02{return false;}
     let Some(face)=graph.face(brep,cone_id) else{return false;};
     let SurfaceGeometry::Cone{origin,axis,semi_angle,..}=&face.surface else{return false;};
-    if !semi_angle.is_finite()|| (semi_angle.abs()*2.0-cone.included_angle).abs()>1.0e-6||
+    if !semi_angle.is_finite()||!cone.included_angle.is_finite()||
+        cone.included_angle<=0.0||cone.included_angle>=std::f64::consts::PI||
+        (semi_angle.abs()*2.0-cone.included_angle).abs()>1.0e-6||
         !parallel(axis.0,s.axis)||origin.0.iter().any(|v|!v.is_finite()){return false;}
     let center=endpoint(s,end);
     let delta=sub(origin.0,center);
@@ -520,6 +522,7 @@ fn conical_identity_matches(brep:&BRepTopology,graph:&BrepAag,cylinder:TopologyI
     if graph.has_ambiguous_boundary(cylinder)||graph.has_ambiguous_boundary(cone_id){return false;}
     let shared=graph.shared_edges(cylinder,cone_id);
     if shared.len()!=1{return false;}
+    if !graph.edges().get(&shared[0]).is_some_and(|e|e.topology==EdgeTopology::Manifold){return false;}
     let Some(edge)=graph.edge(brep,shared[0]) else{return false;};
     let CurveGeometry::Circle{center:rim,axis:rim_axis,radius}=&edge.curve else{return false;};
     edge.is_closed&&edge.tolerance.is_finite()&&edge.tolerance>=0.0&&edge.tolerance<=tol&&
@@ -965,8 +968,14 @@ fn cylinder_carrier_matches(
     native: &occt_hlr::CylindricalSegment, tol: f64,
 ) -> bool {
     if !radius.is_finite() || radius <= 0.0 || !tol.is_finite() || tol <= 0.0
-        || origin.iter().chain(axis.iter()).any(|v| !v.is_finite())
+        || !native.radius.is_finite() || native.radius <= 0.0
+        || !native.length.is_finite() || native.length <= 0.0
+        || !native.tolerance.is_finite() || native.tolerance < 0.0
+        || origin.iter().chain(axis.iter()).chain(native.axis.iter()).chain(native.center.iter()).any(|v| !v.is_finite())
+        || !(tol*4.0).is_finite()
         || (radius-native.radius).abs() > tol*4.0 { return false; }
+    // Endpoint and radial computations rely on a normalized native axis.
+    if (norm(native.axis)-1.0).abs()>1.0e-8 {return false;}
     let length=dot(axis,axis).sqrt();
     if !length.is_finite() || length <= 1.0e-12 { return false; }
     let unit=axis.map(|v|v/length);
@@ -1296,5 +1305,14 @@ mod tests {
         assert!(!cylinder_carrier_matches([5.1,6.0,7.0],[0.0,0.0,1.0],3.0,&segment,1.0e-7));
         assert!(!cylinder_carrier_matches([5.0,6.0,7.0],[1.0,0.0,0.0],3.0,&segment,1.0e-7));
         assert!(!cylinder_carrier_matches([5.0,6.0,7.0],[0.0,0.0,1.0],4.0,&segment,1.0e-7));
+        let mut invalid=segment;
+        invalid.radius=f64::NAN;
+        assert!(!cylinder_carrier_matches([5.0,6.0,7.0],[0.0,0.0,1.0],3.0,&invalid,1.0e-7));
+        invalid.radius=3.0;
+        invalid.axis=[1.0,0.0,1.0];
+        assert!(!cylinder_carrier_matches([5.0,6.0,7.0],[0.0,0.0,1.0],3.0,&invalid,1.0e-7));
+        invalid.axis=[0.0,0.0,1.0];
+        invalid.tolerance=-1.0;
+        assert!(!cylinder_carrier_matches([5.0,6.0,7.0],[0.0,0.0,1.0],3.0,&invalid,1.0e-7));
     }
 }
