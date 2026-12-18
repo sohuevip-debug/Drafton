@@ -14,6 +14,7 @@ mod topology;
 mod machining;
 mod drawing_engine;
 mod step_snapshot;
+mod step_ir_import;
 mod face_alignment;
 
 use topology::{brep_aag, aag_fold, aag_rules, topology_features};
@@ -2069,7 +2070,7 @@ impl MyCadApp {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("CAD 模型（cad-IR 统一导入，10 种格式）", &[
                 "rvm", "nwd", "nwc", "rvt", "vue", "glb", "gltf",
-                "catpart", "catproduct", "prt", "asm", "ipt", "iam", "sldprt", "sldasm",
+                "step", "stp", "catpart", "catproduct", "prt", "asm", "ipt", "iam", "sldprt", "sldasm",
             ])
             .pick_file()
         else { return; };
@@ -2082,7 +2083,7 @@ impl MyCadApp {
             .is_some_and(|value| matches!(
                 value.to_ascii_lowercase().as_str(),
                 "rvt" | "rvm" | "rwd" | "nwd" | "nwc" | "vue" | "glb" | "gltf"
-                    | "ipt" | "iam" | "sldprt" | "sldasm"
+                    | "step" | "stp" | "ipt" | "iam" | "sldprt" | "sldasm"
                     | "catpart" | "catproduct" | "prt" | "asm"
             ))
     }
@@ -2308,13 +2309,17 @@ impl MyCadApp {
             .spawn(move || {
                 let started = Instant::now();
                 let result = (|| -> Result<(Document, ConsumedScene), String> {
-                    // Single uniform cad-IR entry point: auto-detects the format
-                    // (content-sniffing ambiguous .prt/.asm) and dispatches to all
-                    // 10 inlined parsers — CATIA, Creo, Inventor, NX, SolidWorks,
-                    // RVM, Navisworks(NWD/NWC), Revit, VUE and glTF/GLB.
-                    // No per-extension hard-coding, no disabled formats.
-                    let document = cad_ir::formats::import_document(&worker_path)
-                        .map_err(|error| format!("导入失败：{error}"))?;
+                    // STEP enters CAD-IR through XDE: local definitions and placed
+                    // occurrences are converted separately. Other formats continue
+                    // through the central CAD-IR format registry.
+                    let is_step = worker_path.extension().and_then(|value| value.to_str())
+                        .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "step" | "stp"));
+                    let document = if is_step {
+                        step_ir_import::import_step(&worker_path)
+                    } else {
+                        cad_ir::formats::import_document(&worker_path)
+                            .map_err(|error| format!("导入失败：{error}"))
+                    }.map_err(|error| format!("导入失败：{error}"))?;
 
                     let scene = consume_ir_document(&document)
                         .map_err(|errors| format!("cad-IR Document 验证失败：{errors:#?}"))?;
