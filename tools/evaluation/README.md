@@ -57,6 +57,7 @@ cargo run --release --bin drafton -- --evaluate-batch batch.json output
 
 ```sh
 cp /path/to/Drafton/tools/evaluation/capture_mfinstseg_signatures.py dataset/
+git apply --check /path/to/Drafton/tools/evaluation/patches/aagnet-generator-signatures.patch
 git apply /path/to/Drafton/tools/evaluation/patches/aagnet-generator-signatures.patch
 ```
 
@@ -64,7 +65,7 @@ git apply /path/to/Drafton/tools/evaluation/patches/aagnet-generator-signatures.
 - 在生成器中对同一个 `faces_list` 采集标签面独立几何签名；
 - 为每个计划样本保留 STEP、标签和签名 sidecar 三件套；
 - 写出包含全部计划 case（包括最终生成失败样本）的 `generation-plan.json`；
-- 固定随机种子并允许通过环境变量配置 pilot 样本量、数据目录和 worker 数；
+- 固定批次随机种子，并按 case_id 为每个样本独立设种；允许配置 pilot 样本量、数据目录和 worker 数；
 - 拒绝非空输出目录，避免旧文件混入本轮结果。
 
 Windows PowerShell 的小批量试跑示例：
@@ -85,7 +86,7 @@ cargo run --release --bin drafton -- --evaluate-batch /path/to/AAGNet/data/pilot
 python tools/evaluation/evaluate_features.py /path/to/AAGNet/data/pilot/evaluation-manifest.json --batch-report /path/to/AAGNet/data/pilot/results/batch-report.json --output /path/to/AAGNet/data/pilot/results/metrics.json
 ```
 
-`prepare_mfinstseg_batch.py` 会转换所有已成功生成的原始标签；缺失标签不会从计划中删除，而是在 coverage 统计中作为失败样本。先用空 `class_map` 做端到端结构与面映射验证时，语义类别不会被自动猜测；正式准确率回归前，必须依据 MFInstSeg 类别定义和实际几何语义建立 `native_family -> mfinstseg:NN` 映射，并通过 `--class-map mapping.json` 提供。不要为了提高分数把未知类别强行映射。
+`prepare_mfinstseg_batch.py` 会转换所有有效原始标签；缺失或格式错误的标签不会从计划中删除，而是在 coverage 统计中作为失败样本，并在准备报告中列出。先用空 `class_map` 做端到端结构与面映射验证时，语义类别不会被自动猜测；正式准确率回归前，必须依据 MFInstSeg 类别定义和实际几何语义建立 `native_family -> mfinstseg:NN` 映射，并通过 `--class-map mapping.json` 提供。不要为了提高分数把未知类别强行映射。
 
 建议先用 100 个样本验证完整闭环，确认计划数、生成成功数、签名数、对齐成功数和评分覆盖率一致后，再扩大到 1,000 个及完整数据规模。每轮使用新的空输出目录；保存 generation-plan、batch-report、metrics 和失败清单作为同一轮验收证据。
 ### 签名采集约束
