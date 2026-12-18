@@ -190,6 +190,7 @@ mod tests{
         assert_eq!(snapshot.brep.faces.len(),6);assert_eq!(snapshot.faces.len(),6);
         assert_eq!(snapshot.brep.edges.len(),12);assert_eq!(snapshot.edges.len(),12);
         assert_eq!(snapshot.brep.vertices.len(),8);assert_eq!(snapshot.brep.wires.len(),6);
+        assert_eq!(snapshot.brep.shells.len(),1);assert_eq!(snapshot.brep.solids[0].shells.len(),1);
         assert!(snapshot.brep.wires.iter().all(|w|w.is_closed&&w.edge_uses.len()==4));
         assert_eq!(snapshot.signatures.len(),6);
     }
@@ -207,6 +208,27 @@ mod tests{
         assert!(matches!(&brep.faces[0].surface, SurfaceGeometry::Other { .. }));
         assert!(matches!(&brep.edges[0].curve, CurveGeometry::Other { .. }));
         assert!(BrepAag::index(&brep).is_ok());
+    }
+
+    #[test]
+    fn preserves_multiple_shell_membership_for_solid_voids() {
+        let mut raw = vec![2., 4., 2., 2., 2.];
+        for point in [[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[3.,0.,0.]] {
+            raw.extend([point[0],point[1],point[2],1e-7]);
+        }
+        for (u,v) in [(1.,2.),(3.,4.)] {
+            raw.extend([4.,0.,0.,0.,0.,0.,1.,0.,0.,1e-7,0.,1.,u,v]);
+        }
+        raw.extend([1.,1.]); // two closed shells
+        for (shell,edge,center) in [(1.,1.,0.5),(2.,2.,2.5)] {
+            raw.extend([shell,6.,0.,0.,0.,0.,0.,1.,0.,0.,1e-7,0.,0.,0.,1.,center,0.,0.,1.]);
+            raw.extend([0.,1.,2.,edge,0.,edge,1.]);
+        }
+        let (brep, _) = read(&raw).expect("multiple shells must remain distinct");
+        assert_eq!(brep.shells.len(), 2);
+        assert_eq!(brep.shells[0].faces, vec![id(FACE, 1)]);
+        assert_eq!(brep.shells[1].faces, vec![id(FACE, 2)]);
+        assert_eq!(brep.solids[0].shells.len(), 2);
     }
 
     #[test]
