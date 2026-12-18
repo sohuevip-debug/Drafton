@@ -28,7 +28,7 @@ index ff79f592..00000000 100644
 +                if os.path.exists(artifact):
 +                    os.remove(artifact)
              continue
-@@ -187,13 +187,17 @@
+@@ -187,10 +187,14 @@
 -    dataset_scale = 'large' # or large
 +    dataset_scale = os.environ.get('MFINSTSEG_DATASET_SCALE', 'large')
      num_features = 24 # for large dataset, use full classes
@@ -47,12 +47,17 @@ index ff79f592..00000000 100644
 +    if dataset_scale not in ('large', 'tiny') or num_samples <= 0 or num_workers <= 0:
 +        raise ValueError('invalid MFInstSeg generation configuration')
 +    random.seed(seed)
- 
++
++@@ -198,8 +202,7 @@ if __name__ == '__main__':
 -    if not os.path.exists(dataset_dir):
 -        os.mkdir(dataset_dir)
 +    os.makedirs(dataset_dir, exist_ok=True)
-+    step_path = os.path.join(dataset_dir, 'steps')
-+    label_path = os.path.join(dataset_dir, 'labels')
+     step_path = os.path.join(dataset_dir, 'steps')
+     label_path = os.path.join(dataset_dir, 'labels')
+-    if not os.path.exists(step_path):
+-        os.mkdir(step_path)
+-    if not os.path.exists(label_path):
+-        os.mkdir(label_path)
 +    signature_path = os.path.join(dataset_dir, 'signatures')
 +    os.makedirs(step_path, exist_ok=True)
 +    os.makedirs(label_path, exist_ok=True)
