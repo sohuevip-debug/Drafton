@@ -216,7 +216,7 @@ mod tests{
         let mut raw = vec![2., 1., 1., 1., 1.];
         raw.extend([0., 0., 0., 1e-7]);
         // Degenerate pole edge: one endpoint vertex, non-analytic carrier, valid range.
-        raw.extend([4., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 1., 1.]);
+        raw.extend([4., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 1., 1., 1.]);
         raw.extend([1.]); // one closed shell
         raw.extend([1., 6., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 0., 0., 1., 0., 0., 0., 1.]);
         raw.extend([0., 1., 1., 1., 0., 1., 1.]);
