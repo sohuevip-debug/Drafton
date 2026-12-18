@@ -264,9 +264,9 @@ def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, th
                     and len({pair[0] for pair in pairs}) == len(pairs)
                     and len({pair[1] for pair in pairs}) == len(pairs),
                     "independent face mapping is not a complete bijection")
-            reports.append(evaluate(inv, truth, alignment, class_map, mode, threshold))
             mapping_ok = True
             mapping_error = None
+            reports.append(evaluate(inv, truth, alignment, class_map, mode, threshold))
         except (ValueError, KeyError, TypeError, OSError) as error:
             mapping_error = str(error)
             failures.append(dict(case_id=case_id, error=mapping_error))
