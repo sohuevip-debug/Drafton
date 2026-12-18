@@ -35,9 +35,9 @@ const SOLID:TopologyId=TopologyId(5_000_000_002);
 struct FaceSignature{area:f64,center:[f64;3]}
 fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
     let mut r=Reader{v:raw,i:0};
-    if r.n(1)?!=1{return Err("unsupported topology snapshot".into());}
-    let nv=r.n(1_000_000)?;let ne=r.n(1_000_000)?;let nf=r.n(1_000_000)?;
-    if nv==0||ne==0||nf==0{return Err("empty topology".into());}
+    if r.n(2)?!=2{return Err("unsupported topology snapshot version".into());}
+    let nv=r.n(1_000_000)?;let ne=r.n(1_000_000)?;let nf=r.n(1_000_000)?;let ns=r.n(100_000)?;
+    if nv==0||ne==0||nf==0||ns==0{return Err("empty topology".into());}
     let mut b=BRepTopology{vertices:Vec::new(),edges:Vec::new(),wires:Vec::new(),faces:Vec::new(),
         loops:Vec::new(),coedges:Vec::new(),shells:Vec::new(),solids:Vec::new(),
         regions:Vec::new(),bodies:Vec::new(),compounds:Vec::new()};
@@ -64,7 +64,11 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
             tolerance,is_closed:u==v});
     }
     let mut signatures=Vec::new();
+    let shell_closed:Vec<bool>=(0..ns).map(|_|r.flag()).collect::<R<_>>()?;
+    let mut shell_faces=vec![Vec::<TopologyId>::new();ns];
     for i in 1..=nf{
+        let shell_index=r.n(ns)?;
+        if shell_index==0{return Err("face references unknown shell".into());}
         let kind=r.n(6)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
         let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;let orientation=r.orientation()?;
         let u_periodic=r.flag()?;let v_periodic=r.flag()?;
@@ -98,13 +102,18 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
             wires.push(wid);roles.push(role);
         }
         if roles.iter().filter(|&&r|r==WireRole::Outer).count()!=1{return Err("ambiguous face outer wire".into());}
-        b.faces.push(BRepFace{id:id(FACE,i),wires,wire_roles:roles,edge_curves:Vec::new(),uv_bounds:None,
+        let face_id=id(FACE,i);
+        shell_faces[shell_index-1].push(face_id);
+        b.faces.push(BRepFace{id:face_id,wires,wire_roles:roles,edge_curves:Vec::new(),uv_bounds:None,
             u_periodic,v_periodic,surface,orientation,tolerance,material_index:None});
         signatures.push(FaceSignature{area,center});
     }
     if r.i!=raw.len(){return Err("unexpected trailing snapshot data".into());}
-    b.shells.push(BRepShell{id:SHELL,faces:b.faces.iter().map(|f|f.id).collect(),is_closed:true});
-    b.solids.push(BRepSolid{id:SOLID,shells:vec![SHELL]});
+    for (index,faces) in shell_faces.into_iter().enumerate(){
+        if faces.is_empty(){return Err("empty shell in native topology snapshot".into());}
+        b.shells.push(BRepShell{id:id(SHELL.0,index+1),faces,is_closed:shell_closed[index]});
+    }
+    b.solids.push(BRepSolid{id:SOLID,shells:b.shells.iter().map(|shell|shell.id).collect()});
     Ok((b,signatures))
 }
 fn distance(a:[f64;3],b:[f64;3])->f64{(a[0]-b[0]).hypot(a[1]-b[1]).hypot(a[2]-b[2])}
@@ -186,23 +195,24 @@ mod tests{
     }
     #[test]
     fn non_analytic_surface_and_curve_keep_topology_entities() {
-        let mut raw = vec![1., 2., 1., 1.];
+        let mut raw = vec![2., 2., 1., 1., 1.];
         raw.extend([0., 0., 0., 1e-7, 1., 0., 0., 1e-7]);
         raw.extend([4., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 1., 1., 2.]);
-        raw.extend([6., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 0., 0., 1., 0.5, 0., 0., 1.]);
+        raw.extend([1.]); // one closed shell
+        raw.extend([1., 6., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 0., 0., 1., 0.5, 0., 0., 1.]);
         raw.extend([0., 1., 2., 1., 0., 1.]);
         let (brep, _) = read(&raw).expect("non-analytic carriers should not discard topology");
         assert_eq!(brep.faces.len(), 1);
         assert_eq!(brep.edges.len(), 1);
-        assert!(matches!(brep.faces[0].surface, SurfaceGeometry::Other { .. }));
-        assert!(matches!(brep.edges[0].curve, CurveGeometry::Other { .. }));
+        assert!(matches!(&brep.faces[0].surface, SurfaceGeometry::Other { .. }));
+        assert!(matches!(&brep.edges[0].curve, CurveGeometry::Other { .. }));
         assert!(BrepAag::index(&brep).is_ok());
     }
 
     #[test]
     fn rejects_truncation_and_ambiguity(){
         assert!(read(&[1.,8.,12.,6.]).is_err());
-        assert!(read(&[2.,8.,12.,6.]).is_err());
+        assert!(read(&[3.,8.,12.,6.]).is_err());
         assert!(unique([1,2].into_iter()).is_err());
         assert!(unique(std::iter::empty::<u64>()).is_err());
     }
