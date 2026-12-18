@@ -3076,9 +3076,16 @@ impl MyCadApp {
                 let analysed_components = self.geometry_topology_results.len();
                 let topo_feature_count: usize = self.geometry_topology_results.iter()
                     .map(|item| item.topo_features.len()).sum();
-                self.feature_status = if feature_count == 0 {
+                self.feature_status = if analysed_components == 0 {
+                    let cause = self.feature_diagnostics.first().map(String::as_str)
+                        .unwrap_or("没有任何 STEP 原生 B-Rep 构件进入分析管线");
                     format!(
-                        "拓扑几何分析结果：{} 个 B-Rep 构件、{} 项可溯源实体；没有发现已验证的加工特征（{:.2}s）。",
+                        "B-Rep 分析失败：0 个有效构件、0 项可溯源实体（{:.2}s）。首条诊断：{}",
+                        elapsed.as_secs_f32(), cause
+                    )
+                } else if feature_count == 0 {
+                    format!(
+                        "B-Rep 拓扑分析完成：{} 个构件、{} 项拓扑几何结果；没有发现已验证的加工特征（{:.2}s）。",
                         analysed_components, topo_feature_count, elapsed.as_secs_f32()
                     )
                 } else {
