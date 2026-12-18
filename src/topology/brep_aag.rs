@@ -373,16 +373,17 @@ mod tests{
         brep.faces[0].surface=SurfaceGeometry::BSpline(BSplineSurface{
             u_degree:1,v_degree:1,control_points:points,u_knots:vec![0.0,1.0],
             u_multiplicities:vec![2,2],v_knots:vec![0.0,1.0],v_multiplicities:vec![2,2],
-            u_periodic:false,v_periodic:false,weights:Vec::new(),rational:false});
+            u_periodic:false,v_periodic:false,weights:vec![vec![1.0,1.0],vec![1.0,2.0]],rational:true});
         brep.edges[0].curve=CurveGeometry::BSpline(BSplineCurve{
             degree:1,control_points:vec![Point3([0.0;3]),Point3([1.0,0.0,0.0])],
-            knots:vec![0.0,1.0],multiplicities:vec![2,2],weights:Vec::new(),
-            periodic:false,rational:false});
+            knots:vec![0.0,1.0],multiplicities:vec![2,2],weights:vec![1.0,2.0],
+            periodic:false,rational:true});
         let graph=BrepAag::index(&brep).unwrap();
         let spline=graph.nodes()[&TopologyId(1)].spline.expect("valid B-spline metadata");
         assert_eq!((spline.u_degree,spline.v_degree),(1,1));
         assert_eq!((spline.u_poles,spline.v_poles),(2,2));
         assert_eq!(spline.u_domain,(0.0,1.0));
+        assert!(spline.rational);
         assert_eq!(graph.edges()[&TopologyId(10)].curve,CurveKind::BSpline);
         assert!(graph.edges()[&TopologyId(10)].analytic_valid);
         brep.edges[0].range.end=brep.edges[0].range.start;
