@@ -34,11 +34,31 @@ pub(crate) fn regions(b: &BRepTopology) -> R<Vec<RegionSpec>> {
         for id in std::iter::once(group.outer).chain(group.voids.iter().copied()) {
             if !owned.insert(id) { return Err(format!("shell {} has ambiguous volume ownership",id.0)); }
             let s = b.shells.iter().find(|s| s.id == id).ok_or_else(|| format!("unknown shell {}",id.0))?;
-            if !s.is_closed || !b.shell_closure_report(id).is_some_and(|r| r.closed_by_uses) {
-                return Err(format!("shell {} is not closed by explicit boundary uses",id.0));
+            if !s.is_closed {
+                return Err(format!("shell {} is declared open; volume recovery requires a closed shell",id.0));
             }
-            if !b.shell_orientation_report(id).is_some_and(|r| r.conflicting_edges.is_empty() && r.unknown_edges.is_empty()) {
-                return Err(format!("shell {} has ambiguous or conflicting edge orientations",id.0));
+            let closure=b.shell_closure_report(id).ok_or_else(||format!("shell {} has no closure report",id.0))?;
+            if !closure.closed_by_uses {
+                let bad=closure.edges.iter().filter(|edge|!matches!(edge.classification,
+                    ShellEdgeUseKind::Shared|ShellEdgeUseKind::Seam)).map(|edge|format!(
+                    "Edge{}:{:?},uses={},faces={:?}",edge.edge.0,edge.classification,edge.use_count,
+                    edge.faces.iter().map(|face|face.0).collect::<Vec<_>>()))
+                    .collect::<Vec<_>>().join(";");
+                return Err(format!("shell {} is not closed by explicit boundary uses; declared_closed={}, open={:?}, non_manifold={:?}, edge_evidence=[{}]",
+                    id.0,closure.declared_closed,closure.open_edges.iter().map(|v|v.0).collect::<Vec<_>>(),
+                    closure.non_manifold_edges.iter().map(|v|v.0).collect::<Vec<_>>(),bad));
+            }
+            let orientation=b.shell_orientation_report(id).ok_or_else(||format!("shell {} has no orientation report",id.0))?;
+            if !orientation.conflicting_edges.is_empty()||!orientation.unknown_edges.is_empty() {
+                let bad=orientation.edges.iter().filter(|edge|matches!(edge.classification,
+                    ShellOrientationKind::Conflict|ShellOrientationKind::Unknown|ShellOrientationKind::NonManifold))
+                    .map(|edge|format!("Edge{}:{:?},uses={:?}",edge.edge.0,edge.classification,
+                        edge.uses.iter().map(|usage|format!("Face{}:{:?}/{:?}",usage.face.0,
+                            usage.local_orientation,usage.effective_orientation)).collect::<Vec<_>>()))
+                    .collect::<Vec<_>>().join(";");
+                return Err(format!("shell {} has ambiguous or conflicting edge orientations; conflict_edges={:?}, unknown_edges={:?}, edge_evidence=[{}]",
+                    id.0,orientation.conflicting_edges.iter().map(|v|v.0).collect::<Vec<_>>(),
+                    orientation.unknown_edges.iter().map(|v|v.0).collect::<Vec<_>>(),bad));
             }
         }
     }
