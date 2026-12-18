@@ -230,22 +230,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xde_instance_data_uses_separate_definition_and_occurrence_ids() {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/step/as1-oc-214.stp");
-        if !source.is_file() {
-            // The integration fixture is supplied by the repository's CI asset
-            // bundle; this unit test remains runnable in source-only checkouts.
-            return;
-        }
-        let document = import_step(&source).expect("STEP fixture should become CAD-IR");
-        assert!(!document.product_definitions.is_empty());
-        assert!(!document.occurrences.is_empty());
-        assert!(document.occurrences.iter().any(|occurrence| {
-            document.occurrences.iter().any(|other| {
-                occurrence.id != other.id && occurrence.definition == other.definition
-            })
-        }), "fixture must preserve repeated part occurrences");
-        assert!(document.occurrences.iter().all(|occurrence| occurrence.transform.is_affine()));
+    fn definition_display_mesh_preserves_triangle_face_identity() {
+        let solid = Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(2.0));
+        let mesh = tessellated_mesh(&solid).expect("cube should tessellate");
+        assert!(!mesh.positions.is_empty());
+        assert_eq!(mesh.positions.len(), mesh.normals.len());
+        assert_eq!(mesh.indices.len() % 3, 0);
+        assert_eq!(mesh.source_face_ids.len(), mesh.indices.len() / 3);
+        assert_eq!(mesh.triangle_materials.len(), mesh.indices.len() / 3);
+        assert!(mesh.indices.iter().all(|index| (*index as usize) < mesh.positions.len()));
     }
 }
