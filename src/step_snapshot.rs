@@ -31,7 +31,7 @@ const EDGE:u64=2_000_000_000;
 const FACE:u64=3_000_000_000;
 const WIRE:u64=4_000_000_000;
 const SHELL:TopologyId=TopologyId(5_000_000_001);
-const SOLID:TopologyId=TopologyId(5_000_000_002);
+const SOLID:TopologyId=TopologyId(6_000_000_001);
 #[derive(Clone)]
 struct FaceSignature{area:f64,center:[f64;3]}
 fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
