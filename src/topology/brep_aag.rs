@@ -482,14 +482,26 @@ impl BrepAag {
                 _=>EdgeTopology::NonManifold,
             };
         }
+        // Component membership follows physical face connectivity through
+        // every shared edge, including ambiguous/non-manifold incidences.
+        // The reliable AAG arcs remain restricted to manifold edges above.
+        let mut connectivity:BTreeMap<TopologyId,BTreeSet<TopologyId>>=
+            nodes.keys().map(|id|(*id,BTreeSet::new())).collect();
+        for attribute in edges.values(){
+            for &a in &attribute.faces{
+                for &b in &attribute.faces{
+                    if a!=b{if let Some(neighbours)=connectivity.get_mut(&a){neighbours.insert(b);}}
+                }
+            }
+        }
         let mut components=BTreeMap::new();let mut component=0;
-        for &face in neighbours.keys(){
+        for &face in connectivity.keys(){
             if components.contains_key(&face){continue;}
             let mut stack=vec![face];
             while let Some(id)=stack.pop(){
                 if components.contains_key(&id){continue;}
                 components.insert(id,component);
-                stack.extend(neighbours[&id].keys().copied());
+                stack.extend(connectivity.get(&id).into_iter().flatten().copied());
             }
             component+=1;
         }
