@@ -546,7 +546,7 @@ mod tests{
             coedges:vec![TopologyId(40),TopologyId(41),TopologyId(42)],is_closed:false});
         let graph=BrepAag::index(&brep).unwrap();
         assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Ambiguous);
-        assert!(graph.shared_edges(TopologyId(1),TopologyId(2)).is_empty());
+        assert_eq!(graph.shared_edges(TopologyId(1),TopologyId(2)),&[TopologyId(11)]);
         assert!(graph.touches(TopologyId(1),TopologyId(2)));
     }
 
