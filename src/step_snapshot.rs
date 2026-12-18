@@ -226,7 +226,7 @@ mod tests{
         raw.extend([1.]);
         // kind=6 is non-analytic; OCCT reports both parameter directions periodic,
         // but CAD-IR Other has no declared parameter periods.
-        raw.extend([1.,6.,0.,0.,0.,0.,0.,1.,0.,0.,1e-7,0.,1.,1.,0.5,0.,0.,1.]);
+        raw.extend([1.,6.,0.,0.,0.,0.,0.,1.,0.,0.,1e-7,0.,1.,1.,1.,0.5,0.,0.,1.]);
         raw.extend([0.,1.,2.,1.,0.,1.,1.]);
         let (brep, signatures) = read(&raw).unwrap();
         assert!(matches!(brep.faces[0].surface,SurfaceGeometry::Other{..}));
