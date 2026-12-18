@@ -162,7 +162,7 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
     manifest_path = dataset / "evaluation-manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
                              encoding="utf-8")
-    return {
+    result = {
         "planned_cases": len(rows),
         "truth_converted": converted,
         "complete_triplets": complete_triplets,
@@ -174,7 +174,12 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
         "invalid_signature_files": invalid_signatures,
         "manifest": str(manifest_path),
         "batch_plan": str(plan_path),
+        "preparation_report": str(dataset / "preparation-report.json"),
     }
+    (dataset / "preparation-report.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
+    )
+    return result
 
 
 def main() -> None:
