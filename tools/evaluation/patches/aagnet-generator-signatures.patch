@@ -76,6 +76,6 @@ index ff79f592..00000000 100644
 +                       "face_signatures": os.path.join("signatures", name + ".json")} for name, _ in combos]}
 +    with open(os.path.join(dataset_dir, "generation-plan.json"), "w", encoding="utf-8") as plan_file:
 +        json.dump(plan, plan_file, indent=2)
-        plan_file.write(chr(10))
++        plan_file.write(chr(10))
 +
      if num_workers == 1:
