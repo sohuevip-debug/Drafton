@@ -133,7 +133,7 @@ impl BrepAag {
         if brep.faces.is_empty() || brep.edges.is_empty(){
             return Err("B-Rep has no usable Face/Edge topology".into());
         }
-        if let Err(errors)=brep.validate_for_topology_analysis(){
+        if let Err(errors)=brep.validate_incidence(){
             let mut counts=BTreeMap::<String,usize>::new();
             let examples=errors.iter().map(|e|format!("{e:?}")).collect::<BTreeSet<_>>();
             for error in &errors{
@@ -148,7 +148,7 @@ impl BrepAag {
             let mut loop_ids=BTreeSet::new();
             for error in &errors {
                 if let cad_ir::topology::TopologyError::InvalidLoop(id)=error {
-                    loop_ids.insert(*id);
+                    loop_ids.insert(id);
                 }
             }
             let mut ownership=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
@@ -201,7 +201,7 @@ impl BrepAag {
         if brep.faces.is_empty()||brep.edges.is_empty(){
             return Err("B-Rep has no usable Face/Edge topology".into());
         }
-        let errors=brep.validate_for_topology_analysis().err().unwrap_or_default();
+        let errors=brep.validate_incidence().err().unwrap_or_default();
         if errors.is_empty(){return Self::build(brep).map(|graph|(graph,Vec::new()));}
 
         let mut excluded=BTreeSet::<TopologyId>::new();
@@ -215,23 +215,23 @@ impl BrepAag {
             match error{
                 cad_ir::topology::TopologyError::InvalidLoop(id)
                 |cad_ir::topology::TopologyError::DiscontinuousLoop(id)=>{
-                    if let Some(item)=brep.loops.iter().find(|item|item.id==*id){affected.insert(item.face);}
+                    if let Some(item)=brep.loops.iter().find(|item|item.id==id){affected.insert(item.face);}
                 }
                 cad_ir::topology::TopologyError::InvalidCoedge(id)=>{
                     for item in &brep.loops{
-                        if item.coedges.contains(id){affected.insert(item.face);}
+                        if item.coedges.contains(&id){affected.insert(item.face);}
                     }
                 }
                 cad_ir::topology::TopologyError::InvalidWire(id)=>{
-                    for face in &brep.faces{if face.wires.contains(id){affected.insert(face.id);}}
+                    for face in &brep.faces{if face.wires.contains(&id){affected.insert(face.id);}}
                 }
                 cad_ir::topology::TopologyError::InvalidEdge(id)=>{
-                    affected.extend(faces_for_edge(*id));
+                    affected.extend(faces_for_edge(id));
                 }
                 cad_ir::topology::TopologyError::InvalidVertex(id)=>{
-                    for edge in &brep.edges{if edge.vertices.contains(id){affected.extend(faces_for_edge(edge.id));}}
+                    for edge in &brep.edges{if edge.vertices.contains(&id){affected.extend(faces_for_edge(edge.id));}}
                 }
-                cad_ir::topology::TopologyError::InvalidFace(id)=>{affected.insert(*id);}
+                cad_ir::topology::TopologyError::InvalidFace(id)=>{affected.insert(id);}
                 cad_ir::topology::TopologyError::InvalidShell(id)=>{
                     if let Some(shell)=brep.shells.iter().find(|item|item.id==*id){affected.extend(shell.faces.iter().copied());}
                 }
