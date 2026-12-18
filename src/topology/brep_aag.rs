@@ -595,6 +595,15 @@ fn shell_local_fault_faces(brep:&BRepTopology,shell_id:TopologyId)->Option<(BTre
             details.push(format!("重复 Face 引用 {}",face.0));
         }
     }
+    // Match the strict CAD-IR validator: open or wire-only shells
+    // must not lose valid boundary faces when a reference is duplicated.
+    let complete_boundaries=shell.faces.iter().all(|id|
+        brep.loops.iter().any(|boundary|boundary.face==*id))
+        && brep.loops.iter().filter(|boundary|shell.faces.contains(&boundary.face))
+            .all(|boundary|!boundary.coedges.is_empty());
+    if !shell.is_closed||!complete_boundaries{
+        return if affected.is_empty(){None}else{Some((affected,details.join("；")))};
+    }
     let closure=brep.shell_closure_report(shell_id)?;
     for edge in &closure.edges {
         if matches!(edge.classification,
@@ -674,6 +683,16 @@ mod tests{
         assert_eq!(graph.face_index(TopologyId(2)),Some(1));
         assert!(graph.components().contains_key(&TopologyId(2)));
         assert!(brep.faces.iter().any(|face|face.id==TopologyId(1)));
+    }
+
+    #[test]
+    fn open_shell_duplicate_reference_does_not_implicate_boundary_faces(){
+        let mut brep=fixture();
+        brep.shells.push(cad_ir::topology::BRepShell{
+            id:TopologyId(60),faces:vec![TopologyId(1),TopologyId(1),TopologyId(2)],is_closed:false,
+        });
+        let (affected,_)=shell_local_fault_faces(&brep,TopologyId(60)).unwrap();
+        assert_eq!(affected,BTreeSet::from([TopologyId(1)]));
     }
 
     #[test]
