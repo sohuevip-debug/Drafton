@@ -2,7 +2,7 @@ diff --git a/dataset/main.py b/dataset/main.py
 index ff79f592..00000000 100644
 --- a/dataset/main.py
 +++ b/dataset/main.py
-@@ -29,4 +29,5 @@ from OCC.Extend.DataExchange import STEPControl_Writer
+@@ -29,5 +29,6 @@ from OCC.Extend.DataExchange import STEPControl_Writer
  import Utils.occ_utils as occ_utils
  import feature_creation
 +from capture_mfinstseg_signatures import write_label_signatures
