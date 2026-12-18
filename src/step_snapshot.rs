@@ -219,7 +219,7 @@ mod tests{
         raw.extend([4., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 1., 1., 1.]);
         raw.extend([1.]); // one closed shell
         raw.extend([1., 6., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 0., 0., 1., 0., 0., 0., 1.]);
-        raw.extend([1., 0., 1., 1., 1., 0.]); // one outer closed wire, one forward edge use
+        raw.extend([0., 1., 1., 1., 0.]); // outer role, closed wire, one forward edge use
         let (brep, _) = read(&raw).expect("degenerate edge must remain in the B-Rep graph");
         assert_eq!(brep.edges[0].vertices, vec![id(VERT, 1)]);
         assert!(brep.edges[0].is_topologically_degenerate());
