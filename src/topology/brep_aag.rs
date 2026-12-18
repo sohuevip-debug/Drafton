@@ -97,6 +97,7 @@ pub struct FaceAttribute {
     pub trim:TrimAttribute,
     pub closed_solid:bool,
     pub shells:Vec<TopologyId>,
+    /// Material volume IDs: legacy Solid, or native Region if no Solid arena.
     pub solids:Vec<TopologyId>,
 }
 #[derive(Clone,Debug)]
@@ -127,9 +128,18 @@ pub struct BrepAag {
 }
 impl BrepAag {
     pub fn build(brep:&BRepTopology)->Result<Self,String>{
-        if let Err(errors)=brep.validate(){
-            return Err(format!("CAD-IR B-Rep 拓扑校验失败：{} 项；{}",errors.len(),
-                errors.iter().take(8).map(|e|format!("{e:?}")).collect::<Vec<_>>().join("；")));
+        if let Err(errors)=brep.validate_for_topology_analysis(){
+            let mut counts=BTreeMap::<String,usize>::new();
+            let examples=errors.iter().map(|e|format!("{e:?}")).collect::<BTreeSet<_>>();
+            for error in &errors{
+                let name=format!("{error:?}");
+                let kind=name.split('(').next().unwrap_or("Unknown");
+                *counts.entry(kind.to_owned()).or_default()+=1;
+            }
+            let categories=counts.iter().map(|(kind,count)|format!("{kind}={count}"))
+                .collect::<Vec<_>>().join("，");
+            return Err(format!("CAD-IR B-Rep 结构校验失败：{} 项；类型：{}；实体示例：{}",
+                errors.len(),categories,examples.iter().take(12).cloned().collect::<Vec<_>>().join("；")));
         }
         Self::index(brep)
     }
@@ -153,8 +163,28 @@ impl BrepAag {
                 trim:TrimAttribute::default(),closed_solid:false,shells:Vec::new(),solids:Vec::new()})
         }).collect();
         let mut shell_solids=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
+        let closed_shells:BTreeSet<_>=brep.shells.iter().filter(|s|s.is_closed).map(|s|s.id).collect();
+        let mut closed_solids=BTreeSet::new();
         for solid in &brep.solids{
             for &shell in &solid.shells{shell_solids.entry(shell).or_default().push(solid.id);}
+            if !solid.shells.is_empty()&&solid.shells.iter().all(|id|closed_shells.contains(id)){
+                closed_solids.insert(solid.id);
+            }
+        }
+        // Parasolid/ASM models represent each material volume with a Region
+        // owned by a Body. Keep the region identity distinct from its void
+        // shells and from any sheet body. Do not fabricate a Solid ID.
+        if brep.solids.is_empty(){
+            for region in &brep.regions{
+                let owners=brep.bodies.iter().filter(|body|body.regions.contains(&region.id)).count();
+                if owners!=1{continue;}
+                let shells:Vec<_>=std::iter::once(region.outer_shell)
+                    .chain(region.void_shells.iter().copied()).collect();
+                for &shell in &shells{shell_solids.entry(shell).or_default().push(region.id);}
+                if shells.iter().all(|id|closed_shells.contains(id)){
+                    closed_solids.insert(region.id);
+                }
+            }
         }
         for shell in &brep.shells{
             for face in &shell.faces{
@@ -163,9 +193,6 @@ impl BrepAag {
                 if let Some(solids)=shell_solids.get(&shell.id){node.solids.extend(solids.iter().copied());}
             }
         }
-        let closed_shells:BTreeSet<_>=brep.shells.iter().filter(|s|s.is_closed).map(|s|s.id).collect();
-        let closed_solids:BTreeSet<_>=brep.solids.iter().filter(|s|!s.shells.is_empty()&&s.shells.iter().all(|id|closed_shells.contains(id)))
-            .map(|s|s.id).collect();
         for node in nodes.values_mut(){
             node.shells.sort_unstable();node.shells.dedup();node.solids.sort_unstable();node.solids.dedup();
             // A valid solid may contain multiple closed shells (outer boundary
@@ -399,6 +426,45 @@ mod tests{
         assert!(graph.edges()[&TopologyId(10)].degenerate);
         assert!(!graph.edges()[&TopologyId(10)].analytic_valid);
         assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Manifold);
+    }
+    #[test]
+    fn checked_build_accepts_explicit_missing_uv_without_accepting_dangling_coedges(){
+        let mut brep=fixture();
+        brep.faces.truncate(3);
+        brep.faces[0].u_periodic=false;
+        brep.coedges=vec![
+            BRepCoedge{id:TopologyId(40),edge:TopologyId(10),orientation:Orientation::Forward,pcurve_indices:vec![]},
+            BRepCoedge{id:TopologyId(41),edge:TopologyId(11),orientation:Orientation::Forward,pcurve_indices:vec![]},
+            BRepCoedge{id:TopologyId(42),edge:TopologyId(15),orientation:Orientation::Forward,pcurve_indices:vec![]},
+        ];
+        brep.loops.push(BRepLoop{id:TopologyId(50),face:TopologyId(2),role:WireRole::Outer,
+            coedges:vec![TopologyId(40),TopologyId(41),TopologyId(42)],is_closed:false});
+        assert!(brep.validate().is_err());
+        let graph=BrepAag::build(&brep).unwrap();
+        assert_eq!(graph.shared_edges(TopologyId(1),TopologyId(2)),&[TopologyId(10),TopologyId(11)]);
+        brep.coedges[0].pcurve_indices.push(99);
+        assert!(BrepAag::build(&brep).is_err());
+        brep.coedges[0].pcurve_indices.clear();
+        brep.loops[0].coedges.push(TopologyId(40));
+        assert!(BrepAag::build(&brep).is_err());
+    }
+    #[test]
+    fn native_region_ownership_is_equivalent_to_a_legacy_volume(){
+        use cad_ir::topology::{BRepBody,BRepBodyKind,BRepRegion,BRepShell};
+        let mut brep=fixture();
+        brep.shells=vec![
+            BRepShell{id:TopologyId(60),faces:vec![TopologyId(1)],is_closed:true},
+            BRepShell{id:TopologyId(61),faces:vec![TopologyId(2)],is_closed:true},
+        ];
+        brep.regions=vec![BRepRegion{id:TopologyId(70),outer_shell:TopologyId(60),void_shells:vec![TopologyId(61)]}];
+        brep.bodies=vec![BRepBody{id:TopologyId(80),kind:BRepBodyKind::Solid,regions:vec![TopologyId(70)],shells:vec![]}];
+        let graph=BrepAag::index(&brep).unwrap();
+        assert_eq!(graph.nodes()[&TopologyId(1)].solids,vec![TopologyId(70)]);
+        assert_eq!(graph.nodes()[&TopologyId(2)].solids,vec![TopologyId(70)]);
+        assert!(graph.nodes()[&TopologyId(1)].closed_solid);
+        assert!(graph.nodes()[&TopologyId(2)].closed_solid);
+        brep.shells[1].is_closed=false;
+        assert!(!BrepAag::index(&brep).unwrap().nodes()[&TopologyId(1)].closed_solid);
     }
     #[test]
     fn checked_build_rejects_duplicate_topology_ids(){

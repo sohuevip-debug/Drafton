@@ -132,7 +132,7 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
     let mut payload=Vec::new();
     Solid::write_brep([solid],&mut payload).map_err(|e|format!("native snapshot write: {e:?}"))?;
     let (brep,sig)=read(&occt_hlr::extract_single_solid_topology(&payload)?)?;
-    let graph=BrepAag::index(&brep)?;
+    let graph=BrepAag::build(&brep)?;
     let native_faces:Vec<_>=solid.iter_face().collect();
     let native_edges:Vec<_>=solid.iter_edge().collect();
     if native_faces.len()!=brep.faces.len()||native_edges.len()!=brep.edges.len(){return Err("native topology count mismatch".into());}

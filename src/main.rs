@@ -355,6 +355,40 @@ fn evaluation_identity_rejects_missing_duplicate_and_foreign_ids(){
     assert!(verify_native_identity(source,&bad,[50,80]).is_err());
 }
 
+/// Verify a recovered kernel model against its source B-Rep before using
+/// OCCT identities for adjacency, HLR, highlighting or manufacturing evidence.
+fn verify_recovered_native_identity(
+    brep: &cad_ir::topology::BRepTopology,
+    native: &NativeHlrInput,
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let mut faces = BTreeSet::new();
+    let mut edges = BTreeSet::new();
+    for solid in &native.solids {
+        for face in solid.iter_face() {
+            if !faces.insert(face.id()) { return Err("repeated native solid Face".into()); }
+        }
+        for edge in solid.iter_edge() {
+            if !edges.insert(edge.id()) { return Err("repeated native solid Edge".into()); }
+        }
+    }
+    for shell in &native.shells {
+        let mut shell_edges = BTreeSet::new();
+        for face in shell.iter_face() {
+            if !faces.insert(face.id()) { return Err("repeated native shell Face".into()); }
+            shell_edges.extend(face.iter_edge().map(|edge| edge.id()));
+        }
+        for id in shell_edges {
+            if !edges.insert(id) { return Err("repeated native shell Edge".into()); }
+        }
+    }
+    verify_native_identity(brep.faces.iter().map(|face| face.id), &native.occt_face_ids, faces)
+        .map_err(|error| format!("Face: {error}"))?;
+    verify_native_identity(brep.edges.iter().map(|edge| edge.id), &native.occt_edge_ids, edges)
+        .map_err(|error| format!("Edge: {error}"))?;
+    Ok(())
+}
+
 fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),String>{
     use std::collections::BTreeSet;
     let data:serde_json::Value=serde_json::from_slice(&std::fs::read(manifest).map_err(|e|e.to_string())?)
@@ -396,7 +430,7 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             // against the same native entity, without cloning or tessellation.
             let scale=1.;
             let brep=&snapshot.brep;
-            let mut graph=brep_aag::BrepAag::index(brep)?;
+            let mut graph=brep_aag::BrepAag::build(brep)?;
             verify_native_identity(graph.nodes().keys().copied(),&snapshot.faces,
                 solid.iter_face().map(|face|face.id()))?;
             verify_native_identity(graph.edges().keys().copied(),&snapshot.edges,
@@ -2659,6 +2693,17 @@ impl MyCadApp {
                             diagnostics.push(format!("Geometry {}：AAG 构建拒绝无效拓扑：{error}",geometry_id.0));continue;
                         }}
                     };
+                    let uv = brep.parameter_curve_coverage();
+                    let components = graph.components().values().copied()
+                        .collect::<std::collections::BTreeSet<_>>().len();
+                    let manifold = graph.edges().values().filter(|edge|
+                        edge.topology == brep_aag::EdgeTopology::Manifold).count();
+                    let questionable = graph.edges().values().filter(|edge| matches!(edge.topology,
+                        brep_aag::EdgeTopology::NonManifold | brep_aag::EdgeTopology::Ambiguous)).count();
+                    diagnostics.push(format!(
+                        "Geometry {}：AAG 结构通过；Face={} Edge={} 流形共享边={} 歧义/非流形边={} 连通分量={}；UV 显式 CoEdge={} 缺失={} 不可求值={} 仅 Wire 的 Face={}（UV 覆盖不代表精确重建通过）",
+                        geometry_id.0, graph.nodes().len(), graph.edges().len(), manifold, questionable, components,
+                        uv.explicit_uses, uv.missing_uses, uv.unevaluable_uses, uv.legacy_faces));
                     let Some(unit_scale) = unit_scale else {
                         if graph.source()!=brep_aag::DihedralSource::Unclassified{
                             Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
@@ -2688,15 +2733,35 @@ impl MyCadApp {
                         ));
                         continue;
                     };
-                    let native_hlr = native_hlr_inputs.get(&geometry_id);
+                    let native_hlr = native_hlr_inputs.get(&geometry_id).and_then(|native| {
+                        match verify_recovered_native_identity(brep, native) {
+                            Ok(()) => Some(native),
+                            Err(error) => {
+                                diagnostics.push(format!("Geometry {}：OCCT 原始 Face/Edge 身份核验失败：{error}；仅保留 CAD-IR 拓扑分析", geometry_id.0));
+                                None
+                            }
+                        }
+                    });
+                    if native_hlr.is_none() {
+                        if graph.source() == brep_aag::DihedralSource::Occt {
+                            Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
+                        }
+                        diagnostics.push(format!("Geometry {}：无完整核验的 OCCT Face/Edge 映射；原生凸凹、相切及加工识别证据不可用", geometry_id.0));
+                    }
                     let projection_views = project_geometry_views(
                         brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
                     );
-                    let native_adjacency = if graph.source()==brep_aag::DihedralSource::Occt && native_hlr.is_some() {
+                    let native_adjacency = if graph.source()==brep_aag::DihedralSource::Occt && native_hlr.is_some()
+                        && graph.dihedrals().len()==graph.edges().len() {
                         Some(graph.dihedrals().clone())
                     }else{native_hlr.and_then(|native| {
                         match drawing_engine::classify_occt_adjacencies(&native.solids, &native.shells, &native.occt_edge_ids) {
-                            Ok(value) => Some(value),
+                            Ok(value) if value.len() == graph.edges().len()
+                                && graph.edges().keys().all(|id| value.contains_key(id)) => Some(value),
+                            Ok(_) => {
+                                diagnostics.push(format!("Geometry {}：OCCT 逐边邻接覆盖不完整；拒绝原生二面角证据", geometry_id.0));
+                                None
+                            }
                             Err(error) => {
                                 diagnostics.push(format!("Geometry {}：OCCT 逐边邻接失败：{error}", geometry_id.0));
                                 None
@@ -2704,7 +2769,14 @@ impl MyCadApp {
                         }
                     })};
                     if let Some(edges)=native_adjacency.as_ref(){
-                        if graph.source()!=brep_aag::DihedralSource::Occt{Arc::make_mut(&mut graph).set_dihedrals(edges,brep_aag::DihedralSource::Occt);}
+                        Arc::make_mut(&mut graph).set_dihedrals(edges,brep_aag::DihedralSource::Occt);
+                        use crate::topology::EdgeAdjacencyKind;
+                        let counts = |kind| graph.dihedrals().values().filter(|value| **value == kind).count();
+                        diagnostics.push(format!("Geometry {}：OCCT 流形边二面角；凸={} 凹={} 相切={} 未定={}",
+                            geometry_id.0, counts(EdgeAdjacencyKind::Convex), counts(EdgeAdjacencyKind::Concave),
+                            counts(EdgeAdjacencyKind::Smooth), counts(EdgeAdjacencyKind::Unknown)));
+                    } else if graph.source()==brep_aag::DihedralSource::Occt {
+                        Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
                     }
                     let (inventory,native_evidence,recess_candidates,native_topo,folded_aag,folded_features)=
                         native_feature_pipeline(brep,&graph,geometry_id,unit_scale,native_hlr,native_adjacency.is_some(),&mut diagnostics);
@@ -2921,7 +2993,7 @@ impl MyCadApp {
                         .map_err(|error| format!("原生拓扑快照提取失败：{error}"))?;
                     let geometry_id = cad_ir::GeometryId(solid_index as u64 + 1);
                     let brep = &snapshot.brep;
-                    let mut graph = brep_aag::BrepAag::index(brep)
+                    let mut graph = brep_aag::BrepAag::build(brep)
                         .map_err(|error| format!("B-Rep AAG 构建失败：{error}"))?;
                     verify_native_identity(
                         graph.nodes().keys().copied(),
