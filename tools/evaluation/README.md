@@ -88,16 +88,9 @@ python tools/evaluation/evaluate_features.py /path/to/AAGNet/data/pilot/evaluati
 `prepare_mfinstseg_batch.py` 会转换所有已成功生成的原始标签；缺失标签不会从计划中删除，而是在 coverage 统计中作为失败样本。先用空 `class_map` 做端到端结构与面映射验证时，语义类别不会被自动猜测；正式准确率回归前，必须依据 MFInstSeg 类别定义和实际几何语义建立 `native_family -> mfinstseg:NN` 映射，并通过 `--class-map mapping.json` 提供。不要为了提高分数把未知类别强行映射。
 
 建议先用 100 个样本验证完整闭环，确认计划数、生成成功数、签名数、对齐成功数和评分覆盖率一致后，再扩大到 1,000 个及完整数据规模。每轮使用新的空输出目录；保存 generation-plan、batch-report、metrics 和失败清单作为同一轮验收证据。
-### 生成器侧独立签名采集
+### 签名采集约束
 
-在原版 AAGNet 的 dataset/main.py 中，使用 generate_shape 内实际用于生成 seg、inst、bottom 的同一个 faces_list，在 STEP 导出之前调用：
-
-```python
-from capture_mfinstseg_signatures import write_label_signatures
-write_label_signatures(signature_path, str(f_name), faces_list)
-```
-
-将 tools/evaluation/capture_mfinstseg_signatures.py 复制到 AAGNet 的 dataset/ 目录（与 main.py 同级），然后在 AAGNet 仓库根目录应用 `git apply /path/to/Drafton/tools/evaluation/patches/aagnet-generator-signatures.patch`。该补丁在 `generate_shape()` 中复用生成 seg/inst/bottom 的同一 `faces_list`，并将 STEP、标签、签名 sidecar 作为一组产物；任一保存失败会清理该样本的部分文件。仅用于数据集生成与离线评估，不参与 Drafton 编译，不增加 Drafton 运行时依赖。使用 PythonOCC 与原生成器相同的几何环境；按原标签顺序采集面积、重心、曲面类型和真实共享边计数，禁止使用类别或底面信息推断映射。须保持同一生成样本的 STEP、标签与 sidecar 成套保存。旧数据集只有 STEP 和标签时，不能据此补造原始签名；仍需要独立编号证据。批量输出目录必须为空，避免旧库存及对齐文件污染当前运行。
+签名必须在 AAGNet `generate_shape()` 中由原始 `faces_list` 直接采集；不要从导出的 STEP 或 Drafton 的面遍历顺序反向生成标签签名。推荐使用上方补丁一次性接入，确保 STEP、原始标签与 sidecar 来自同一次生成。该辅助模块只运行于 AAGNet 的 PythonOCC 生成环境，不进入 Drafton Rust 编译或运行时依赖。
 
 ### 联合验证与逐类汇总
 
