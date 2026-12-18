@@ -2068,7 +2068,7 @@ impl MyCadApp {
     /// 导入：统一 cad-IR 路线，覆盖全部 10 种格式族。
     fn import_file(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("CAD 模型（cad-IR 统一导入，10 种格式）", &[
+            .add_filter("CAD 模型（STEP/XDE + cad-IR 统一导入）", &[
                 "rvm", "nwd", "nwc", "rvt", "vue", "glb", "gltf",
                 "step", "stp", "catpart", "catproduct", "prt", "asm", "ipt", "iam", "sldprt", "sldasm",
             ])
