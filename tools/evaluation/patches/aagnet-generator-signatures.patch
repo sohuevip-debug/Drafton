@@ -8,12 +8,12 @@ index ff79f592..00000000 100644
  import os
  import gc
  import pickle
-@@ -29,5 +29,6 @@ from OCC.Extend.DataExchange import STEPControl_Writer
+@@ -29,5 +30,6 @@ from OCC.Extend.DataExchange import STEPControl_Writer
  import Utils.occ_utils as occ_utils
  import feature_creation
 +from capture_mfinstseg_signatures import write_label_signatures
  
-@@ -160,11 +161,20 @@ def generate_shape(args):
+@@ -160,11 +162,20 @@ def generate_shape(args):
          step_path = os.path.join(dataset_dir, 'steps')
          label_path = os.path.join(dataset_dir, 'labels')
          step_path = os.path.join(step_path, shape_name + '.step')
@@ -34,18 +34,7 @@ index ff79f592..00000000 100644
 +                if os.path.exists(artifact):
 +                    os.remove(artifact)
              continue
-@@ -228,3 +228,6 @@
-         file_name = now_time + '_' + str(idx)
-         combos.append((file_name, combo))
- 
-+    plan = {"cases": [{"case_id": name, "step": os.path.join("steps", name + ".step"),
-+                       "face_signatures": os.path.join("signatures", name + ".json")} for name, _ in combos]}
-+    with open(os.path.join(dataset_dir, "generation-plan.json"), "w", encoding="utf-8") as plan_file:
-+        json.dump(plan, plan_file, indent=2)
-+        plan_file.write("\n")
-+
-     if num_workers == 1:
-@@ -187,10 +190,14 @@
+@@ -187,10 +198,14 @@ if __name__ == '__main__':
 -    dataset_scale = 'large' # or large
 +    dataset_scale = os.environ.get('MFINSTSEG_DATASET_SCALE', 'large')
      num_features = 24 # for large dataset, use full classes
@@ -64,8 +53,8 @@ index ff79f592..00000000 100644
 +    if dataset_scale not in ('large', 'tiny') or num_samples <= 0 or num_workers <= 0:
 +        raise ValueError('invalid MFInstSeg generation configuration')
 +    random.seed(seed)
-+
-@@ -198,8 +202,7 @@ if __name__ == '__main__':
+ 
+@@ -198,8 +213,7 @@ if __name__ == '__main__':
 -    if not os.path.exists(dataset_dir):
 -        os.mkdir(dataset_dir)
 +    os.makedirs(dataset_dir, exist_ok=True)
@@ -79,3 +68,14 @@ index ff79f592..00000000 100644
 +    os.makedirs(step_path, exist_ok=True)
 +    os.makedirs(label_path, exist_ok=True)
 +    os.makedirs(signature_path, exist_ok=True)
+@@ -228,4 +242,9 @@ if __name__ == '__main__':
+         file_name = now_time + '_' + str(idx)
+         combos.append((file_name, combo))
+ 
++    plan = {"cases": [{"case_id": name, "step": os.path.join("steps", name + ".step"),
++                       "face_signatures": os.path.join("signatures", name + ".json")} for name, _ in combos]}
++    with open(os.path.join(dataset_dir, "generation-plan.json"), "w", encoding="utf-8") as plan_file:
++        json.dump(plan, plan_file, indent=2)
++        plan_file.write("\\n")
++
+     if num_workers == 1:
