@@ -166,6 +166,7 @@ def prepare(dataset: Path, class_map_path=None) -> dict:
         "planned_cases": len(rows),
         "truth_converted": converted,
         "complete_triplets": complete_triplets,
+        "complete_triplet_rate": complete_triplets / len(rows),
         "missing_step_files": missing_steps,
         "missing_label_files": missing_labels,
         "invalid_label_files": invalid_labels,
