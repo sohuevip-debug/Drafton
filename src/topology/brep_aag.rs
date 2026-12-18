@@ -168,7 +168,13 @@ impl BrepAag {
             .map(|s|s.id).collect();
         for node in nodes.values_mut(){
             node.shells.sort_unstable();node.shells.dedup();node.solids.sort_unstable();node.solids.dedup();
-            node.closed_solid=node.shells.len()==1&&node.solids.len()==1&&closed_shells.contains(&node.shells[0])&&closed_solids.contains(&node.solids[0]);
+            // A valid solid may contain multiple closed shells (outer boundary
+            // plus one or more void shells). Every shell owning this face must
+            // belong to the same closed solid; requiring exactly one shell
+            // incorrectly downgraded all faces of solids with cavities.
+            node.closed_solid=!node.shells.is_empty()&&node.solids.len()==1
+                &&node.shells.iter().all(|shell|closed_shells.contains(shell))
+                &&closed_solids.contains(&node.solids[0]);
         }
         let coedges:HashMap<_,_>=brep.coedges.iter().map(|e|(e.id,e)).collect();
         let mut loops=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
@@ -443,6 +449,25 @@ mod tests{
         assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Ambiguous);
         assert_eq!(graph.shared_edges(TopologyId(1),TopologyId(2)),&[TopologyId(11)]);
     }
+    #[test]
+    fn faces_in_multiple_closed_shells_remain_part_of_one_closed_solid(){
+        let mut brep=fixture();
+        brep.shells=vec![
+            cad_ir::topology::BRepShell{id:TopologyId(60),faces:vec![TopologyId(1)],is_closed:true},
+            cad_ir::topology::BRepShell{id:TopologyId(61),faces:vec![TopologyId(2)],is_closed:true},
+        ];
+        brep.solids=vec![cad_ir::topology::BRepSolid{
+            id:TopologyId(70),shells:vec![TopologyId(60),TopologyId(61)],
+        }];
+        let graph=BrepAag::index(&brep).unwrap();
+        assert_eq!(graph.nodes()[&TopologyId(1)].shells.len(),1);
+        assert_eq!(graph.nodes()[&TopologyId(2)].shells.len(),1);
+        assert_eq!(graph.nodes()[&TopologyId(1)].solids,vec![TopologyId(70)]);
+        assert_eq!(graph.nodes()[&TopologyId(2)].solids,vec![TopologyId(70)]);
+        assert!(graph.nodes()[&TopologyId(1)].closed_solid);
+        assert!(graph.nodes()[&TopologyId(2)].closed_solid);
+    }
+
     #[test]
     fn different_solids_never_share_a_recognition_arc(){
         let mut brep=fixture();
