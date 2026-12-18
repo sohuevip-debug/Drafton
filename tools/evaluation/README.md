@@ -91,7 +91,7 @@ cargo run --release --bin drafton -- --evaluate-batch /path/to/AAGNet/data/pilot
 python tools/evaluation/evaluate_features.py /path/to/AAGNet/data/pilot/evaluation-manifest.json --batch-report /path/to/AAGNet/data/pilot/results/batch-report.json --output /path/to/AAGNet/data/pilot/results/metrics.json
 ```
 
-`prepare_mfinstseg_batch.py` 会转换所有有效原始标签；缺失或格式错误的标签不会从计划中删除，而是在 coverage 统计中作为失败样本，并在准备报告中列出。先用空 `class_map` 做端到端结构与面映射验证时，语义类别不会被自动猜测；正式准确率回归前，必须依据 MFInstSeg 类别定义和实际几何语义建立 `native_family -> mfinstseg:NN` 映射，并通过 `--class-map mapping.json` 提供。不要为了提高分数把未知类别强行映射。
+`prepare_mfinstseg_batch.py` 会转换所有有效原始标签，并逐样本验证 STEP、标签、签名三件套：签名 schema/case_id/单位、连续面编号、面数、有限面积与重心、边数及对称邻接关系均须通过。缺失或格式错误的标签、STEP 或签名不会从计划中删除，而是在准备报告中分别列出；`complete_triplets` 只统计三件套均存在且标签/签名结构验证通过的样本。先用空 `class_map` 做端到端结构与面映射验证时，语义类别不会被自动猜测；正式准确率回归前，必须依据 MFInstSeg 类别定义和实际几何语义建立 `native_family -> mfinstseg:NN` 映射，并通过 `--class-map mapping.json` 提供。不要为了提高分数把未知类别强行映射。
 
 建议先用 100 个样本验证完整闭环，确认计划数、生成成功数、签名数、对齐成功数和评分覆盖率一致后，再扩大到 1,000 个及完整数据规模。每轮使用新的空输出目录；保存 generation-plan、batch-report、metrics 和失败清单作为同一轮验收证据。
 ### 签名采集约束
