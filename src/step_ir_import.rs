@@ -14,6 +14,27 @@ use cad_ir::{
 };
 use cadrum::Solid;
 
+fn tessellated_mesh(solid: &Solid) -> Result<TriangleMesh, String> {
+    let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation {
+        deflection_linear: 0.0005,
+        deflection_angular: 0.10,
+        relative_linear: true,
+    }).map_err(|error| format!("OCCT STEP tessellation failed: {error:?}"))?;
+    let indices = mesh.indices.iter().map(|index| u32::try_from(*index)
+        .map_err(|_| "STEP mesh index exceeds CAD-IR u32 range".to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(TriangleMesh {
+        positions: mesh.vertices.iter().map(|point| point.to_array()).collect(),
+        normals: mesh.normals.iter().map(|normal| normal.to_array()).collect(),
+        indices,
+        source_face_ids: mesh.face_ids.clone(),
+        triangle_materials: vec![None; mesh.face_ids.len()],
+        edges: Vec::new(),
+        quality: MeshQuality::UNKNOWN,
+        lods: Vec::new(),
+    })
+}
+
 pub fn import_step(path: &Path) -> Result<Document, String> {
     let mut file = File::open(path).map_err(|error| format!("STEP 文件打开失败：{error}"))?;
     let xde = Solid::read_step_assembly_instances(&mut file)
@@ -53,6 +74,34 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
         for (solid_index, solid) in definition.solids.iter().enumerate() {
             match crate::step_snapshot::extract(solid) {
                 Ok(snapshot) => {
+                    // Keep the exact CAD-IR topology and a display mesh together.
+                    // Triangle face IDs are mapped through the verified native-face
+                    // bijection from this same local Definition solid.
+                    let data = match tessellated_mesh(solid) {
+                        Ok(mesh) => {
+                            let reverse_faces: HashMap<u64, cad_ir::topology::TopologyId> =
+                                snapshot.faces.iter().map(|(source, native)| (*native, *source)).collect();
+                            let triangle_face_map = mesh.source_face_ids.iter()
+                                .map(|native| reverse_faces.get(native).copied()).collect();
+                            let vertex_count = mesh.positions.len();
+                            GeometryData::Hybrid {
+                                mesh,
+                                brep: snapshot.brep,
+                                triangle_face_map,
+                                vertex_topology_map: vec![None; vertex_count],
+                                edge_topology_map: Vec::new(),
+                            }
+                        }
+                        Err(mesh_error) => {
+                            document.diagnostics.push(cad_ir::Diagnostic {
+                                severity: cad_ir::DiagnosticSeverity::Warning,
+                                code: "step.definition_mesh_unavailable".into(),
+                                message: format!("Definition {} / solid {}: B-Rep retained but display tessellation failed: {}", definition.id, solid_index + 1, mesh_error),
+                                source_id: None,
+                            });
+                            GeometryData::BRep(snapshot.brep)
+                        }
+                    };
                     let geometry_id = GeometryId(next_geometry_id);
                     next_geometry_id = next_geometry_id.checked_add(1)
                         .ok_or("geometry ID space exhausted")?;
@@ -63,7 +112,7 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                         }),
                         material: None,
                         name: Some(format!("{} / Solid {}", definition.name, solid_index + 1)),
-                        data: GeometryData::BRep(snapshot.brep),
+                        data,
                         properties: Vec::new(),
                     });
                     product.geometries.push(geometry_id);
@@ -73,15 +122,8 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                     // topology bridge cannot yet express a NURBS/degenerate case.
                     // Mesh fallback is display-only and is never sent to B-Rep
                     // feature recognition.
-                    match Solid::mesh(std::iter::once(solid), cadrum::Tessellation {
-                        deflection_linear: 0.0005,
-                        deflection_angular: 0.10,
-                        relative_linear: true,
-                    }) {
+                    match tessellated_mesh(solid) {
                         Ok(mesh) => {
-                            let indices = mesh.indices.iter().map(|index| u32::try_from(*index)
-                                .map_err(|_| "STEP mesh index exceeds CAD-IR u32 range"))
-                                .collect::<Result<Vec<_>, _>>()?;
                             let geometry_id = GeometryId(next_geometry_id);
                             next_geometry_id = next_geometry_id.checked_add(1)
                                 .ok_or("geometry ID space exhausted")?;
@@ -92,16 +134,7 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                                 }),
                                 material: None,
                                 name: Some(format!("{} / Solid {} (display mesh only)", definition.name, solid_index + 1)),
-                                data: GeometryData::TriangleMesh(TriangleMesh {
-                                    positions: mesh.vertices.iter().map(|point| point.to_array()).collect(),
-                                    normals: mesh.normals.iter().map(|normal| normal.to_array()).collect(),
-                                    indices,
-                                    source_face_ids: mesh.face_ids.clone(),
-                                    triangle_materials: vec![None; mesh.face_ids.len()],
-                                    edges: Vec::new(),
-                                    quality: MeshQuality::UNKNOWN,
-                                    lods: Vec::new(),
-                                }),
+                                data: GeometryData::TriangleMesh(mesh),
                                 properties: Vec::new(),
                             });
                             product.geometries.push(geometry_id);
@@ -111,7 +144,7 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                                 severity: cad_ir::DiagnosticSeverity::Warning,
                                 code: "step.definition_geometry_unavailable".into(),
                                 message: format!(
-                                    "Definition {} ('{}'), solid {}: B-Rep bridge failed ({}) and display meshing failed ({:?})",
+                                    "Definition {} ('{}'), solid {}: B-Rep bridge failed ({}) and display meshing failed ({})",
                                     definition.id, definition.name, solid_index + 1, error, mesh_error
                                 ),
                                 source_id: None,
