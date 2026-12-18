@@ -191,6 +191,44 @@ def evaluate(inventory, truth, alignment, class_map, mode, threshold, allow_inco
                 false_negatives=[dict(id=r["id"], family=r["family"], faces=sorted(r["faces"])) for j,r in enumerate(actual) if j not in ti])
 
 
+def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, threshold):
+    """Score only verified successful rows; retain every planned failure."""
+    require(batch.get("schema") == "drafton.batch-recognition.v1", "unsupported batch schema")
+    planned = plan.get("cases")
+    require(isinstance(planned, list) and planned, "empty batch plan")
+    ids = [row["case_id"] for row in planned]
+    require(all(isinstance(i, str) and i and all(c.isascii() and (c.isalnum() or c in "-_") for c in i)
+                for i in ids), "invalid planned case ID")
+    require(len({i.lower() for i in ids}) == len(ids), "duplicate planned cases")
+    rows = batch.get("cases")
+    require(isinstance(rows, list), "invalid batch rows")
+    by_id = {row["case_id"]: row for row in rows}
+    require(len(by_id) == len(rows) and set(by_id) <= set(ids), "duplicate or unexpected batch cases")
+    reports, failures = [], []
+    for case_id in ids:
+        row = by_id.get(case_id)
+        try:
+            require(row is not None, "missing batch result")
+            require(row.get("complete") is True and row.get("dataset_face_alignment_verified") is True,
+                    row.get("error") or row.get("alignment_error") or "batch case incomplete or unverified")
+            require(row.get("inventory") == case_id + ".inventory.json"
+                    and row.get("alignment") == case_id + ".alignment.json", "unexpected batch artifact name")
+            inv = load(batch_dir / row["inventory"])
+            truth = load(truth_dir / (case_id + ".json"))
+            alignment = load(batch_dir / row["alignment"])
+            require(truth.get("case_id") == case_id and inv.get("case_id") == case_id,
+                    "batch case identity mismatch")
+            require(truth.get("dataset") == "MFInstSeg", "expected MFInstSeg truth")
+            reports.append(evaluate(inv, truth, alignment, class_map, mode, threshold))
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            failures.append(dict(case_id=case_id, error=str(error)))
+    coverage = dict(planned_cases=len(ids), scored_cases=len(reports),
+                    failed_cases=len(failures), fraction=len(reports)/len(ids),
+                    full_coverage=not failures and batch.get("all_complete") is True,
+                    failures=failures)
+    return reports, coverage
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest", type=Path)
@@ -198,16 +236,24 @@ def main():
     p.add_argument("--iou", type=Fraction, default=Fraction(1, 2))
     p.add_argument("--allow-incomplete", action="store_true")
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--batch-report", type=Path, help="Rust batch-report.json; manifest must specify batch_plan and truth_dir")
     args = p.parse_args()
     require(0 < args.iou <= 1, "IoU threshold must be in (0,1]")
     doc = load(args.manifest)
     base = args.manifest.parent
     reports = []
-    for case in doc["cases"]:
-        reports.append(evaluate(load(base/case["inventory"]), load(base/case["truth"]),
-                                load(base/case["alignment"]), doc["class_map"], args.mode,
-                                args.iou, args.allow_incomplete))
-    require(reports and len({r["case_id"] for r in reports}) == len(reports), "empty or duplicate evaluation cases")
+    coverage = None
+    if args.batch_report:
+        require(not args.allow_incomplete, "batch coverage mode does not permit incomplete scoring")
+        reports, coverage = evaluate_batch_report(
+            load(args.batch_report), args.batch_report.parent, load(base/doc["batch_plan"]),
+            base/doc["truth_dir"], doc["class_map"], args.mode, args.iou)
+    else:
+        for case in doc["cases"]:
+            reports.append(evaluate(load(base/case["inventory"]), load(base/case["truth"]),
+                                    load(base/case["alignment"]), doc["class_map"], args.mode,
+                                    args.iou, args.allow_incomplete))
+        require(reports and len({r["case_id"] for r in reports}) == len(reports), "empty or duplicate evaluation cases")
     counts = [sum(r["overall"][k] for r in reports) for k in ("tp","fp","fn")]
     aggregate = {}
     for name in ("bottom", "semantic"):
@@ -244,8 +290,13 @@ def main():
                   per_class=per_class, evaluated_cases=len(reports),
                   bottom=aggregate["bottom"], semantic=aggregate["semantic"],
                   threshold=float(args.iou), all_complete=all(r["complete"] for r in reports),
-                  overall=metrics(*counts), cases=reports)
+                  overall=metrics(*counts), cases=reports, coverage=coverage,
+                  acceptance_ready=coverage is not None and coverage["full_coverage"])
+    if coverage is not None:
+        result["all_complete"] = coverage["full_coverage"]
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    if coverage is not None and not coverage["full_coverage"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
