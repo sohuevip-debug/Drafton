@@ -64,15 +64,47 @@ fn geometry(
     id: GeometryId, brep: &BRepTopology, scale: Option<f64>,
     get_native: impl FnOnce() -> Result<NativeHlrInput, String>,
 ) -> Value {
-    let mut graph = match BrepAag::build(brep) {
-        Ok(graph) => graph,
+    let (mut graph, isolation_report) = match BrepAag::build_isolated_components(brep) {
+        Ok(value) => value,
         Err(reason) => {
             let mut row = failure(id.0, reason);
             row["structural_errors"] = json!(brep.validate_for_topology_analysis().err()
                 .unwrap_or_default().iter().map(|error| format!("{error:?}")).collect::<Vec<_>>());
+            row["machining_recognition"] = json!({"status":"skipped_unisolatable_topology","feature_count":0,"metrics":null});
             return row;
         }
     };
+    if !isolation_report.is_empty() {
+        let errors=brep.validate_for_topology_analysis().err().unwrap_or_default();
+        let topology=topology_features::recognize_with_aag(brep,&graph);
+        let mut counts=BTreeMap::<String,usize>::new();
+        let features:Vec<_>=topology.iter().map(|feature|{
+            let class=format!("{:?}",feature.kind);
+            *counts.entry(class.clone()).or_default()+=1;
+            json!({"class":class,"entity_kind":feature.entity_kind,"entity_id":feature.entity_id.0,
+                "related_ids":feature.related_entity_ids.iter().map(|id|id.0).collect::<Vec<_>>(),
+                "detail":feature.detail})
+        }).collect();
+        let valid_faces=graph.nodes().len();
+        let total_faces=brep.faces.len();
+        let excluded_faces=total_faces.saturating_sub(valid_faces);
+        return json!({
+            "geometry_id":id.0,"structure_pass":false,"partial_analysis":true,
+            "native_identity_verified":false,"native_adjacency_complete":false,
+            "source_face_count":total_faces,"valid_face_count":valid_faces,"excluded_face_count":excluded_faces,
+            "failure_coverage":if total_faces>0 {excluded_faces as f64/total_faces as f64} else {1.0},
+            "connected_components":graph.components().values().copied().collect::<BTreeSet<_>>().len(),
+            "structural_errors":errors.iter().map(|error|format!("{error:?}")).collect::<Vec<_>>(),
+            "isolation_diagnostics":isolation_report,
+            "topology_recognition":{"status":"partial_valid_components","feature_count":features.len(),
+                "class_counts":counts,"features":features,
+                "metrics":{"precision":null,"recall":null,"f1":null,"face_iou":null}},
+            "machining_recognition":{"status":"skipped_incomplete_topology","feature_count":0,
+                "reason":"Incomplete source B-Rep is not eligible for machining recognition",
+                "metrics":{"precision":null,"recall":null,"f1":null,"face_iou":null}},
+            "accuracy_metrics":null
+        });
+    }
     if let Err(error) = audit_graph(brep, &graph) { return failure(id.0, error); }
     let coverage = brep.parameter_curve_coverage();
     let strict_errors = brep.validate().err().unwrap_or_default();
@@ -159,8 +191,12 @@ fn geometry(
         "uv": {"explicit_uses":coverage.explicit_uses,"missing_uses":coverage.missing_uses,
             "unevaluable_uses":coverage.unevaluable_uses,"legacy_faces":coverage.legacy_faces,
             "strict_validation_findings":strict_findings},
-        "topology_recognition": {"class_counts":topology_counts,"features":topology_features},
-        "machining_recognition": machining, "diagnostics": diagnostics,
+        "topology_recognition": {"status":"complete","feature_count":topology_features.len(),"class_counts":topology_counts,"features":topology_features,
+            "metrics":{"precision":null,"recall":null,"f1":null,"face_iou":null}},
+        "machining_recognition": {"status":if machining.is_null() {"skipped_missing_native_evidence"} else {"complete"},
+            "feature_count":machining.get("features").and_then(Value::as_array).map_or(0,|items|items.len()),
+            "result":machining,"metrics":{"precision":null,"recall":null,"f1":null,"face_iou":null}},
+        "diagnostics": diagnostics,
         "accuracy_metrics": null
     })
 }
