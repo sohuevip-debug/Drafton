@@ -6005,6 +6005,27 @@ fn ribbon_compact_group(
     });
 }
 
+/// A compact ribbon entry: one icon and a short group caption stay visible;
+/// the complete command list is opened on demand in a bounded popup.
+fn ribbon_popup_group(
+    ui: &mut egui::Ui,
+    title: &str,
+    icon: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    ui.menu_button(
+        egui::RichText::new(format!("{icon}\n{title}")).size(11.0),
+        |ui| {
+            ui.set_min_width(224.0);
+            ui.set_max_width(280.0);
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| add(ui));
+        },
+    );
+}
+
 /// A flat ribbon button: transparent background, subtle hover/press feedback,
 /// and a large icon line above a small caption line (icon\ntext). Single-line
 /// labels render as one centred text. The size is uniform (SolidCraft metric).
@@ -6317,7 +6338,8 @@ impl eframe::App for MyCadApp {
                                             topology_features::TopoGeomFeatureKind::VerifiedChamferFace,
                                         ]),
                                     ];
-                                    for (title, kinds) in topology_groups {
+                                    let topology_group_icons = ["◇", "▦", "⌁", "⌑", "⇄", "∥", "◉", "◌"];
+                                    for (group_index, (title, kinds)) in topology_groups.iter().enumerate() {
                                         let items = kinds.iter().map(|kind| {
                                             let count = self.geometry_topology_results.iter()
                                                 .flat_map(|result| result.topo_features.iter())
@@ -6325,12 +6347,19 @@ impl eframe::App for MyCadApp {
                                             (format!("{} ({})", kind.label(), count),
                                              format!("{}：{} 项 B-Rep 拓扑识别结果；点击定位并高亮。", kind.label(), count))
                                         }).collect::<Vec<_>>();
-                                        ribbon_compact_group(ui, title, &items, |index| {
-                                            if let Some(kind) = kinds.get(index) {
-                                                self.set_topology_kind_highlight(*kind);
+                                        ribbon_popup_group(ui, title, topology_group_icons[group_index], |popup| {
+                                            for (index, (label, tip)) in items.iter().enumerate() {
+                                                if popup.add_sized([208.0, 27.0],
+                                                    egui::Button::new(egui::RichText::new(label).size(11.0)))
+                                                    .on_hover_text(tip).clicked()
+                                                {
+                                                    if let Some(kind) = kinds.get(index) {
+                                                        self.set_topology_kind_highlight(*kind);
+                                                    }
+                                                    popup.close_menu();
+                                                }
                                             }
                                         });
-                                        ui.separator();
                                     }
                                 }
                                 3 => {
@@ -6359,19 +6388,27 @@ impl eframe::App for MyCadApp {
                                         ("阵列/重复", &["hole_patterns", "slot_patterns", "pocket_patterns", "circular_face_patterns", "oriented_slot_patterns", "section_recess_patterns", "repeating_radial_profiles", "gusset_rib_patterns"]),
                                         ("薄壁/其他", &["thin_wall_bodies", "sheet_metal_bodies", "freeform_surfaces"]),
                                     ];
-                                    for (title, families) in machining_groups {
+                                    let machining_group_icons = ["◉", "↕", "⇆", "▤", "▥", "⌁", "▦", "◇"];
+                                    for (group_index, (title, families)) in machining_groups.iter().enumerate() {
                                         let items = families.iter().map(|family| {
                                             let count = self.feature_results.iter()
                                                 .filter(|item| item.feature.family == *family).count();
                                             (format!("{} ({})", legacy_quiddity::family_label(*family), count),
                                              format!("{}：{} 项加工特征；点击高亮该类型的全部识别结果。", legacy_quiddity::family_label(*family), count))
                                         }).collect::<Vec<_>>();
-                                        ribbon_compact_group(ui, title, &items, |index| {
-                                            if let Some(family) = families.get(index) {
-                                                self.set_feature_family_highlight(*family);
+                                        ribbon_popup_group(ui, title, machining_group_icons[group_index], |popup| {
+                                            for (index, (label, tip)) in items.iter().enumerate() {
+                                                if popup.add_sized([208.0, 27.0],
+                                                    egui::Button::new(egui::RichText::new(label).size(11.0)))
+                                                    .on_hover_text(tip).clicked()
+                                                {
+                                                    if let Some(family) = families.get(index) {
+                                                        self.set_feature_family_highlight(family);
+                                                    }
+                                                    popup.close_menu();
+                                                }
                                             }
                                         });
-                                        ui.separator();
                                     }
                                 }
                                 4 => {
@@ -6387,15 +6424,18 @@ impl eframe::App for MyCadApp {
                                         });
                                     });
                                     ui.separator();
-                                    ribbon_group(ui, "出图状态", |ui| {
-                                        let selected_count = self.selected_model.map_or(0, |model_index| {
-                                            self.geometry_topology_results.iter()
-                                                .filter(|topology| topology.model_index == model_index
-                                                    && topology.projection_views.len() == 4)
-                                                .count()
-                                        });
-                                        ui.label(format!("当前构件可出图几何：{selected_count}"));
-                                        ui.label(egui::RichText::new("第一阶段：精确 HLR、曲线清理、闭环分析、四视图 SVG。").small().weak());
+                                    let selected_count = self.selected_model.map_or(0, |model_index| {
+                                        self.geometry_topology_results.iter()
+                                            .filter(|topology| topology.model_index == model_index
+                                                && topology.projection_views.len() == 4)
+                                            .count()
+                                    });
+                                    ribbon_popup_group(ui, "状态", "ℹ", |popup| {
+                                        popup.label(format!("当前构件可出图几何：{selected_count}"));
+                                        popup.separator();
+                                        popup.label(egui::RichText::new(
+                                            "第一阶段：精确 HLR、曲线清理、闭环分析、四视图 SVG。"
+                                        ).small());
                                     });
                                 }
                                 5 => {
