@@ -68,15 +68,20 @@ git apply /path/to/Drafton/tools/evaluation/patches/aagnet-generator-signatures.
 - 固定批次随机种子，并按 case_id 为每个样本独立设种；允许配置 pilot 样本量、数据目录和 worker 数；
 - 拒绝非空输出目录，避免旧文件混入本轮结果。
 
-Windows PowerShell 的小批量试跑示例：
+Windows PowerShell 推荐使用 Drafton 提供的执行器，在已经安装 AAGNet/PythonOCC 依赖的 Python 环境中运行（Python 工具不进入 Drafton Rust 编译）：
 
-```powershell
-$env:MFINSTSEG_DATASET_DIR = "data\pilot"
-$env:MFINSTSEG_NUM_SAMPLES = "100"
-$env:MFINSTSEG_NUM_WORKERS = "1"
-$env:MFINSTSEG_SEED = "20261218"
-python dataset/main.py
-```
+\`\`\`powershell
+# AAGNetRoot 指向 whjdark/AAGNet 的本地仓库根目录；
+# DatasetDir 必须是一个新的空目录。
+.\tools\evaluation\run_mfinstseg_generator.ps1 \`
+  -AAGNetRoot "D:\src\AAGNet" \`
+  -DatasetDir "D:\cad-data\mfinstseg-pilot-100" \`
+  -DatasetScale large -NumSamples 100 -NumWorkers 1 -Seed 20261218
+\`\`\`
+
+执行器会检查 AAGNet 源码是否匹配补丁，安装签名采集辅助模块并应用补丁，然后调用原始 \`dataset/main.py\`。生成后逐样本核对 STEP、标签、签名三件套，并调用 \`prepare_mfinstseg_batch.py\` 生成真值及 manifest。缺失样本仍保留在计划和覆盖率报告中。执行器不会自动触发 Drafton CI，也不会自动启动昂贵的 Rust 批量识别；后续命令由生成摘要给出。
+
+如需手动执行，也可设置环境变量后直接运行 \`python dataset/main.py\`。
 
 完成生成后，在 Drafton 仓库中准备真值与评测清单：
 
