@@ -116,6 +116,8 @@ pub(super) fn neighbour(g:&BrepAag,face:TopologyId,edge:TopologyId,kind:EdgeAdja
 }
 fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
     use EdgeAdjacencyKind::{Concave,Convex};
+    if !c.width.is_finite()||c.width<=0.0||!c.common_length.is_finite()||c.common_length<=0.0||
+        c.walls[0]==c.walls[1]||c.walls.contains(&c.floor)||c.rims[0]==c.rims[1]{return None;}
     let floor=c.floor;let f=plane(g,floor)?;let a=plane(g,c.walls[0])?;
     if !clean(g,floor,floor)||dot(f.normal,a.normal).abs()>1e-6{return None;}
     let x=unit(a.normal)?;let y=unit(cross(f.normal,x))?;
@@ -169,6 +171,12 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
     let depth=first.bounds[1][1]-first.bounds[1][0];
     if !depth.is_finite()||depth<=100.*t||t>=depth*0.005{return None;}
     let mut tops=Vec::new();let mut hosts=BTreeSet::new();
+    // Build the expected external boundary from the actual opening
+    // floor edges, wall-end edges and mouth rims, not their positions.
+    let mut boundary=BTreeSet::new();
+    for slot in 0..4{
+        if openings[slot].is_some(){boundary.insert(rect.edges[slot]);}
+    }
     for slot in 0..4{
         let Some(wall)=walls[slot]else{continue;};
         let k=slot/2;let axis=if k==0{y}else{x};
@@ -179,6 +187,7 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
         let hp=plane(g,host)?;
         if distinct.contains(&host)||host==floor||!clean(g,host,floor)||g.nodes()[&host].tolerance>t||
             !parallel(hp.normal,z)||!near(dot(sub(hp.origin,origin),z),depth,t){return None;}
+        if !boundary.insert(top){return None;}
         hosts.insert(host);tops.push((host,top));
         for end in 0..2{
             let adjacent_slot=2*(1-k)+end;
@@ -186,7 +195,7 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
                 if neighbour(g,wall,r.edges[end],Concave)!=Some(other){return None;}
             }else if let Some(other)=openings[adjacent_slot]{
                 if neighbour(g,wall,r.edges[end],Convex)!=Some(other)||
-                    !wire_contains(b,g,other,r.edges[end],WireRole::Outer){return None;}
+                    !wire_contains(b,g,other,r.edges[end],WireRole::Outer)||!boundary.insert(r.edges[end]){return None;}
             }else{return None;}
         }
     }
@@ -204,6 +213,20 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Verified>{
         }
     }
     hosts.extend(opening_faces.iter().copied());
+    let owned:BTreeSet<_>=std::iter::once(floor).chain(wall_ids.iter().copied()).collect();
+    let mut actual=BTreeSet::new();
+    for &face in &owned{
+        for &edge in g.face_edges(face){
+            let fs=g.edge_faces(edge);
+            if fs.len()!=2||!fs.contains(&face){return None;}
+            let Some(&other)=fs.iter().find(|&&id|id!=face)else{return None;};
+            if !owned.contains(&other){
+                if !hosts.contains(&other)||g.dihedrals().get(&edge)!=Some(&Convex){return None;}
+                actual.insert(edge);
+            }else if g.dihedrals().get(&edge)!=Some(&Concave){return None;}
+        }
+    }
+    if actual!=boundary{return None;}
     let mut wall_ids=wall_ids;wall_ids.sort_unstable();
     let mut floor_rims=rect.edges.to_vec();floor_rims.sort_unstable();
     let mut top_rims=top_rims;top_rims.sort_unstable();
