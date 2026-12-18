@@ -7,7 +7,7 @@ index ff79f592..00000000 100644
  import feature_creation
 +from capture_mfinstseg_signatures import write_label_signatures
  
-@@ -160,8 +161,17 @@ def generate_shape(args):
+@@ -160,11 +161,20 @@ def generate_shape(args):
          step_path = os.path.join(dataset_dir, 'steps')
          label_path = os.path.join(dataset_dir, 'labels')
          step_path = os.path.join(step_path, shape_name + '.step')
@@ -28,7 +28,7 @@ index ff79f592..00000000 100644
 +                if os.path.exists(artifact):
 +                    os.remove(artifact)
              continue
-@@ -200,6 +210,9 @@ if __name__ == '__main__':
+@@ -200,7 +210,10 @@ if __name__ == '__main__':
      step_path = os.path.join(dataset_dir, 'steps')
      label_path = os.path.join(dataset_dir, 'labels')
 +    signature_path = os.path.join(dataset_dir, 'signatures')
