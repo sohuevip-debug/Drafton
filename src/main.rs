@@ -3078,7 +3078,7 @@ impl MyCadApp {
                     .map(|item| item.topo_features.len()).sum();
                 self.feature_status = if feature_count == 0 {
                     format!(
-                        "拓扑几何分析完成：{} 个 B-Rep 构件、{} 项可溯源实体；没有发现已验证的加工特征（{:.2}s）。",
+                        "拓扑几何分析结果：{} 个 B-Rep 构件、{} 项可溯源实体；没有发现已验证的加工特征（{:.2}s）。",
                         analysed_components, topo_feature_count, elapsed.as_secs_f32()
                     )
                 } else {
