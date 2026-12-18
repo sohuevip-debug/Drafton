@@ -90,6 +90,32 @@ pub fn align(source:&Value,reference:&Value,case:&str,gid:u64,limit:usize)->R<Va
                 if owners.get(&j).is_some_and(|&owner|owner!=i){remove.push((i,j));}
             }
         }
+        // The inverse constraint is equally necessary: every reference
+        // face must be covered, and a reference with one possible source
+        // forces that source's assignment.
+        let mut inverse=BTreeMap::<u64,(u64,usize)>::new();
+        for (&i,js) in &options{
+            for &j in js{
+                if work>=limit{return Err("alignment work budget exceeded".into());}
+                work+=1;
+                let entry=inverse.entry(j).or_insert((i,0));
+                entry.1+=1;
+            }
+        }
+        if inverse.len()!=b.len(){return Err("uncovered reference face".into());}
+        let mut forced=BTreeMap::new();
+        for (&j,&(i,n)) in &inverse{
+            if n==1&&forced.insert(i,j).is_some(){
+                return Err("multiple reference faces require the same source".into());
+            }
+        }
+        for (&i,&j) in &forced{
+            for &other in &options[&i]{
+                if work>=limit{return Err("alignment work budget exceeded".into());}
+                work+=1;
+                if other!=j{remove.push((i,other));}
+            }
+        }
         if remove.is_empty(){break;}
         for (i,j) in remove{
             let row=options.get_mut(&i).ok_or("missing candidate row")?;
@@ -134,6 +160,22 @@ mod tests{
         let s=json!([row(10,0.,json!([])),row(20,0.0000015,json!([]))]);
         let r=reference(json!([row(0,0.00000075,json!([])),row(1,0.000002,json!([]))]));
         assert_eq!(align(&s,&r,"part",1,100).unwrap()["pairs"],json!([[10,0],[20,1]]));
+    }
+    #[test]
+    fn rejects_uncovered_reference_even_when_every_source_has_candidates(){
+        let s=json!([row(10,0.,json!([])),row(20,0.,json!([]))]);
+        let r=reference(json!([row(0,0.,json!([])),row(1,0.0000005,json!([]))]));
+        // Both reference faces are covered but the mapping is ambiguous.
+        assert!(align(&s,&r,"part",1,100).is_err());
+        let s=json!([row(10,0.,json!([])),row(20,0.0000002,json!([])),row(30,0.0000004,json!([]))]);
+        let r=reference(json!([row(0,0.,json!([])),row(1,0.0000005,json!([])),row(2,1.,json!([]))]));
+        assert_eq!(align(&s,&r,"part",1,100).unwrap_err(),"uncovered reference face");
+    }
+    #[test]
+    fn rejects_two_exclusive_references_for_one_source(){
+        let s=json!([row(10,0.,json!([])),row(20,1.,json!([])),row(30,1.,json!([]))]);
+        let r=reference(json!([row(0,0.,json!([])),row(1,0.0000005,json!([])),row(2,1.,json!([]))]));
+        assert_eq!(align(&s,&r,"part",1,100).unwrap_err(),"multiple reference faces require the same source");
     }
     #[test]
     fn identical_signatures_remain_ambiguous(){
