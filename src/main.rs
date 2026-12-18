@@ -14,6 +14,7 @@ mod topology;
 mod machining;
 mod drawing_engine;
 mod step_snapshot;
+mod face_alignment;
 
 use topology::{brep_aag, aag_fold, aag_rules, topology_features};
 use machining::{legacy_quiddity, native_machining, feature_instances, hole_patterns, planar_recess, recess_seed};
@@ -366,11 +367,15 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             return Err("invalid or duplicate case_id".into());
         }
         let path=c.get("step").and_then(|v|v.as_str()).ok_or("missing step path")?;
-        jobs.push((id,manifest.parent().unwrap_or_else(||std::path::Path::new(".")).join(path)));
+        let base=manifest.parent().unwrap_or_else(||std::path::Path::new("."));
+        let reference=match c.get("face_signatures"){
+            Some(v)=>Some(base.join(v.as_str().ok_or("invalid face_signatures path")?)),None=>None,
+        };
+        jobs.push((id,base.join(path),reference));
     }
     std::fs::create_dir_all(output).map_err(|e|e.to_string())?;
     let mut rows=Vec::new();let mut all_complete=true;
-    for (id,path) in jobs{
+    for (id,path,reference) in jobs{
         let result=(||->Result<serde_json::Value,String>{
             if !path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("step")||s.eq_ignore_ascii_case("stp")){
                 return Err("evaluation currently requires STEP".into());
@@ -409,13 +414,33 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             Ok(export)
         })();
         match result{
-            Ok(export)=>{
+            Ok(mut export)=>{
+                let mut alignment_file=None;let mut alignment_error=None;
+                if let Some(reference)=reference{
+                    let alignment=(||->Result<serde_json::Value,String>{
+                        let reference:serde_json::Value=serde_json::from_slice(&std::fs::read(reference).map_err(|e|e.to_string())?)
+                            .map_err(|e|e.to_string())?;
+                        face_alignment::align(&export["step_face_signatures"],&reference,id,1,2_000_000)
+                    })();
+                    match alignment{
+                        Ok(value)=>{
+                            let name=format!("{id}.alignment.json");
+                            std::fs::write(output.join(&name),serde_json::to_vec_pretty(&value).map_err(|e|e.to_string())?)
+                                .map_err(|e|e.to_string())?;
+                            alignment_file=Some(name);
+                            export["dataset_face_alignment_verified"]=serde_json::json!(true);
+                        }
+                        Err(error)=>{alignment_error=Some(error);all_complete=false;}
+                    }
+                }
                 let file=format!("{id}.inventory.json");
                 let complete=export["complete"].as_bool()==Some(true);
                 std::fs::write(output.join(&file),serde_json::to_vec_pretty(&export).map_err(|e|e.to_string())?)
                     .map_err(|e|e.to_string())?;
                 all_complete&=complete;
-                rows.push(serde_json::json!({"case_id":id,"inventory":file,"complete":complete}));
+                rows.push(serde_json::json!({"case_id":id,"inventory":file,"complete":complete,
+                    "alignment":alignment_file,"alignment_error":alignment_error,
+                    "dataset_face_alignment_verified":export["dataset_face_alignment_verified"]}));
             }
             Err(error)=>{
                 all_complete=false;

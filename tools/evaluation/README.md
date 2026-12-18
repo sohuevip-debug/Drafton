@@ -42,4 +42,11 @@ cargo run --release --bin drafton -- --evaluate-batch batch.json output
 
 输入 `{"cases":[{"case_id":"sample01","step":"models/sample01.step"}]}`。输出每个样本的 inventory JSON 与 batch-report.json；失败保留记录并返回非零退出码。与 GUI 共用原生识别管线，不初始化 wgpu 或投影，STEP 批量入口现直接使用 OCCT STEP/XDE 读取，不经不支持 STEP 的 CAD-IR formats 入口，不生成显示网格。首批仅支持单一有效闭合实体、单壳和非退化解析曲线/曲面；保留源线框和真实边使用，按面积、重心、面边关联及端点范围校验双射；非解析载体和歧义明确报错。此双射并非 MFInstSeg 标签的 STEP 面遍历编号；仍需独立标签面映射。
 
-快照为识别专用 CAD-IR 拓扑子集，尚未恢复完整 p-curve/NURBS 基础及 STEP 实体号，不作为通用 CAD 导入。导出 `step_face_signatures` 供独立标签对齐核验；`dataset_face_alignment_verified` 固定为 false，不能将快照编号直接当作 MFInstSeg 面编号。
+快照为识别专用 CAD-IR 拓扑子集，尚未恢复完整 p-curve/NURBS 基础及 STEP 实体号，不作为通用 CAD 导入。导出 `step_face_signatures` 供独立标签对齐核验；`dataset_face_alignment_verified` 仅在下述独立参考映射成功时为 true，不能将快照编号直接当作 MFInstSeg 面编号。
+
+### 标签面独立签名对齐（Rust）
+批量 case 可额外提供 `"face_signatures":"reference.json"`。参考文件必须由数据集原始标签遍历顺序独立提取（不可从 Drafton 快照顺序伪造）：
+```json
+{"schema":"drafton.label-face-signatures.v1","case_id":"sample01","units":"mm","faces":[{"face_id":0,"area_mm2":4,"center_mm":[1,2,3],"surface_kind":"plane","edge_count":4,"neighbours":[[1,1]]},{"face_id":1,"area_mm2":4,"center_mm":[2,2,3],"surface_kind":"plane","edge_count":4,"neighbours":[[0,1]]}]}
+```
+示例数值仅展示格式。neighbours 是 [标签面编号,共享边数]；包含全部面（包括背景面），编号从 0 连续。严格按几何签名及共享边邻接进行候选消解；对称歧义、缺失或超限一律拒绝，不使用类别或底面答案。成功输出 sample01.alignment.json；失败写入报告且返回非零退出码。尚未实现从 MFInstSeg 原始遍历自动生成独立参考签名，也未完成真实数据集回归。

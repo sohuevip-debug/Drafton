@@ -152,9 +152,21 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
         if !used.insert(native){return Err("duplicate edge mapping".into());}
         edges.insert(e.id,native);
     }
-    let signatures=brep.faces.iter().zip(&sig).map(|(f,s)|serde_json::json!({"face_id":f.id.0,
-        "area_mm2":s.area,"center_mm":s.center,
-        "edge_ids":graph.face_edges(f.id).iter().map(|e|e.0).collect::<Vec<_>>() })).collect();
+    let signatures=brep.faces.iter().zip(&sig).map(|(f,s)|{
+        let surface_kind=match &f.surface{
+            SurfaceGeometry::Plane{..}=>"plane",SurfaceGeometry::Cylinder{..}=>"cylinder",
+            SurfaceGeometry::Cone{..}=>"cone",SurfaceGeometry::Sphere{..}=>"sphere",
+            SurfaceGeometry::Torus{..}=>"torus",SurfaceGeometry::BSpline(_)=>"bspline",_=>"other",
+        };
+        let mut neighbours=BTreeMap::<u64,usize>::new();
+        for &e in graph.face_edges(f.id){
+            for &other in graph.edge_faces(e){if other!=f.id{*neighbours.entry(other.0).or_default()+=1;}}
+        }
+        serde_json::json!({"face_id":f.id.0,"area_mm2":s.area,"center_mm":s.center,
+            "surface_kind":surface_kind,"edge_count":graph.face_edges(f.id).len(),
+            "neighbours":neighbours.into_iter().map(|(id,n)|serde_json::json!([id,n])).collect::<Vec<_>>(),
+            "edge_ids":graph.face_edges(f.id).iter().map(|e|e.0).collect::<Vec<_>>() })
+    }).collect();
     Ok(Snapshot{brep,faces,edges,signatures})
 }
 #[cfg(test)]
