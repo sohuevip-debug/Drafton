@@ -2732,7 +2732,7 @@ impl MyCadApp {
                         }
                         continue;
                     }
-                    let uv = brep.parameter_curve_coverage();
+                    let uv = brep.parametric_trim_report();
                     let components = graph.components().values().copied()
                         .collect::<std::collections::BTreeSet<_>>().len();
                     let manifold = graph.edges().values().filter(|edge|
@@ -2742,7 +2742,7 @@ impl MyCadApp {
                     diagnostics.push(format!(
                         "Geometry {}：AAG 结构通过；Face={} Edge={} 流形共享边={} 歧义/非流形边={} 连通分量={}；UV 显式 CoEdge={} 缺失={} 不可求值={} 仅 Wire 的 Face={}（UV 覆盖不代表精确重建通过）",
                         geometry_id.0, graph.nodes().len(), graph.edges().len(), manifold, questionable, components,
-                        uv.explicit_uses, uv.missing_uses, uv.unevaluable_uses, uv.legacy_faces));
+                        uv.coedge_uses, uv.missing, uv.unavailable, uv.faces_without_explicit_loops));
                     let Some(unit_scale) = unit_scale else {
                         if graph.source()!=brep_aag::DihedralSource::Unclassified{
                             Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
