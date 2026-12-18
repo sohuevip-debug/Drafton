@@ -50,17 +50,22 @@ fn surface_attributes(s:&SurfaceGeometry)->(SurfaceKind,Option<AnalyticSurface>)
         SurfaceGeometry::Other{..}=>(SurfaceKind::Other,None),
     }
 }
-fn curve_attributes(e:&BRepEdge)->(CurveKind,bool){
-    let (kind,valid)=match &e.curve{
-        CurveGeometry::Line{origin,direction}=>(CurveKind::Line,finite(origin.0)&&unit(direction.0).is_some()),
-        CurveGeometry::Circle{center,axis,radius}=>(CurveKind::Circle,finite(center.0)&&unit(axis.0).is_some()&&positive(*radius)),
-        CurveGeometry::Ellipse{center,axis,major_radius,minor_radius}=>(CurveKind::Ellipse,
-            finite(center.0)&&unit(axis.0).is_some()&&positive(*minor_radius)&&major_radius.is_finite()&&*major_radius>=*minor_radius),
-        CurveGeometry::BSpline(_)=>(CurveKind::BSpline,false),
-        CurveGeometry::Other{..}=>(CurveKind::Other,false),
+fn curve_attributes(e:&BRepEdge)->(CurveKind,bool,bool){
+    let range_valid=e.range.start.is_finite()&&e.range.end.is_finite()&&e.range.end>=e.range.start;
+    let degenerate=(range_valid&&(e.range.end-e.range.start)<=f64::EPSILON*e.range.start.abs().max(e.range.end.abs()).max(1.0))
+        || e.vertices.len()==1;
+    let carrier_valid=match &e.curve{
+        CurveGeometry::Line{origin,direction}=>finite(origin.0)&&unit(direction.0).is_some(),
+        CurveGeometry::Circle{center,axis,radius}=>finite(center.0)&&unit(axis.0).is_some()&&positive(*radius),
+        CurveGeometry::Ellipse{center,axis,major_radius,minor_radius}=>
+            finite(center.0)&&unit(axis.0).is_some()&&positive(*minor_radius)&&major_radius.is_finite()&&*major_radius>=*minor_radius,
+        CurveGeometry::BSpline(curve)=>curve.parameter_domain().is_some_and(|domain|
+            e.range.start>=domain.start&&e.range.end<=domain.end),
+        CurveGeometry::Other{..}=>false,
     };
-    (kind,valid&&e.range.start.is_finite()&&e.range.end.is_finite()&&e.range.end>e.range.start&&
-        e.tolerance.is_finite()&&e.tolerance>=0.0)
+    let kind=match &e.curve{CurveGeometry::Line{..}=>CurveKind::Line,CurveGeometry::Circle{..}=>CurveKind::Circle,
+        CurveGeometry::Ellipse{..}=>CurveKind::Ellipse,CurveGeometry::BSpline(_)=>CurveKind::BSpline,CurveGeometry::Other{..}=>CurveKind::Other};
+    (kind,carrier_valid&&range_valid&&!degenerate&&e.tolerance.is_finite()&&e.tolerance>=0.0,degenerate)
 }
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct TrimAttribute{
@@ -73,9 +78,17 @@ impl TrimAttribute{
     }
     pub fn has_one_closed_outer(&self)->bool{self.outer==1&&self.unknown==0&&self.open==0}
 }
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct BSplineSurfaceAttribute {
+    pub u_degree:u8,pub v_degree:u8,
+    pub u_poles:usize,pub v_poles:usize,
+    pub u_domain:(f64,f64),pub v_domain:(f64,f64),
+    pub u_periodic:bool,pub v_periodic:bool,pub rational:bool,
+}
 #[derive(Clone,Debug)]
 pub struct FaceAttribute {
     pub tolerance:f64,
+    pub spline:Option<BSplineSurfaceAttribute>,
     pub periodic:[bool;2],
     pub surface:SurfaceKind,
     pub analytic:Option<AnalyticSurface>,
@@ -87,6 +100,7 @@ pub struct FaceAttribute {
 #[derive(Clone,Debug)]
 pub struct EdgeAttribute {
     pub faces:Vec<TopologyId>,
+    pub degenerate:bool,
     pub topology:EdgeTopology,
     pub uses:BTreeMap<TopologyId,usize>,
     pub tolerance:f64,
@@ -129,7 +143,11 @@ impl BrepAag {
         }
         let mut nodes:BTreeMap<_,_>=brep.faces.iter().map(|f|{
             let (surface,analytic)=surface_attributes(&f.surface);
-            (f.id,FaceAttribute{tolerance:f.tolerance,periodic:[f.u_periodic,f.v_periodic],surface,analytic,
+            let spline=if let SurfaceGeometry::BSpline(s)=&f.surface { s.parameter_domains().map(|(u,v)|BSplineSurfaceAttribute{
+                u_degree:s.u_degree,v_degree:s.v_degree,u_poles:s.control_points.len(),
+                v_poles:s.control_points.first().map_or(0,Vec::len),u_domain:(u.start,u.end),v_domain:(v.start,v.end),
+                u_periodic:s.u_periodic,v_periodic:s.v_periodic,rational:s.rational}) } else {None};
+            (f.id,FaceAttribute{tolerance:f.tolerance,spline,periodic:[f.u_periodic,f.v_periodic],surface,analytic,
                 trim:TrimAttribute::default(),closed_solid:false,shells:Vec::new(),solids:Vec::new()})
         }).collect();
         let mut shell_solids=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
@@ -161,8 +179,8 @@ impl BrepAag {
             }
         }
         let mut edges:BTreeMap<_,_>=brep.edges.iter().map(|e|{
-            let (curve,analytic_valid)=curve_attributes(e);
-            (e.id,EdgeAttribute{faces:Vec::new(),topology:EdgeTopology::Unreferenced,uses:BTreeMap::new(),
+            let (curve,analytic_valid,degenerate)=curve_attributes(e);
+            (e.id,EdgeAttribute{faces:Vec::new(),degenerate,topology:EdgeTopology::Unreferenced,uses:BTreeMap::new(),
                 tolerance:e.tolerance,closed:e.is_closed,curve,analytic_valid})
         }).collect();
         // Match CAD-IR incidence's union of wires, loops and p-curves, but
@@ -309,7 +327,7 @@ fn ownership_conflict(a:&[TopologyId],b:&[TopologyId])->bool{
 #[cfg(test)]
 mod tests{
     use super::*;
-    use cad_ir::topology::{BRepCoedge,BRepLoop,CurveGeometry,Direction3,Orientation,ParameterRange,Point3,SurfaceGeometry,WireRole};
+    use cad_ir::topology::{BRepCoedge,BRepLoop,BSplineCurve,BSplineSurface,CurveGeometry,Direction3,Orientation,ParameterRange,Point3,SurfaceGeometry,WireRole};
     fn face(id:u64,wires:Vec<TopologyId>,periodic:bool)->BRepFace{
         BRepFace{id:TopologyId(id),wire_roles:vec![WireRole::Outer;wires.len()],wires,
             edge_curves:Vec::new(),uv_bounds:None,u_periodic:periodic,v_periodic:false,
@@ -346,6 +364,32 @@ mod tests{
         assert!(!g.edges()[&TopologyId(10)].analytic_valid);
         assert!(g.touches(TopologyId(1),TopologyId(3)));
         assert!(g.shared_edges(TopologyId(1),TopologyId(3)).is_empty());
+    }
+    #[test]
+    fn bspline_carriers_and_degenerate_edges_are_preserved_without_guessing(){
+        let mut brep=fixture();
+        let points=vec![vec![Point3([0.0,0.0,0.0]),Point3([0.0,1.0,0.0])],
+            vec![Point3([1.0,0.0,0.0]),Point3([1.0,1.0,0.0])]];
+        brep.faces[0].surface=SurfaceGeometry::BSpline(BSplineSurface{
+            u_degree:1,v_degree:1,control_points:points,u_knots:vec![0.0,1.0],
+            u_multiplicities:vec![2,2],v_knots:vec![0.0,1.0],v_multiplicities:vec![2,2],
+            u_periodic:false,v_periodic:false,weights:Vec::new(),rational:false});
+        brep.edges[0].curve=CurveGeometry::BSpline(BSplineCurve{
+            degree:1,control_points:vec![Point3([0.0;3]),Point3([1.0,0.0,0.0])],
+            knots:vec![0.0,1.0],multiplicities:vec![2,2],weights:Vec::new(),
+            periodic:false,rational:false});
+        let graph=BrepAag::index(&brep).unwrap();
+        let spline=graph.nodes()[&TopologyId(1)].spline.expect("valid B-spline metadata");
+        assert_eq!((spline.u_degree,spline.v_degree),(1,1));
+        assert_eq!((spline.u_poles,spline.v_poles),(2,2));
+        assert_eq!(spline.u_domain,(0.0,1.0));
+        assert_eq!(graph.edges()[&TopologyId(10)].curve,CurveKind::BSpline);
+        assert!(graph.edges()[&TopologyId(10)].analytic_valid);
+        brep.edges[0].range.end=brep.edges[0].range.start;
+        let graph=BrepAag::index(&brep).unwrap();
+        assert!(graph.edges()[&TopologyId(10)].degenerate);
+        assert!(!graph.edges()[&TopologyId(10)].analytic_valid);
+        assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Manifold);
     }
     #[test]
     fn checked_build_rejects_duplicate_topology_ids(){
