@@ -52,8 +52,10 @@ fn surface_attributes(s:&SurfaceGeometry)->(SurfaceKind,Option<AnalyticSurface>)
 }
 fn curve_attributes(e:&BRepEdge)->(CurveKind,bool,bool){
     let range_valid=e.range.start.is_finite()&&e.range.end.is_finite()&&e.range.end>=e.range.start;
-    let degenerate=(range_valid&&(e.range.end-e.range.start)<=f64::EPSILON*e.range.start.abs().max(e.range.end.abs()).max(1.0))
-        || e.vertices.len()==1;
+    // A single topological vertex is not sufficient evidence: closed circles
+    // can also have one seam vertex. Only a collapsed parameter interval is
+    // classified here; geometric point-collapse needs an actual curve evaluator.
+    let degenerate=range_valid&&(e.range.end-e.range.start)<=f64::EPSILON*e.range.start.abs().max(e.range.end.abs()).max(1.0);
     let carrier_valid=match &e.curve{
         CurveGeometry::Line{origin,direction}=>finite(origin.0)&&unit(direction.0).is_some(),
         CurveGeometry::Circle{center,axis,radius}=>finite(center.0)&&unit(axis.0).is_some()&&positive(*radius),
