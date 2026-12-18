@@ -67,3 +67,17 @@ write_label_signatures(signature_path, str(f_name), faces_list)
 MFInstSeg 评分必须使用本版 Rust 批量入口生成的 inventory 与对应 alignment：inventory 内的 dataset_face_alignment_verified 必须为 true，内嵌 dataset_face_alignment 必须与独立 alignment 文件完全一致，case_id 必须与真值一致。仅提供一个编号双射不足以验收。旧版库存须重新导出；普通人工标注评分仍可使用独立人工核对的映射。batch_case_complete 为 false 时默认拒绝，--allow-incomplete 仅用于诊断，不能绕过 MFInstSeg 对齐核验。
 
 总报告新增 per_class：按类别跨样本累加 TP/FP/FN、面交集/并集，计算微平均 Precision/Recall/F1 和面 IoU；represented_cases 为该类在预测或真值中出现的样本数，evaluated_cases 为实际评分样本总数。此总数不是原始数据集覆盖率；完整数据集验收必须另行核对批量报告中的全部计划样本及失败样本，不得只选成功库存。
+
+### 整批覆盖率验收
+
+使用原始 Rust 批量输入计划（不可删掉失败样本）及转换后的 truth 目录，评分 manifest 示例：
+
+```json
+{"batch_plan":"batch.json","truth_dir":"truth","class_map":{}}
+```
+
+```sh
+python tools/evaluation/evaluate_features.py manifest.json --batch-report output/batch-report.json --output report.json
+```
+
+truth 文件名为 <case_id>.json。class_map 需按实际类别语义填写。报告 coverage 保留计划数、实际评分数、失败数、覆盖率及失败原因；不完整覆盖返回非零退出码，仍保存部分评分供诊断。acceptance_ready 仅表示整批数据已具备评分覆盖条件，不意味着准确率达到某个阈值；也不证明输入计划覆盖整个原始数据集。
