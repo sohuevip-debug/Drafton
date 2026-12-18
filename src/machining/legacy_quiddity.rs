@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use cad_ir::topology::{
-    BRepCoedge, BRepFace, BRepLoop, BRepShell, BRepTopology, BRepWire, CurveGeometry, Orientation, Point3, SurfaceGeometry, TopologyId,
+    BRepCoedge, BRepFace, BRepLoop, BRepTopology, BRepWire, CurveGeometry, Orientation, Point3, SurfaceGeometry, TopologyId,
 };
 use serde_json::Value;
 
@@ -1129,7 +1129,7 @@ fn transition_boundary_chains_with_aag(brep:&BRepTopology,graph:&BrepAag,treatme
         if !branched {
             while let Some(vertex) = current {
                 let next = vertex_edges.get(&vertex).into_iter().flatten()
-                    .filter(|edge| component.contains(edge) && !used.contains(edge))
+                    .filter(|edge| component.contains(*edge) && !used.contains(*edge))
                     .copied().min();
                 let Some(edge_id) = next else { break };
                 used.insert(edge_id);
@@ -2048,7 +2048,7 @@ fn validate_feature_face_indices(
     validate_topology_indices(constituent, face_count, "Face")?;
     validate_topology_indices(hosts, face_count, "Face")?;
     for (group_index, group) in instance_groups.iter().enumerate() {
-        validate_topology_indices(group, face_count, "Face")?
+        validate_topology_indices(group, face_count, "Face")
             .map_err(|error| format!("instance_faces[{group_index}]：{error}"))?;
     }
     Ok(())
