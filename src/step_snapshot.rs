@@ -201,7 +201,7 @@ mod tests{
         raw.extend([4., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 1., 1., 2.]);
         raw.extend([1.]); // one closed shell
         raw.extend([1., 6., 0., 0., 0., 0., 0., 1., 0., 0., 1e-7, 0., 0., 0., 1., 0.5, 0., 0., 1.]);
-        raw.extend([0., 1., 2., 1., 0., 1.]);
+        raw.extend([0., 1., 2., 1., 0., 1., 1.]);
         let (brep, _) = read(&raw).expect("non-analytic carriers should not discard topology");
         assert_eq!(brep.faces.len(), 1);
         assert_eq!(brep.edges.len(), 1);
