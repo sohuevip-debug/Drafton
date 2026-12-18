@@ -5621,6 +5621,8 @@ impl MyCadApp {
                             }
                         }
                         ConsumedModelRef::Occurrence { occurrence_id, definition_id, .. } => {
+                            ui.label(format!("Definition {}  /  Occurrence {}", definition_id.0, occurrence_id.0))
+                                .weak();
                             if let Some(definition) = document.product_definitions.iter()
                                 .find(|definition| definition.id == *definition_id)
                             {
