@@ -1,4 +1,4 @@
-name: Navifuse Windows x64 Build
+name: Drafton Windows x64 Build
 
 on:
   # Manual validation only; do not launch a build when this workflow changes.
@@ -14,14 +14,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: navifuse-windows-build-${{ github.ref }}
+  group: drafton-windows-build-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build-windows-x64:
-    name: Build Navifuse (Windows x64)
+    name: Build Drafton (Windows x64)
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
@@ -36,11 +36,11 @@ jobs:
       - name: Configure private GitHub authentication
         shell: pwsh
         env:
-          SAICAD: ${{ secrets.SAICAD }}
+          SAICAD: ${{ secrets.SAICAD || secrets.PRIVATE_DEPS_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
           if ([string]::IsNullOrWhiteSpace($env:SAICAD)) {
-            throw "Missing SAICAD. Add a GitHub token with read access to the private cad-IR repository as a repository Actions secret."
+            throw "Missing PRIVATE_DEPS_TOKEN or SAICAD. Add a GitHub token with read access to the private cad-IR repository as a repository Actions secret."
           }
 
           $credential = "x-access-token:$env:SAICAD"
@@ -63,7 +63,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           git ls-remote https://github.com/sohuevip-debug/cad-IR.git HEAD | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            throw "Cannot authenticate to private cad-IR. Check SAICAD access to sohuevip-debug/cad-IR."
+            throw "Cannot authenticate to private cad-IR. Check private token access to sohuevip-debug/cad-IR."
           }
           Write-Host "Private cad-IR access verified."
 
@@ -92,7 +92,16 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: 1.95.0
+          components: rustfmt
           target: x86_64-pc-windows-msvc
+
+      - name: Parse Rust sources before native compilation
+        shell: pwsh
+        run: |
+          foreach ($root in @("src/main.rs", "cad-ir-consumer/src/lib.rs", "occt-hlr/src/lib.rs", "occt-hlr/build.rs")) {
+            rustfmt --edition 2024 --emit stdout $root | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Rust syntax check failed for $root" }
+          }
 
       # cadrum's OCCT build script uses this exact target-local install/source directory.
       # Restore it explicitly: the generic Rust cache does not reliably preserve this
@@ -128,6 +137,10 @@ jobs:
           path: Cargo.lock
           if-no-files-found: error
 
+      # occt-hlr/build.rs needs the installed OCCT headers before CXX runs.
+      - name: Build pinned cadrum and install native OCCT first
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p cadrum
+
       - name: Run CAD-IR geometry and adapter regression tests
         id: cad-ir-regression
         continue-on-error: true
@@ -135,7 +148,7 @@ jobs:
 
       - name: Run Drafton regression tests
         id: drafton-regression
-        run: cargo test --locked --release --target x86_64-pc-windows-msvc --bin drafton
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --workspace --lib --bins --no-fail-fast
 
       - name: Build release executable
         if: success() && steps.drafton-regression.outcome == 'success'
@@ -219,7 +232,7 @@ jobs:
           Copy-Item $exe "drafton/drafton.exe" -Force
 
           @(
-            "Product: Navifuse"
+            "Product: Drafton"
             "Target: x86_64-pc-windows-msvc"
             "Profile: release"
             "Commit: ${{ github.sha }}"
@@ -234,7 +247,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v6
         with:
-          name: Navifuse-Windows-x86_64
+          name: Drafton-Windows-x86_64
           path: |
             drafton/drafton.exe
             drafton/BUILD_INFO.txt
