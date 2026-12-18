@@ -547,7 +547,7 @@ pub fn clean_curves(
         let key = canonical_polyline_key(&points, tolerance.duplicate_mm)?;
         if let Some(&existing_index) = seen.get(&(class, key.clone())) {
             diagnostics.removed_duplicates += 1;
-            let existing = &mut output[existing_index];
+            let existing: &mut DrawingCurve = &mut output[existing_index];
             existing.original_segment_count += 1;
             if !existing.source_entities.contains(&curve.source) {
                 existing.source_entities.push(curve.source);
