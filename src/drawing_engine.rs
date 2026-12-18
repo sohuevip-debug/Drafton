@@ -525,7 +525,7 @@ pub fn clean_curves(
         ..Default::default()
     };
     let mut seen = BTreeMap::<(DrawingLineClass, Vec<PointKey>), usize>::new();
-    let mut output = Vec::with_capacity(input.len());
+    let mut output: Vec<DrawingCurve> = Vec::with_capacity(input.len());
 
     for curve in input {
         if curve.points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
@@ -669,7 +669,7 @@ pub fn find_closed_loops(
         adjacency.entry(b).or_default().push(index);
     }
 
-    let mut branched_nodes = adjacency.values().filter(|edges| edges.len() > 2).count();
+    let branched_nodes = adjacency.values().filter(|edges| edges.len() > 2).count();
     let mut visited = BTreeSet::<usize>::new();
     let mut loops = Vec::new();
     let mut open_chains = 0usize;
@@ -1067,7 +1067,7 @@ mod tests {
 
         let (top_x, top_y, top_scale) = transform_after("俯视图");
         let (front_x, front_y, front_scale) = transform_after("主视图");
-        let (right_x, right_y, right_scale) = transform_after("右视图");
+        let (_right_x, right_y, right_scale) = transform_after("右视图");
         let (_iso_x, iso_y, iso_scale) = transform_after("等轴测");
 
         assert_eq!(top_x, front_x, "Top and Front must share the X-axis origin");
