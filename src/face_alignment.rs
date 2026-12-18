@@ -74,6 +74,22 @@ pub fn align(source:&Value,reference:&Value,case:&str,gid:u64,limit:usize)->R<Va
                 if !valid{remove.push((i,j));}
             }
         }
+        // A singleton owns its reference face in every possible bijection.
+        // Propagate that constraint without guessing unresolved assignments.
+        let mut owners=BTreeMap::new();
+        for (&i,js) in &options{
+            if js.len()==1{
+                let j=*js.first().ok_or("empty candidate set")?;
+                if owners.insert(j,i).is_some(){return Err("non-bijective label mapping".into());}
+            }
+        }
+        for (&i,js) in &options{
+            for &j in js{
+                if work>=limit{return Err("alignment work budget exceeded".into());}
+                work+=1;
+                if owners.get(&j).is_some_and(|&owner|owner!=i){remove.push((i,j));}
+            }
+        }
         if remove.is_empty(){break;}
         for (i,j) in remove{
             let row=options.get_mut(&i).ok_or("missing candidate row")?;
@@ -112,6 +128,12 @@ mod tests{
         assert!(align(&s,&bad,"part",1,100).is_err());
         let mut bad=r.clone();bad["faces"][0]["center_mm"][0]=json!(100.);
         assert!(align(&s,&bad,"part",1,100).is_err());
+    }
+    #[test]
+    fn singleton_bijection_resolves_overlapping_geometry_candidates(){
+        let s=json!([row(10,0.,json!([])),row(20,0.0000015,json!([]))]);
+        let r=reference(json!([row(0,0.00000075,json!([])),row(1,0.000002,json!([]))]));
+        assert_eq!(align(&s,&r,"part",1,100).unwrap()["pairs"],json!([[10,0],[20,1]]));
     }
     #[test]
     fn identical_signatures_remain_ambiguous(){
