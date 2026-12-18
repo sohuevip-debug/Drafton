@@ -414,12 +414,9 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         }
     }
     for vertex in &brep.vertices {
-        let related = vertex_faces.get(&vertex.id).map(|faces| faces.iter().copied().collect::<Vec<_>>())
-            .unwrap_or_default();
-        if related.is_empty(){continue;}
-        let _ = related;
         let related = vertex_faces.get(&vertex.id).map(|faces| faces.iter().copied().collect())
             .unwrap_or_default();
+        if related.is_empty(){continue;}
         features.push(TopoGeomFeature {
             kind: TopoGeomFeatureKind::Vertex,
             entity_id: vertex.id,
@@ -442,7 +439,11 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
             kind: TopoGeomFeatureKind::Shell,
             entity_id: shell.id,
             entity_kind: "Shell",
-            detail: format!("Face 数={}；闭合={}", related.len(), shell.is_closed),
+            detail: if related.len()==shell.faces.len(){
+                format!("Face 数={}；闭合声明={}",related.len(),shell.is_closed)
+            }else{
+                format!("有效 Face 数={} / 源 Face 数={}；闭合性未验证（存在被隔离的无效 Face）",related.len(),shell.faces.len())
+            },
             related_entity_ids: related,
         });
     }
