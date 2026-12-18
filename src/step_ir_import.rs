@@ -137,6 +137,18 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                                 data: GeometryData::TriangleMesh(mesh),
                                 properties: Vec::new(),
                             });
+                            document.diagnostics.push(cad_ir::Diagnostic {
+                                severity: cad_ir::DiagnosticSeverity::Warning,
+                                code: "step.definition_brep_unavailable".into(),
+                                message: format!(
+                                    "Definition {} ('{}'), solid {}: native B-Rep extraction failed; retained display mesh only: {}",
+                                    definition.id, definition.name, solid_index + 1, error
+                                ),
+                                source_id: Some(cad_ir::SourceId {
+                                    namespace: "step.xde.geometry".into(),
+                                    value: format!("{}:{solid_index}", definition.id),
+                                }),
+                            });
                             product.geometries.push(geometry_id);
                         }
                         Err(mesh_error) => {
