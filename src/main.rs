@@ -2869,6 +2869,7 @@ impl MyCadApp {
                             let projection_views = Arc::new(projection_views);
                             if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);}
                             let mut topo_features=native_topo.clone().unwrap_or_else(||topology_features::recognize_with_aag(brep,&graph));
+                            let geometry_topology_feature_count=topo_features.len();
                             if let Some(fold)=folded_aag.as_ref(){
                                 topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
                                 topo_features.extend(folded_features.iter().cloned());
@@ -2878,6 +2879,11 @@ impl MyCadApp {
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
                             }));
+                            diagnostics.push(format!(
+                                "Geometry {}：识别统计分流——几何拓扑特征={} 项；加工特征={} 项；候选={}，拒绝={}，识别器失败={}。两类结果独立计数，不合并计算准确率。",
+                                geometry_id.0,geometry_topology_feature_count,recognition.features.len(),
+                                recognition.candidate_count,recognition.rejected_candidate_count,recognition.recognizer_failure_count
+                            ));
                             let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
                             let supporting_evidence=Arc::new(recognition.supporting_evidence.clone());
                             for model_index in model_indices {
