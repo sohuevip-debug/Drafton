@@ -68,14 +68,14 @@ fn geometry(
         Ok(value) => value,
         Err(reason) => {
             let mut row = failure(id.0, reason);
-            row["structural_errors"] = json!(brep.validate_for_topology_analysis().err()
+            row["structural_errors"] = json!(brep.validate_incidence().err()
                 .unwrap_or_default().iter().map(|error| format!("{error:?}")).collect::<Vec<_>>());
             row["machining_recognition"] = json!({"status":"skipped_unisolatable_topology","feature_count":0,"metrics":null});
             return row;
         }
     };
     if !isolation_report.is_empty() {
-        let errors=brep.validate_for_topology_analysis().err().unwrap_or_default();
+        let errors=brep.validate_incidence().err().unwrap_or_default();
         let topology=topology_features::recognize_with_aag(brep,&graph);
         let mut counts=BTreeMap::<String,usize>::new();
         let features:Vec<_>=topology.iter().map(|feature|{
@@ -106,7 +106,7 @@ fn geometry(
         });
     }
     if let Err(error) = audit_graph(brep, &graph) { return failure(id.0, error); }
-    let coverage = brep.parameter_curve_coverage();
+    let coverage = brep.parametric_trim_report();
     let strict_errors = brep.validate().err().unwrap_or_default();
     let strict_findings: Vec<_> = strict_errors.iter().map(|error| format!("{error:?}")).collect();
 
