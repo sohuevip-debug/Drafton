@@ -397,6 +397,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
     // The graph's face domain is authoritative: partial AAG analysis must
     // never emit topology features for faces excluded by strict validation.
     let valid_face_ids:BTreeSet<_>=graph.components().keys().copied().collect();
+    let partial_topology=valid_face_ids.len()!=brep.faces.len();
 
     // Structural entities are first-class topology, not machining features.
     // Their related IDs are Face IDs so the UI can highlight the exact underlying geometry.
@@ -448,6 +449,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         });
     }
     for solid in &brep.solids {
+        if partial_topology{continue;}
         let mut related = solid.shells.iter()
             .filter_map(|id| shells_by_id.get(id))
             .flat_map(|shell| shell.faces.iter().copied())
@@ -465,6 +467,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         });
     }
     for region in &brep.regions {
+        if partial_topology{continue;}
         let mut related = shells_by_id.get(&region.outer_shell)
             .map(|shell| shell.faces.clone()).unwrap_or_default();
         for shell_id in &region.void_shells {
@@ -488,6 +491,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         });
     }
     for body in &brep.bodies {
+        if partial_topology{continue;}
         let mut related = Vec::new();
         for region_id in &body.regions {
             if let Some(region) = regions_by_id.get(region_id) {
@@ -522,6 +526,7 @@ pub fn recognize_with_aag(brep:&BRepTopology,graph:&BrepAag)->Vec<TopoGeomFeatur
         });
     }
     for compound in &brep.compounds {
+        if partial_topology{continue;}
         let mut related = compound.faces.clone();
         for shell_id in &compound.shells {
             if let Some(shell) = shells_by_id.get(shell_id) {
