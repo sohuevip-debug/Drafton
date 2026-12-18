@@ -237,8 +237,8 @@ def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, th
         mapping_error = "missing batch result"
         try:
             require(row is not None, "missing batch result")
-            require(row.get("complete") is True and row.get("dataset_face_alignment_verified") is True,
-                    row.get("error") or row.get("alignment_error") or "batch case incomplete or unverified")
+            require(row.get("dataset_face_alignment_verified") is True,
+                    row.get("alignment_error") or row.get("error") or "independent face alignment not verified")
             require(row.get("inventory") == case_id + ".inventory.json"
                     and row.get("alignment") == case_id + ".alignment.json", "unexpected batch artifact name")
             inv = load(batch_dir / row["inventory"])
@@ -294,6 +294,7 @@ def evaluate_batch_report(batch, batch_dir, plan, truth_dir, class_map, mode, th
         label_faces_total=total_label_faces,
         label_faces_mapped=mapped_label_faces,
         face_mapping_coverage=(mapped_label_faces/total_label_faces if total_label_faces else None),
+        face_mapping_full_coverage=(mapping_success_cases == planned_count and face_count_known_cases == planned_count and mapped_label_faces == total_label_faces and total_label_faces > 0),
         face_count_known_cases=face_count_known_cases,
         face_count_unknown_cases=planned_count-face_count_known_cases,
         mapping_failures=mapping_failures,
@@ -359,12 +360,18 @@ def main():
                                  face_intersection=intersection, face_union=union,
                                  face_iou=intersection/union if union else None,
                                  represented_cases=len(rows))
+    triplets_complete = coverage is not None and coverage.get("complete_triplet_cases") == coverage.get("planned_cases")
+    mapping_complete = coverage is not None and coverage.get("face_mapping_full_coverage") is True
     result = dict(schema="drafton.feature-evaluation.v1", mode=args.mode,
                   per_class=per_class, evaluated_cases=len(reports),
                   bottom=aggregate["bottom"], semantic=aggregate["semantic"],
                   threshold=float(args.iou), all_complete=all(r["complete"] for r in reports),
                   overall=metrics(*counts), cases=reports, coverage=coverage,
-                  acceptance_ready=coverage is not None and coverage["full_coverage"])
+                  acceptance_ready=(coverage is not None and triplets_complete and mapping_complete),
+                  acceptance_gate=dict(required_samples=coverage.get("planned_cases") if coverage else None,
+                                       triplets_pass=triplets_complete,
+                                       independent_face_mapping_pass=mapping_complete,
+                                       accuracy_gate_separate=True))
     if coverage is not None:
         result["all_complete"] = coverage["full_coverage"]
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
