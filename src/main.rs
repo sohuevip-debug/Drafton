@@ -2792,7 +2792,8 @@ impl MyCadApp {
                         brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
                     );
                     let native_adjacency = if graph.source()==brep_aag::DihedralSource::Occt && native_hlr.is_some()
-                        && graph.dihedrals().len()==graph.edges().len() {
+                        && graph.edges().iter().filter(|(_,edge)|edge.topology==brep_aag::EdgeTopology::Manifold)
+                            .all(|(id,_)|graph.dihedrals().contains_key(id)) {
                         Some(graph.dihedrals().clone())
                     }else{native_hlr.and_then(|native| {
                         match drawing_engine::classify_occt_adjacencies(&native.solids, &native.shells, &native.occt_edge_ids) {
