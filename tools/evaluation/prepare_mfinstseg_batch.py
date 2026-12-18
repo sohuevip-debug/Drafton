@@ -12,7 +12,7 @@ from pathlib import Path
 from convert_mfinstseg import convert
 
 
-def prepare(dataset: Path, class_map_path: Path | None = None) -> dict:
+def prepare(dataset: Path, class_map_path=None) -> dict:
     dataset = dataset.resolve()
     plan_path = dataset / "generation-plan.json"
     if not plan_path.is_file():
