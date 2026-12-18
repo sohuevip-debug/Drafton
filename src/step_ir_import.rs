@@ -1,0 +1,177 @@
+//! STEP/XDE -> CAD-IR assembly adapter.
+//!
+//! Geometry is stored once per XDE definition in definition-local coordinates;
+//! occurrence placement and hierarchy are represented separately in the IR.
+//! Recognition therefore never has to infer a component from a run-wide OCCT
+//! Face ID. Unsupported B-Rep carriers are reported per definition, not guessed.
+use std::{collections::HashMap, fs::File, path::Path};
+
+use cad_ir::{
+    Document, Geometry, GeometryData, GeometryId, SourceDocument, SourceFormat,
+    Transform, UnitSystem,
+    products::{ComponentOccurrence, OccurrenceId, ProductDefinition,
+        ProductDefinitionId, ProductDefinitionKind},
+};
+use cadrum::{DMat4, Solid};
+
+pub fn import_step(path: &Path) -> Result<Document, String> {
+    let mut file = File::open(path).map_err(|error| format!("STEP 文件打开失败：{error}"))?;
+    let xde = Solid::read_step_assembly_instances(&mut file)
+        .map_err(|error| format!("STEP/XDE Definition-Occurrence 解析失败：{error:?}"))?;
+    if xde.nodes.is_empty() {
+        return Err("STEP/XDE 没有装配节点。".into());
+    }
+
+    let file_name = path.file_name().and_then(|name| name.to_str())
+        .unwrap_or("STEP 文档").to_string();
+    let mut document = Document::new(SourceDocument {
+        format: SourceFormat::Unknown,
+        file_name,
+        source_path: Some(path.to_string_lossy().into_owned()),
+        source_version: Some("STEP/XDE".into()),
+    });
+    document.units = UnitSystem::Millimeter;
+
+    let mut definition_ids = HashMap::<usize, ProductDefinitionId>::new();
+    let mut next_definition_id = 1_u64;
+    let mut next_geometry_id = 1_u64;
+
+    // Convert each unique XDE part definition exactly once. Geometry and face
+    // identities are definition-local; repeated occurrences share these IDs.
+    for definition in &xde.definitions {
+        let definition_id = ProductDefinitionId(next_definition_id);
+        next_definition_id = next_definition_id.checked_add(1)
+            .ok_or("product-definition ID space exhausted")?;
+        definition_ids.insert(definition.id, definition_id);
+
+        let mut product = ProductDefinition::new(definition_id, ProductDefinitionKind::Part);
+        product.name = Some(definition.name.clone());
+        product.source_id = Some(cad_ir::SourceId {
+            namespace: "step.xde.definition".into(),
+            value: definition.id.to_string(),
+        });
+        for (solid_index, solid) in definition.solids.iter().enumerate() {
+            match crate::step_snapshot::extract(solid) {
+                Ok(snapshot) => {
+                    let geometry_id = GeometryId(next_geometry_id);
+                    next_geometry_id = next_geometry_id.checked_add(1)
+                        .ok_or("geometry ID space exhausted")?;
+                    document.geometries.insert(geometry_id, Geometry {
+                        source_id: Some(cad_ir::SourceId {
+                            namespace: "step.xde.geometry".into(),
+                            value: format!("{}:{solid_index}", definition.id),
+                        }),
+                        material: None,
+                        name: Some(format!("{} / Solid {}", definition.name, solid_index + 1)),
+                        data: GeometryData::BRep(snapshot.brep),
+                        properties: Vec::new(),
+                    });
+                    product.geometries.push(geometry_id);
+                }
+                Err(error) => {
+                    document.diagnostics.push(cad_ir::Diagnostic {
+                        severity: cad_ir::DiagnosticSeverity::Warning,
+                        code: "step.definition_brep_not_representable".into(),
+                        message: format!(
+                            "Definition {} ('{}'), solid {}: exact CAD-IR B-Rep snapshot was not emitted: {}",
+                            definition.id, definition.name, solid_index + 1, error
+                        ),
+                    });
+                }
+            }
+        }
+        document.product_definitions.push(product);
+    }
+
+    // Each XDE assembly node becomes one CAD-IR occurrence. Part occurrences
+    // reference the shared product definition; assembly nodes get their own
+    // structural definition. XDE matrices are world transforms, so convert
+    // them to parent-relative transforms before storing them in the IR.
+    let mut occurrence_ids = Vec::with_capacity(xde.nodes.len());
+    let mut world_transforms = Vec::with_capacity(xde.nodes.len());
+    let mut occurrence_definition_ids = Vec::with_capacity(xde.nodes.len());
+
+    for (index, node) in xde.nodes.iter().enumerate() {
+        let definition_id = if let Some(source_definition_id) = node.definition_id {
+            *definition_ids.get(&source_definition_id)
+                .ok_or_else(|| format!("XDE node {index} references missing definition {source_definition_id}"))?
+        } else {
+            let id = ProductDefinitionId(next_definition_id);
+            next_definition_id = next_definition_id.checked_add(1)
+                .ok_or("product-definition ID space exhausted")?;
+            let kind = if node.is_assembly { ProductDefinitionKind::Assembly } else { ProductDefinitionKind::Object };
+            let mut product = ProductDefinition::new(id, kind);
+            product.name = Some(node.name.clone());
+            product.source_id = Some(cad_ir::SourceId {
+                namespace: "step.xde.structural-definition".into(),
+                value: index.to_string(),
+            });
+            document.product_definitions.push(product);
+            id
+        };
+
+        let occurrence_id = OccurrenceId(index as u64 + 1);
+        let world = node.transform;
+        if !world.is_finite() {
+            return Err(format!("XDE occurrence {index} has a non-finite transform"));
+        }
+        let relative = if let Some(parent) = node.parent {
+            let parent_world = *world_transforms.get(parent)
+                .ok_or_else(|| format!("XDE occurrence {index} has invalid parent {parent}"))?;
+            parent_world.inverse() * world
+        } else {
+            world
+        };
+        if !relative.is_finite() {
+            return Err(format!("XDE occurrence {index} has an invalid parent-relative transform"));
+        }
+
+        let mut occurrence = ComponentOccurrence::new(occurrence_id, definition_id);
+        occurrence.parent = node.parent.map(|parent| OccurrenceId(parent as u64 + 1));
+        occurrence.transform = Transform::from_column_major(relative.to_cols_array());
+        occurrence.name = Some(node.name.clone());
+        occurrence.source_id = Some(cad_ir::SourceId {
+            namespace: "step.xde.occurrence".into(),
+            value: index.to_string(),
+        });
+        document.occurrences.push(occurrence);
+        occurrence_ids.push(occurrence_id);
+        world_transforms.push(world);
+        occurrence_definition_ids.push(definition_id);
+    }
+
+    for (occurrence_id, definition_id) in occurrence_ids.into_iter().zip(occurrence_definition_ids) {
+        let definition = document.product_definitions.iter_mut()
+            .find(|definition| definition.id == definition_id)
+            .ok_or_else(|| format!("missing product definition {:?}", definition_id))?;
+        definition.occurrences.push(occurrence_id);
+    }
+
+    document.validate().map_err(|errors| format!("STEP/XDE 转 CAD-IR 校验失败：{errors:#?}"))?;
+    Ok(document)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xde_instance_data_uses_separate_definition_and_occurrence_ids() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/step/as1-oc-214.stp");
+        if !source.is_file() {
+            // The integration fixture is supplied by the repository's CI asset
+            // bundle; this unit test remains runnable in source-only checkouts.
+            return;
+        }
+        let document = import_step(&source).expect("STEP fixture should become CAD-IR");
+        assert!(!document.product_definitions.is_empty());
+        assert!(!document.occurrences.is_empty());
+        assert!(document.occurrences.iter().any(|occurrence| {
+            document.occurrences.iter().any(|other| {
+                occurrence.id != other.id && occurrence.definition == other.definition
+            })
+        }), "fixture must preserve repeated part occurrences");
+        assert!(document.occurrences.iter().all(|occurrence| occurrence.transform.is_affine()));
+    }
+}
