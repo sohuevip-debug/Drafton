@@ -37,6 +37,35 @@ class EvaluationTests(unittest.TestCase):
             evaluate(*args,"raw",Fraction(1,2))
         self.assertFalse(evaluate(*args,"raw",Fraction(1,2),True)["complete"])
 
+    def test_dataset_alignment_must_be_bound_to_inventory(self):
+        from copy import deepcopy
+        inv = dict(schema="drafton.feature-inventory.v1", geometry_id=1,
+                   case_id="sample", complete=True, batch_case_complete=True,
+                   faces=[dict(id=10), dict(id=20)], instances=[])
+        truth = dict(schema="drafton.feature-truth.v1", case_id="sample",
+                     dataset="MFInstSeg", face_ids=[0,1], instances=[])
+        alignment = dict(schema="drafton.face-alignment.v1", geometry_id=1,
+                         case_id="sample", pairs=[[10,0],[20,1]],
+                         method="independent_geometry_and_shared_edge_adjacency")
+        def score():
+            return evaluate(inv, truth, alignment, {}, "primary", Fraction(1,2))
+        with self.assertRaisesRegex(ValueError, "not verified"):
+            score()
+        inv["dataset_face_alignment_verified"] = True
+        inv["dataset_face_alignment"] = deepcopy(alignment)
+        self.assertTrue(score()["complete"])
+        alignment["pairs"] = [[10,1],[20,0]]
+        with self.assertRaisesRegex(ValueError, "verified inventory evidence"):
+            score()
+        alignment["pairs"] = [[10,0],[20,1]]
+        inv["case_id"] = "other"
+        with self.assertRaisesRegex(ValueError, "inventory case mismatch"):
+            score()
+        inv["case_id"] = "sample"
+        inv["batch_case_complete"] = False
+        with self.assertRaisesRegex(ValueError, "incomplete inventory"):
+            score()
+
 
 if __name__ == "__main__":
     unittest.main()
