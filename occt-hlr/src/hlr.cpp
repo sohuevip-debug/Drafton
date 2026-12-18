@@ -104,7 +104,7 @@ rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> paylo
             case GeomAbs_Line:{auto q=a.Line();kind=1;o=q.Location();d=q.Direction();break;}
             case GeomAbs_Circle:{auto q=a.Circle();kind=2;o=q.Location();d=q.Axis().Direction();p1=q.Radius();break;}
             case GeomAbs_Ellipse:{auto q=a.Ellipse();kind=3;o=q.Location();d=q.Axis().Direction();p1=q.MajorRadius();p2=q.MinorRadius();break;}
-            default:throw std::runtime_error("Nonanalytic edge snapshot unsupported");
+            default:kind=4;break;
             }
             put(kind);point(o);dir(d);put(p1);put(p2);put(BRep_Tool::Tolerance(e));
             put(a.FirstParameter());put(a.LastParameter());
@@ -121,7 +121,7 @@ rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> paylo
             case GeomAbs_Cone:{auto q=a.Cone();kind=3;o=q.Apex();d=q.Axis().Direction();p1=q.SemiAngle();break;}
             case GeomAbs_Sphere:{auto q=a.Sphere();kind=4;o=q.Location();p1=q.Radius();break;}
             case GeomAbs_Torus:{auto q=a.Torus();kind=5;o=q.Location();d=q.Axis().Direction();p1=q.MajorRadius();p2=q.MinorRadius();break;}
-            default:throw std::runtime_error("Nonanalytic face snapshot unsupported");
+            default:kind=6;break;
             }
             put(kind);point(o);dir(d);put(p1);put(p2);put(BRep_Tool::Tolerance(f));orientation(f.Orientation());
             put(a.IsUPeriodic()?1:0);put(a.IsVPeriodic()?1:0);
