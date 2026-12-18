@@ -1511,9 +1511,21 @@ pub fn folded_candidates_with_records(b:&BRepTopology,g:&BrepAag,fold:&crate::to
                 // Avoid emitting a second hypothesis for ordinary sharp
                 // recesses. Mouth-only folds are considered when one of
                 // the walls has a certified virtual neighbour.
-                if !bottom_blend&&!fold.neighbours(floor,false).into_iter().chain([floor,a,c]).any(|wall|
-                    fold.neighbours(wall,true).into_iter().any(|id|
-                        matches!(fold.connection(wall,id),Some(crate::topology::aag_fold::Connection::Inferred(_))))){continue;}
+                let has_certified_virtual_neighbour = fold
+                    .neighbours(floor, false)
+                    .into_iter()
+                    .chain([floor, a, c])
+                    .any(|wall| {
+                        fold.neighbours(wall, true).into_iter().any(|id| {
+                            matches!(
+                                fold.connection(wall, id),
+                                Some(crate::topology::aag_fold::Connection::Inferred(_))
+                            )
+                        })
+                    });
+                if !bottom_blend && !has_certified_virtual_neighbour {
+                    continue;
+                }
                 let mut ta=ta_side.clone();ta.extend(tc.iter().copied());ta.sort_unstable();ta.dedup();
                 let w=width*scale;let len=(sa[1]-sa[0])*scale;
                 if !w.is_finite()||!len.is_finite()||w<=0.||len<=0.{continue;}
