@@ -198,6 +198,9 @@ impl BrepAag {
     pub fn build_isolated_components(
         brep:&BRepTopology,
     )->Result<(Self,Vec<String>),String>{
+        if brep.faces.is_empty()||brep.edges.is_empty(){
+            return Err("B-Rep has no usable Face/Edge topology".into());
+        }
         let errors=brep.validate_for_topology_analysis().err().unwrap_or_default();
         if errors.is_empty(){return Self::build(brep).map(|graph|(graph,Vec::new()));}
 
