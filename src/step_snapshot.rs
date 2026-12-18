@@ -148,13 +148,20 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
         let edge_count=face.iter_edge().map(|edge|edge.id()).collect::<BTreeSet<_>>().len();
         (face.id(),area,center,edge_count)
     }).collect();
+    let mut native_face_signatures=native_face_signatures;
+    native_face_signatures.sort_by(|a,b|a.1.total_cmp(&b.1));
     let mut faces=HashMap::new();let mut reverse=HashMap::new();
     for (f,s) in brep.faces.iter().zip(&sig){
         let tolerance=4.*f.tolerance.max(1e-8);
         let edge_count=graph.face_edges(f.id).len();
-        let native=unique(native_face_signatures.iter().filter(|(_,area,center,count)|{
+        let area_tolerance=s.area*1e-8+tolerance*tolerance;
+        let lower=s.area-area_tolerance;
+        let upper=s.area+area_tolerance;
+        let begin=native_face_signatures.partition_point(|entry|entry.1<lower);
+        let end=native_face_signatures.partition_point(|entry|entry.1<=upper);
+        let native=unique(native_face_signatures[begin..end].iter().filter(|(_,area,center,count)|{
             area.is_finite()&&center.iter().all(|x|x.is_finite())&&
-                (*area-s.area).abs()<=s.area*1e-8+tolerance*tolerance&&
+                (*area-s.area).abs()<=area_tolerance&&
                 distance(*center,s.center)<=tolerance&&*count==edge_count
         }).map(|(id,_,_,_)|*id))?;
         if reverse.insert(native,f.id).is_some(){return Err("duplicate face mapping".into());}
@@ -173,16 +180,28 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
         (edge.id(),edge.start_point().to_array(),edge.end_point().to_array(),
          edge.is_closed(),data.first,data.last)
     }).collect();
+    // Edge adjacency is a strong identity discriminator. Index native edges
+    // by their incident source-face set so each CAD-IR edge only compares
+    // against edges with the same AAG incidence, rather than every edge.
+    let mut native_edges_by_incidence=HashMap::<BTreeSet<TopologyId>,Vec<usize>>::new();
+    for (index,signature) in native_edge_signatures.iter().enumerate(){
+        if let Some(incident)=native_incidence.get(&signature.0){
+            native_edges_by_incidence.entry(incident.clone()).or_default().push(index);
+        }
+    }
     let mut edges=HashMap::new();let mut used=BTreeSet::new();
     for e in &brep.edges{
         let p=vertices[&e.vertices[0]];let q=vertices[e.vertices.last().ok_or("missing edge vertex")?];
         let wanted:BTreeSet<_>=graph.edge_faces(e.id).iter().copied().collect();
         let t=4.*e.tolerance.max(1e-8);
-        let native=unique(native_edge_signatures.iter().filter(|(id,a,b,closed,first,last)|{
-            native_incidence.get(id)==Some(&wanted)&&*closed==e.is_closed&&
+        let candidates=native_edges_by_incidence.get(&wanted)
+            .ok_or("no native edge with matching face incidence")?;
+        let native=unique(candidates.iter().filter_map(|&index|native_edge_signatures.get(index))
+            .filter(|(_,a,b,closed,first,last)|{
+                *closed==e.is_closed&&
                 ((distance(p,*a)<=t&&distance(q,*b)<=t)||(distance(p,*b)<=t&&distance(q,*a)<=t))&&
                 (*first-e.range.start).abs()<=1e-8&&(*last-e.range.end).abs()<=1e-8
-        }).map(|(id,_,_,_,_,_)|*id))?;
+            }).map(|(id,_,_,_,_,_)|*id))?;
         if !used.insert(native){return Err("duplicate edge mapping".into());}
         edges.insert(e.id,native);
     }
