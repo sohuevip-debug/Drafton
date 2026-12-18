@@ -241,18 +241,34 @@ pub struct BoreGroup{
     pub source_edges:Vec<TopologyId>,pub diameter_mm:f64,
     pub bounds_mm:Vec<[f64;2]>,pub gaps_mm:Vec<[f64;2]>,
 }
+// Group evidence is a second-stage consumer: a supplied edge list must
+// describe exactly the real native adjacency, not just nonempty IDs.
+fn exact_link_edges(g:&BrepAag,a:TopologyId,b:TopologyId,kind:EdgeAdjacencyKind,edges:&[TopologyId])->bool{
+    let supplied:BTreeSet<_>=edges.iter().copied().collect();
+    let actual=g.shared_edges(a,b);
+    !actual.is_empty()&&supplied.len()==edges.len()&&supplied==actual.iter().copied().collect()&&
+        actual.iter().all(|id|g.edges().get(id).is_some_and(|e|e.topology==EdgeTopology::Manifold&&
+            e.faces.len()==2&&e.faces.contains(&a)&&e.faces.contains(&b))&&g.dihedrals().get(id)==Some(&kind))
+}
 pub fn groups(g:&BrepAag,inventory:&Inventory,scale:f64,limit:usize)->Option<Vec<BoreGroup>>{
     if !inventory.bore_links_complete||!scale.is_finite()||scale<=0.{return None;}
     if g.source()!=DihedralSource::Occt{return Some(Vec::new());}
     let mut adj=BTreeMap::<usize,BTreeSet<usize>>::new();
     let mut bridges=BTreeMap::<(usize,usize),Vec<&BoreLink>>::new();
+    let mut transverse_links=BTreeMap::<(usize,usize),Vec<&BoreLink>>::new();
+    let mut work=0usize;
     for r in &inventory.bore_links{
-        if r.kind==BoreLinkKind::TransverseContact{continue;}
-        if r.a>=r.b||r.b>=inventory.instances.len()||r.edges.is_empty(){return None;}
+        if work>=limit{return None;}work+=1;
+        if r.a>=r.b||r.b>=inventory.instances.len()||r.edges.is_empty()||r.edges.len()>128{return None;}
+        if r.kind==BoreLinkKind::TransverseContact{
+            if r.through.is_some(){return None;}
+            transverse_links.entry((r.a,r.b)).or_default().push(r);
+            continue;
+        }
         adj.entry(r.a).or_default().insert(r.b);adj.entry(r.b).or_default().insert(r.a);
         bridges.entry((r.a,r.b)).or_default().push(r);
     }
-    let mut seen=BTreeSet::new();let mut out=Vec::new();let mut work=0usize;
+    let mut seen=BTreeSet::new();let mut out=Vec::new();
     for &start in adj.keys(){
         if seen.contains(&start){continue;}
         let mut stack=vec![start];let mut members=BTreeSet::new();
@@ -272,11 +288,24 @@ pub fn groups(g:&BrepAag,inventory:&Inventory,scale:f64,limit:usize)->Option<Vec
                     if rs.len()!=1{valid=false;break;}
                     let r=rs[0];
                     match (r.kind,r.through){
-                        (BoreLinkKind::SmoothContinuation,None)=>{},
+                        (BoreLinkKind::SmoothContinuation,None)=>{
+                            if !exact_link_edges(g,a.id,b.id,EdgeAdjacencyKind::Smooth,&r.edges){valid=false;break;}
+                        },
                         (BoreLinkKind::InterruptedContinuation,Some(w))=>{
                             if w>=inventory.instances.len()||members.contains(&w){valid=false;break;}
                             let Some(c)=wall(g,&inventory.instances[w],scale)else{valid=false;break;};
-                            if !interrupted(a,b,c){valid=false;break;}
+                            if !interrupted(a,b,c)||g.touches(a.id,b.id){valid=false;break;}
+                            let pair=|x:usize|(x.min(w),x.max(w));
+                            let left=transverse_links.get(&pair(ids[i]));
+                            let right=transverse_links.get(&pair(ids[j]));
+                            let (Some(left),Some(right))=(left,right)else{valid=false;break;};
+                            if left.len()!=1||right.len()!=1||
+                                !exact_link_edges(g,a.id,c.id,EdgeAdjacencyKind::Convex,&left[0].edges)||
+                                !exact_link_edges(g,b.id,c.id,EdgeAdjacencyKind::Convex,&right[0].edges)||
+                                left[0].edges.iter().any(|e|right[0].edges.contains(e)){valid=false;break;}
+                            let expected:BTreeSet<_>=left[0].edges.iter().chain(&right[0].edges).copied().collect();
+                            let supplied:BTreeSet<_>=r.edges.iter().copied().collect();
+                            if supplied.len()!=r.edges.len()||supplied!=expected{valid=false;break;}
                             witnesses.insert(w);
                             let mut spans=[interval(a,anchor),interval(b,anchor)];
                             spans.sort_by(|a,b|a[0].total_cmp(&b[0]));
@@ -466,6 +495,10 @@ mod tests{
         assert!(groups(&g,&grouped,1.,0).is_none());
         let mut ambiguous=grouped.clone();ambiguous.bore_links.push(links[0].clone());
         assert!(groups(&g,&ambiguous,1.,100).unwrap().is_empty());
+        let mut forged=grouped.clone();forged.bore_links[0].edges=vec![TopologyId(u64::MAX)];
+        assert!(groups(&g,&forged,1.,100).unwrap().is_empty());
+        let mut repeated=grouped.clone();repeated.bore_links[0].edges.push(edge);
+        assert!(groups(&g,&repeated,1.,100).unwrap().is_empty());
         grouped.bore_links_complete=false;assert!(groups(&g,&grouped,1.,100).is_none());
         let mut bad=inv.clone();bad.instances[1].parameters["carrier_diameter_mm"]=serde_json::json!(10.);
         assert!(recognize(&b,&g,&bad,1.,100).unwrap().is_empty());
