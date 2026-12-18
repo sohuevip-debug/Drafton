@@ -503,11 +503,27 @@ fn dual_conical_combination(s:&CylindricalSegment)->Option<(usize,usize)> {
     }
 }
 
+// Validate the native cone's dimensions against its declared end role.
+fn conical_dimensions_match(radius:f64,cone:&occt_hlr::ConicalEnd,tol:f64)->bool{
+    if !radius.is_finite()||radius<=0.0||!tol.is_finite()||tol<=0.0||
+        !cone.length.is_finite()||cone.length<=tol||
+        !cone.far_radius.is_finite()||cone.far_radius<0.0||
+        !cone.included_angle.is_finite()||cone.included_angle<=0.0||
+        cone.included_angle>=std::f64::consts::PI{return false;}
+    let rise=match cone.kind{
+        occt_hlr::ConicalEndKind::PointedBottom if cone.far_radius<=tol=>radius-cone.far_radius,
+        occt_hlr::ConicalEndKind::WideningEntry=>cone.far_radius-radius,
+        _=>return false,
+    };
+    let expected=cone.length*(cone.included_angle*0.5).tan();
+    rise.is_finite()&&rise>tol&&expected.is_finite()&&(rise-expected).abs()<=tol
+}
+
 fn conical_identity_matches(brep:&BRepTopology,graph:&BrepAag,cylinder:TopologyId,cone_id:TopologyId,
     s:&CylindricalSegment,end:usize,cone:&occt_hlr::ConicalEnd,cone_tol:f64,tol:f64)->bool {
     if end>1 || cylinder==cone_id || !cone_tol.is_finite()||cone_tol<0.0 || !tol.is_finite() || tol<=0.0 {return false;}
     let tol=tol.max(cone_tol)*4.0;
-    if !tol.is_finite()||tol>=s.radius*0.02{return false;}
+    if !tol.is_finite()||tol>=s.radius*0.02||!conical_dimensions_match(s.radius,cone,tol){return false;}
     let Some(face)=graph.face(brep,cone_id) else{return false;};
     let SurfaceGeometry::Cone{origin,axis,semi_angle,..}=&face.surface else{return false;};
     if !semi_angle.is_finite()||!cone.included_angle.is_finite()||
@@ -1298,6 +1314,21 @@ mod tests {
         brep.faces[2].wire_roles.swap(0,1);
         brep.faces[2].wires.pop();
         assert!(stepped_profiles(&brep,&bores).is_empty());
+    }
+
+    #[test]
+    fn cone_dimensions_require_consistent_depth_angle_and_radial_change(){
+        use occt_hlr::{ConicalEnd,ConicalEndKind::*};
+        let tip=ConicalEnd{kind:PointedBottom,face_index:2,length:3.0,
+            far_radius:0.0,included_angle:std::f64::consts::FRAC_PI_2};
+        let mouth=ConicalEnd{kind:WideningEntry,face_index:3,length:2.0,
+            far_radius:5.0,included_angle:std::f64::consts::FRAC_PI_2};
+        assert!(conical_dimensions_match(3.0,&tip,1e-6));
+        assert!(conical_dimensions_match(3.0,&mouth,1e-6));
+        assert!(!conical_dimensions_match(3.0,&ConicalEnd{length:2.0,..tip},1e-6));
+        assert!(!conical_dimensions_match(3.0,&ConicalEnd{far_radius:1.0,..tip},1e-6));
+        assert!(!conical_dimensions_match(3.0,&ConicalEnd{far_radius:2.0,..mouth},1e-6));
+        assert!(!conical_dimensions_match(3.0,&ConicalEnd{included_angle:f64::NAN,..mouth},1e-6));
     }
 
     #[test]
