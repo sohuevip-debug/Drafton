@@ -902,6 +902,25 @@ fn groove_positions(shafts:&[MappedBore],profile:&ShaftProfile)->Vec<usize> {
     }).collect()
 }
 
+// Revalidate the geometric joint even when the link has already passed
+// the annular topology search. Do not turn a partial or misindexed wall
+// into a complete stepped bore.
+fn bore_shoulder_compatible(a:&MappedBore,e:usize,b:&MappedBore,f:usize)->bool{
+    let (x,y)=(&a.segment,&b.segment);
+    if e>1||f>1||a.id==b.id||x.kind!=CylindricalKind::BoreWall||y.kind!=CylindricalKind::BoreWall||
+        !x.interior_clear||!y.interior_clear||x.cones[e].is_some()||y.cones[f].is_some(){return false;}
+    if !a.tolerance.is_finite()||a.tolerance<=0.0||!b.tolerance.is_finite()||b.tolerance<=0.0||
+        [x.radius,y.radius,x.length,y.length].iter().any(|v|!v.is_finite()||*v<=0.0)||
+        x.axis.iter().chain(y.axis.iter()).chain(x.center.iter()).chain(y.center.iter()).any(|v|!v.is_finite()){return false;}
+    let t=a.tolerance.max(b.tolerance)*4.0;
+    if !t.is_finite()||t>=x.radius.min(y.radius).min(x.length).min(y.length)*0.02||
+        (norm(x.axis)-1.0).abs()>1e-8||(norm(y.axis)-1.0).abs()>1e-8{return false;}
+    let ax=x.axis.map(|v|if e==0{-v}else{v});
+    let ay=y.axis.map(|v|if f==0{-v}else{v});
+    dot(ax,ay)<=-1.0+1e-8&&(x.radius-y.radius).abs()>t&&
+        norm(sub(endpoint(x,e),endpoint(y,f)))<=t
+}
+
 fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),TopologyId)])->Vec<BoreProfile> {
     type End=(usize,usize);
     let mut graph:HashMap<End,Vec<(End,TopologyId)>>=HashMap::new();
@@ -915,21 +934,29 @@ fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),To
     for (i,bore) in bores.iter().enumerate() {
         for entry in 0..2 {
             if used.contains(&i) || bore.segment.ends[entry]!=CylinderEnd::Open ||
-                graph.contains_key(&(i,entry)) {continue;}
+                graph.contains_key(&(i,entry)) || bore.segment.cones[entry].is_some() {continue;}
             let mut order=Vec::new();
             let mut shoulders=Vec::new();
             let mut visited=HashSet::new();
             let mut current=(i,entry);
             let terminal=loop {
-                if !visited.insert(current.0) || used.contains(&current.0) {break None;}
+                let stage=&bores[current.0].segment;
+                if stage.kind!=CylindricalKind::BoreWall||!stage.interior_clear||
+                    !stage.radius.is_finite()||stage.radius<=0.0||
+                    !stage.length.is_finite()||stage.length<=0.0||
+                    !bores[current.0].tolerance.is_finite()||bores[current.0].tolerance<=0.0||
+                    (norm(stage.axis)-1.0).abs()>1e-8||
+                    stage.axis.iter().chain(stage.center.iter()).any(|v|!v.is_finite())||
+                    !visited.insert(current.0)||used.contains(&current.0) {break None;}
                 order.push(current);
                 let exit=(current.0,1-current.1);
                 match graph.get(&exit) {
-                    None=>break Some(bores[exit.0].segment.ends[exit.1]),
+                    None=>break if stage.cones[exit.1].is_none(){Some(stage.ends[exit.1])}else{None},
                     Some(next) if next.len()==1 && bores[exit.0].segment.ends[exit.1]==CylinderEnd::Unknown=>{
                         let (target,face)=next[0];
                         if graph.get(&target).map_or(0,Vec::len)!=1 ||
-                            bores[target.0].segment.ends[target.1]!=CylinderEnd::Unknown {break None;}
+                            bores[target.0].segment.ends[target.1]!=CylinderEnd::Unknown ||
+                            shoulders.contains(&face) || !bore_shoulder_compatible(&bores[exit.0],exit.1,&bores[target.0],target.1) {break None;}
                         shoulders.push(face);
                         current=target;
                     }
@@ -943,8 +970,17 @@ fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),To
                 _=>continue,
             };
             // For a through profile, report from the larger entrance when unique.
-            if kind=="stepped_through" && bores[order[0].0].segment.radius <
-                bores[order.last().unwrap().0].segment.radius {
+            let first=&bores[order[0].0];
+            let &(last_i,last_entry)=order.last().unwrap();
+            let last=&bores[last_i];
+            let equal=(first.segment.radius-last.segment.radius).abs()<=4.0*first.tolerance.max(last.tolerance);
+            let p=endpoint(&first.segment,order[0].1);
+            let q=endpoint(&last.segment,1-last_entry);
+            let reverse_equal=p.iter().zip(q).find_map(|(x,y)|{
+                let cmp=x.total_cmp(&y);
+                (cmp!=std::cmp::Ordering::Equal).then_some(cmp==std::cmp::Ordering::Greater)
+            }).unwrap_or(false);
+            if kind=="stepped_through" && ((!equal&&first.segment.radius<last.segment.radius)||(equal&&reverse_equal)) {
                 order.reverse(); for item in &mut order {item.1=1-item.1;}
                 shoulders.reverse();
             }
@@ -1135,6 +1171,23 @@ mod tests {
         let unresolved=[bore(1,4.0,2.5,1.0,[Open,Unknown]),
             bore(2,2.0,7.5,1.0,[Unknown,Unknown])];
         assert!(assemble_profiles(&unresolved,&links[..1]).is_empty());
+    }
+
+    #[test]
+    fn stepped_bore_rejects_misaligned_or_nonempty_joint(){
+        use CylinderEnd::*;
+        let mut bores=[bore(1,4.0,2.5,1.0,[Open,Unknown]),
+            bore(2,2.0,7.5,1.0,[Unknown,FlatCap])];
+        let links=[((0,1),(1,0),TopologyId(10))];
+        assert_eq!(assemble_profiles(&bores,&links).len(),1);
+        bores[1].segment.center[0]=0.1;
+        assert!(assemble_profiles(&bores,&links).is_empty());
+        bores[1].segment.center[0]=0.0;
+        bores[1].segment.interior_clear=false;
+        assert!(assemble_profiles(&bores,&links).is_empty());
+        bores[1].segment.interior_clear=true;
+        bores[1].segment.radius=4.0;
+        assert!(assemble_profiles(&bores,&links).is_empty());
     }
 
     #[test]
