@@ -174,7 +174,7 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
     // structural definition. XDE matrices are world transforms, so convert
     // them to parent-relative transforms before storing them in the IR.
     let mut occurrence_ids = Vec::with_capacity(xde.nodes.len());
-    let mut world_transforms = Vec::with_capacity(xde.nodes.len());
+    let mut world_transforms: Vec<glam::Mat4> = Vec::with_capacity(xde.nodes.len());
     let mut occurrence_definition_ids = Vec::with_capacity(xde.nodes.len());
 
     for (index, node) in xde.nodes.iter().enumerate() {
