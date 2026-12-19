@@ -303,7 +303,7 @@ pub fn resolve(inv:&Inventory,limit:usize)->Resolution{
     }
     let dispositions=(0..n).map(|i|{
         if blocked.contains(&i){UnresolvedConflict}
-        else if parents[i].iter().any(|p|!blocked.contains(p)){ContainedComponent}
+        else if !parents[i].is_empty(){ContainedComponent}
         else{PrimaryCandidate}
     }).collect();
     Resolution{dispositions,parents,conflicts:groups,complete:true}
