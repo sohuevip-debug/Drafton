@@ -175,14 +175,15 @@ fn assemble_links(stages:&[Stage],links:&[(End,End,Joint)])->Vec<Profile>{
                 let za=dot(a,d);let zb=dot(b,d);
                 let radial=|v:[f64;3],z:f64|norm(std::array::from_fn(|i|v[i]-d[i]*z));
                 // Global axis and interval checks prevent incremental drift.
-                if (za-prior).abs()>tolerance||zb-za<=tolerance||radial(a,za)>tolerance||radial(b,zb)>tolerance||
+                let local_tolerance=s.tolerance*4.0;
+                if (za-prior).abs()>tolerance||zb-za<=local_tolerance||radial(a,za)>local_tolerance||radial(b,zb)>local_tolerance||
                     (dot(axis(s).unwrap(),d).abs()-1.0).abs()>1.0e-8{ok=false;break;}
                 prior=zb;
                 for r in s.radii.into_iter().chain(match s.shape{Shape::Round{root,..}=>Some(root),_=>None}){
                     lo=lo.min(r);hi=hi.max(r);
                 }
             }
-            if !ok||!positive(length)||!positive(lo)||!positive(hi)||(prior-length).abs()>tolerance{continue;}
+            if !ok||!positive(length)||!positive(lo)||!positive(hi)||!positive(2.0*hi)||(prior-length).abs()>tolerance{continue;}
             used.extend(order.iter().map(|&(j,_)|j));
             result.push(Profile{order,joints,terminals,axis:d,length,diameter_range:[2.0*lo,2.0*hi]});
         }
