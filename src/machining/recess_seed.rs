@@ -81,7 +81,9 @@ fn rim_span(brep:&BRepTopology,g:&BrepAag,id:TopologyId,floor:Plane,wall:Plane,
             !on_plane(vertex.point.0,floor,tol)||!on_plane(vertex.point.0,wall,tol)||
             norm(cross(sub(vertex.point.0,origin.0),axis))>tol{return None;}
     }
-    if norm(cross(sub(q,p),direction))>tol||norm(sub(p,q))<=tol*100.0{return None;}
+    let length=norm(sub(p,q));
+    if !length.is_finite()||norm(cross(sub(q,p),direction))>tol||length<=tol*100.0||
+        ((edge.range.end-edge.range.start)-length).abs()>tol{return None;}
     // Work relative to the floor's origin, avoiding absolute world projections.
     let a=dot(sub(p,floor.origin),direction);let b=dot(sub(q,floor.origin),direction);
     if !a.is_finite()||!b.is_finite(){return None;}
