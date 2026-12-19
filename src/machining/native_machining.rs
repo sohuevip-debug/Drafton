@@ -1093,6 +1093,7 @@ fn bore_shoulder_compatible(a:&MappedBore,e:usize,b:&MappedBore,f:usize)->bool{
 
 fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),TopologyId)])->Vec<BoreProfile> {
     type End=(usize,usize);
+    if bores.iter().map(|b|b.id).collect::<HashSet<_>>().len()!=bores.len(){return Vec::new();}
     let mut graph:HashMap<End,Vec<(End,TopologyId)>>=HashMap::new();
     for &(a,b,face) in links {
         if a.0>=bores.len() || b.0>=bores.len() || a.1>1 || b.1>1 || a.0==b.0 {continue;}
