@@ -800,7 +800,7 @@ fn boundary_contacts(g:&BrepAag,instances:&[Instance],owned:&[BTreeSet<TopologyI
     let mut result=BTreeMap::<(usize,usize),Vec<ContactEdge>>::new();
     let mut work=0usize;
     for (&edge,attr) in g.edges(){
-        if attr.topology!=EdgeTopology::Manifold||!attr.analytic_valid||attr.faces.len()!=2{continue;}
+        if attr.topology!=EdgeTopology::Manifold||!attr.analytic_valid||attr.faces.len()!=2||!attr.tolerance.is_finite()||attr.tolerance<0.0{continue;}
         let Some(&kind)=g.dihedrals().get(&edge)else{continue;};
         if kind==EdgeAdjacencyKind::Unknown{continue;}
         let [f,c]=[attr.faces[0],attr.faces[1]];
