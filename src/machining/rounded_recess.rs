@@ -72,7 +72,7 @@ fn verify(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<Candidate>
     let mut t=1e-8_f64;
     for id in [floor,c.walls[0],c.walls[1]]{
         let n=g.nodes().get(&id)?;
-        if !clean(g,id,floor){return None;}
+        if !clean(g,id,floor)||!n.tolerance.is_finite()||n.tolerance<0.0{return None;}
         t=t.max(n.tolerance);
         for &e in g.face_edges(id){
             let edge=g.edge(b,e)?;
