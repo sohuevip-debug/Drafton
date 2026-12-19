@@ -1160,6 +1160,7 @@ fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),To
             let mut prior=0.0_f64;let mut prior_tol=0.0_f64;
             if !order.iter().all(|&(i,e)|{
                 let b=&bores[i];let t=4.0*b.tolerance;
+                if (dot(b.segment.axis,axis).abs()-1.0).abs()>1e-8{return false;}
                 let a=sub(endpoint(&b.segment,e),origin);let c=sub(endpoint(&b.segment,1-e),origin);
                 let za=dot(a,axis);let zc=dot(c,axis);
                 let radial=|v:[f64;3],z:f64|norm(std::array::from_fn(|k|v[k]-z*axis[k]));
