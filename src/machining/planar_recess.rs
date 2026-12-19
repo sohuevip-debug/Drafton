@@ -537,7 +537,7 @@ fn circle_clear_polygon(c:[f64;2],r:f64,p:&[[f64;2]],t:f64)->bool{
     (0..p.len()).all(|i|{
         let a=p[i];let b=p[(i+1)%p.len()];let v=[b[0]-a[0],b[1]-a[1]];
         let l=v[0]*v[0]+v[1]*v[1];
-        if l<=t*t{return false;}
+        if !l.is_finite()||l<=t*t{return false;}
         let u=(((c[0]-a[0])*v[0]+(c[1]-a[1])*v[1])/l).clamp(0.,1.);
         (c[0]-a[0]-u*v[0]).hypot(c[1]-a[1]-u*v[1])>r+t
     })
