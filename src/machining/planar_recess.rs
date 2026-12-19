@@ -508,7 +508,7 @@ fn island_pocket_records(b:&BRepTopology,g:&BrepAag,polygons:&[SupportingEvidenc
 // opening onto an independently sampled inward cylinder, not a capped island.
 // Exact circle-to-segment distance; no polygonal approximation of the rim.
 fn circle_clear_polygon(c:[f64;2],r:f64,p:&[[f64;2]],t:f64)->bool{
-    if inside_chart(c,p){return false;}
+    if p.len()<3||!r.is_finite()||r<=0.0||!t.is_finite()||t<=0.0||c.iter().chain(p.iter().flatten()).any(|v|!v.is_finite())||inside_chart(c,p){return false;}
     (0..p.len()).all(|i|{
         let a=p[i];let b=p[(i+1)%p.len()];let v=[b[0]-a[0],b[1]-a[1]];
         let l=v[0]*v[0]+v[1]*v[1];
