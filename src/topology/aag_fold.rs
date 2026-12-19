@@ -235,7 +235,7 @@ fn trim_edge(b:&BRepTopology,g:&BrepAag,id:TopologyId)->Option<TrimEdge>{
         }
         CurveGeometry::Circle{center,axis,radius, ..}=>{
             let a=unit(axis.0)?;
-            if *radius<=100.*tol||span<=1e-6||span>std::f64::consts::FRAC_PI_2+1e-6{return None;}
+            if !radius.is_finite()||center.0.iter().any(|v|!v.is_finite())||*radius<=100.*tol||span<=1e-6||span>std::f64::consts::FRAC_PI_2+1e-6{return None;}
             let r=p.map(|v|sub(v,center.0));
             if r.iter().any(|v|dot(*v,a).abs()>tol||(norm(*v)-radius).abs()>tol)||
                 (dot(unit(r[0])?,unit(r[1])?).clamp(-1.,1.).acos()-span).abs()>1e-6{return None;}
