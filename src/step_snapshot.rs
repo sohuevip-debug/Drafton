@@ -131,7 +131,7 @@ fn unique<T:Copy>(mut items:impl Iterator<Item=T>)->R<T>{
 pub fn extract(solid:&Solid)->R<Snapshot>{
     let mut payload=Vec::new();
     Solid::write_brep([solid],&mut payload).map_err(|e|format!("native snapshot write: {e:?}"))?;
-    let (brep,sig)=read(&occt_hlr::extract_single_solid_topology(&payload)?)?;
+    let (brep,sig)=read(&occt_topology::extract_single_solid_topology(&payload)?)?;
     let graph=BrepAag::build(&brep)?;
     let native_faces:Vec<_>=solid.iter_face().collect();
     let native_edges:Vec<_>=solid.iter_edge().collect();

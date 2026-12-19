@@ -1,6 +1,5 @@
 //! Drafton drawing engine: deterministic post-processing and boundary reconstruction
-//! for exact OCCT HLR output. Production drawings enter through
-//! project_occt_views_with_source; OCCT is the sole drawing projection backend.
+//! for mapped HLR output. Haecceity is preferred; OCCT remains a comparison/fallback backend.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -325,7 +324,7 @@ pub fn classify_occt_adjacencies(
         let mut payload = Vec::new();
         cadrum::Solid::write_brep([solid], &mut payload)
             .map_err(|e| format!("OCCT solid serialization failed: {e:?}"))?;
-        let kinds = occt_hlr::classify_solid_edges(&payload)?;
+        let kinds = occt_topology::classify_solid_edges(&payload)?;
         let edges = solid.iter_edge().collect::<Vec<_>>();
         if kinds.len() != edges.len() { return Err("OCCT edge traversal count mismatch".into()); }
         for (edge, kind) in edges.into_iter().zip(kinds) {
@@ -338,7 +337,7 @@ pub fn classify_occt_adjacencies(
         let mut payload = Vec::new();
         cadrum::Shell::write_brep([shell], &mut payload)
             .map_err(|e| format!("OCCT shell serialization failed: {e:?}"))?;
-        let kinds = occt_hlr::classify_shell_edges(&payload)?;
+        let kinds = occt_topology::classify_shell_edges(&payload)?;
         let mut seen = std::collections::HashSet::new();
         let mut edges = Vec::new();
         for face in shell.iter_face() {
@@ -498,6 +497,7 @@ pub fn project_occt_views_with_source(
             };
             let segment_index = segment_counts.entry(source).or_default();
             curves.push(BRepProjectedCurve {
+                exact: None,
                 id: ProjectionCurveId { view, source, segment_index: *segment_index },
                 source,
                 segment_index: *segment_index,
@@ -841,6 +841,7 @@ mod tests {
         let (cleaned, _) = clean_curves(
             vec![
                 BRepProjectedCurve {
+                    exact: None,
                     id: ProjectionCurveId { view: ProjectionView::Front, source: visible.source, segment_index: 0 },
                     source: visible.source,
                     segment_index: 0,
@@ -849,6 +850,7 @@ mod tests {
                     points: visible.points,
                 },
                 BRepProjectedCurve {
+                    exact: None,
                     id: ProjectionCurveId { view: ProjectionView::Front, source: hidden.source, segment_index: 0 },
                     source: hidden.source,
                     segment_index: 0,
@@ -917,6 +919,7 @@ mod tests {
         for (index, (source_class, expected_class)) in cases.into_iter().enumerate() {
             let source = ProjectionSource::Edge(TopologyId(index as u64 + 1));
             let input = BRepProjectedCurve {
+                exact: None,
                 id: ProjectionCurveId {
                     view: ProjectionView::Front,
                     source,

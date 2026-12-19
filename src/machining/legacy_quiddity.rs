@@ -2041,11 +2041,13 @@ pub struct BRepProjectedCurve {
     pub visible: bool,
     pub class: ProjectionCurveClass,
     pub points: Vec<[f64; 2]>,
+    /// Original analytic interval from Haecceity, in mm; never reconstructed from display points.
+    pub exact: Option<quiddity::kernel::hlr::Exact>,
 }
 
-struct BuiltPart {
-    part: Part,
-    diagnostics: Vec<String>,
+pub(crate) struct BuiltPart {
+    pub(crate) part: Part,
+    pub(crate) diagnostics: Vec<String>,
 }
 
 fn validate_topology_indices(
@@ -2122,7 +2124,7 @@ fn feature_geometry_tolerance_mm(
     }
 }
 
-fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, String> {
+pub(crate) fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, String> {
     if !scale.is_finite() || scale <= 0.0 {
         return Err("B-Rep 长度单位换算比例必须是有限正数。".into());
     }
@@ -3038,6 +3040,7 @@ mod tests {
                 id: ProjectionCurveId { view: ProjectionView::Top, source, segment_index: 0 },
                 source, segment_index: 0, visible: true, class: ProjectionCurveClass::Sharp,
                 points: vec![corners[i], corners[(i + 1) % 4]],
+                exact: None,
             }
         }).collect();
         let views = vec![

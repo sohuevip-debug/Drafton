@@ -13,6 +13,7 @@ use cad_ir::{Document, PropertyValue, UnitSystem};
 mod topology;
 mod machining;
 mod drawing_engine;
+mod upstream_hlr;
 mod step_snapshot;
 mod step_ir_import;
 mod face_alignment;
@@ -109,28 +110,25 @@ fn draw_projection_preview(ui: &mut egui::Ui, projection: &ModelProjectionView) 
 }
 
 fn project_geometry_views(
-    _brep: &cad_ir::topology::BRepTopology,
+    brep: &cad_ir::topology::BRepTopology,
     unit_scale_to_mm: f64,
     geometry_id: cad_ir::GeometryId,
     native: Option<&NativeHlrInput>,
     diagnostics: &mut Vec<String>,
 ) -> Vec<ModelProjectionView> {
-    let Some(native) = native else {
-        diagnostics.push(format!(
-            "Geometry {}：没有恢复出带 CAD-IR 拓扑映射的 OCCT 精确实体/壳体；为避免退回网格或近似投影，本轮不生成工程视图。",
-            geometry_id.0
-        ));
-        return Vec::new();
+    let views = ProjectionView::ALL;
+    let (backend, result) = match upstream_hlr::project_views(brep, unit_scale_to_mm, &views) {
+        Ok(result) => ("Haecceity", Ok(result)),
+        Err(error) => {
+            diagnostics.push(format!("Geometry {}：Haecceity HLR 拒绝输入：{error}", geometry_id.0));
+            let Some(native) = native else { return Vec::new(); };
+            ("OCCT fallback", drawing_engine::project_occt_views_with_source(
+                &native.solids, &native.shells, &native.occt_edge_ids,
+                &native.occt_face_ids, unit_scale_to_mm, &views,
+            ))
+        }
     };
-    let views = ProjectionView::ALL.to_vec();
-    match drawing_engine::project_occt_views_with_source(
-        &native.solids,
-        &native.shells,
-        &native.occt_edge_ids,
-        &native.occt_face_ids,
-        unit_scale_to_mm,
-        &views,
-    ) {
+    match result {
         Ok(projected) => projected.into_iter()
             .map(|(view, curves)| {
                 let (cleaned, mut drawing_diagnostics) = match drawing_engine::clean_curves(
@@ -138,7 +136,7 @@ fn project_geometry_views(
                 ) {
                     Ok(result) => result,
                     Err(error) => {
-                        diagnostics.push(format!("Geometry {} / {}：OCCT 投影曲线清理失败：{error}", geometry_id.0, view.label()));
+                        diagnostics.push(format!("Geometry {} / {}：投影曲线清理失败：{error}", geometry_id.0, view.label()));
                         (Vec::new(), drawing_engine::DrawingDiagnostics::default())
                     }
                 };
@@ -150,6 +148,7 @@ fn project_geometry_views(
                             (Vec::new(), 0, 0)
                         }
                     };
+                drawing_diagnostics.messages.push(format!("HLR backend: {backend}; exact intervals: {}/{}", curves.iter().filter(|c|c.exact.is_some()).count(), curves.len()));
                 drawing_diagnostics.closed_loops = closed_loops.len();
                 drawing_diagnostics.open_chains = open_chains;
                 drawing_diagnostics.branched_nodes = branched_nodes;
@@ -166,7 +165,7 @@ fn project_geometry_views(
             })
             .collect(),
         Err(error) => {
-            diagnostics.push(format!("Geometry {}：OCCT 原生 HLR 失败：{error}", geometry_id.0));
+            diagnostics.push(format!("Geometry {}：备用 OCCT HLR 失败：{error}", geometry_id.0));
             Vec::new()
         }
     }
@@ -514,10 +513,10 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
 
 fn main() -> eframe::Result<()> {
     let args:Vec<_>=std::env::args_os().collect();
-    if args.get(1).is_some_and(|v| v=="--audit-aag") {
+    if args.get(1).is_some_and(|v| v=="--audit-aag" || v=="--audit-hlr") {
         let result=if args.len()==4 {
-            aag_audit::run(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]))
-        } else { Err("usage: drafton --audit-aag manifest.json output.json".into()) };
+            aag_audit::run(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]), args[1]=="--audit-hlr")
+        } else { Err("usage: drafton --audit-aag|--audit-hlr manifest.json output.json".into()) };
         if let Err(error)=result { eprintln!("{error}"); std::process::exit(1); }
         return Ok(());
     }
@@ -2783,7 +2782,7 @@ impl MyCadApp {
                         match verify_recovered_native_identity(brep, native) {
                             Ok(()) => Some(native),
                             Err(error) => {
-                                diagnostics.push(format!("Geometry {}：OCCT 原始 Face/Edge 身份核验失败：{error}；不生成 OCCT 投影，继续独立识别", geometry_id.0));
+                                diagnostics.push(format!("Geometry {}：OCCT 原始 Face/Edge 身份核验失败：{error}；停用 OCCT 备用投影，继续 Haecceity 投影及识别", geometry_id.0));
                                 None
                             }
                         }
@@ -2792,7 +2791,7 @@ impl MyCadApp {
                         if graph.source() == brep_aag::DihedralSource::Occt {
                             Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
                         }
-                        diagnostics.push(format!("Geometry {}：无完整核验的 OCCT Face/Edge 映射；OCCT 工程投影与原生 ID 高亮不可用；继续尝试 Haecceity 识别", geometry_id.0));
+                        diagnostics.push(format!("Geometry {}：无完整核验的 OCCT Face/Edge 映射；OCCT 备用投影与原生 ID 高亮不可用；继续尝试 Haecceity 投影及识别", geometry_id.0));
                     }
                     let projection_views = project_geometry_views(
                         brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
@@ -3692,7 +3691,7 @@ impl MyCadApp {
                                 ui.label("识别来源：Haecceity / Quiddity 原版；未由原版报告的关系不推断。");
                                 if !topology.projection_views.is_empty() {
                                     ui.separator();
-                                    ui.collapsing(format!("OCCT 原生 HLR · Drawing Engine · {} 个视图", topology.projection_views.len()), |ui| {
+                                    ui.collapsing(format!("HLR · Drawing Engine · {} 个视图", topology.projection_views.len()), |ui| {
                                         for projection in topology.projection_views.iter() {
                                             let edge_count = projection.curves.iter()
                                                 .filter(|curve| matches!(curve.source, ProjectionSource::Edge(_))).count();

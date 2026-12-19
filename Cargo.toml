@@ -14,6 +14,7 @@ members = [
     ".",
     "cad-ir-consumer",
     "occt-hlr",
+    "occt-topology",
 ]
 exclude = ["cad-IR"]
 resolver = "3"
@@ -22,6 +23,7 @@ resolver = "3"
 cadrum = { version = "0.9.3", git = "https://github.com/sohuevip-debug/cadrum", rev = "4447e0f0a792e61e039918908b80d0ac9332b856", features = ["source"] }
 cad-ir = { path = "../cad-IR" } # local centralized format adapters + canonical IR (all 10 parsers inlined, no nwdc-rs git dep)
 occt-hlr = { path = "occt-hlr" }
+occt-topology = { path = "occt-topology" }
 
 [dependencies]
 eframe = { version = "0.38", features = ["wgpu", "default_fonts"] }
@@ -34,6 +36,7 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 rfd = "0.18.0"
 cadrum = { workspace = true }
 occt-hlr = { workspace = true }
+occt-topology = { workspace = true }
 cad-ir = { workspace = true }
 cad-ir-consumer = { path = "cad-ir-consumer" }
 # Draftwright's B-Rep manufacturing-feature recogniser; CLI/presentation features are not needed.

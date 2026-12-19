@@ -1118,6 +1118,7 @@ dependencies = [
  "egui_extras",
  "glam 0.30.10",
  "occt-hlr",
+ "occt-topology",
  "quiddity",
  "rfd",
  "serde_json",
@@ -3003,6 +3004,15 @@ dependencies = [
 
 [[package]]
 name = "occt-hlr"
+version = "0.1.0"
+dependencies = [
+ "cadrum",
+ "cxx",
+ "cxx-build",
+]
+
+[[package]]
+name = "occt-topology"
 version = "0.1.0"
 dependencies = [
  "cadrum",

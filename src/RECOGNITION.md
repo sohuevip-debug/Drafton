@@ -2,7 +2,7 @@
 
 Drafton retains Quiddity 0.7.3 and its Haecceity kernel as the recognition engine.
 CAD-IR is the source B-Rep and topology ID namespace; cadrum/OCCT continue to
-provide exact recovery, rendering, picking and HLR independently. The source
+provide exact recovery, rendering, picking and a temporary HLR comparison backend. The source
 incidence graph is retained for validation and identity mapping, not machining
 feature inference.
 
@@ -23,3 +23,25 @@ Known adapter limits remain: cone reference radius, periodic NURBS, source UV
 frames and some trim conversions. Do not count a conversion failure as a zero
 feature success. Windows Release build and real model regressions are required
 before merging this change.
+
+## HLR backend migration
+
+Haecceity is the primary B-Rep HLR backend for all four existing drawing cameras.
+The adapter retains native exact projected intervals when the upstream kernel
+provides them and maps Part-local Face/Edge origins to CAD-IR TopologyIds.
+Silhouettes and section outlines may be sampled only, as documented upstream.
+The existing drawing cleanup/render/export path still uses sampled points.
+OCCT HLR is a named fallback, never credited as a Haecceity success.
+
+The exact source extraction and native adjacency audit bridge moved to
+`occt-topology`; the old native cylindrical, bore-wall, frustum and recess
+recognizers have been removed from `occt-hlr`. Its HLR-only bridge remains
+for independent comparison.
+
+`drafton --audit-hlr manifest.json output.json` runs both backends on the same
+verified B-Rep and four cameras, records exact-interval coverage, curve classes,
+source/visibility differences, 2D bounds, sampled lengths, elapsed time and a
+Haecceity midpoint section. The section API is exposed to the audit path,
+not yet a drawing-menu command. A comparison being available does not imply
+accuracy. No automatic retirement of OCCT HLR is permitted until the Windows
+Release tests and real-model visual/identity/section comparisons pass.
