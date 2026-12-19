@@ -2005,6 +2005,7 @@ fn straight_rib_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<
             let at=|i:usize|(c+i)%8;
             let length=|i:usize|norm(sub(verts[(i+1)%8],verts[i]));
             let height=length(c);let width=length(at(1));
+            if !height.is_finite()||!width.is_finite()||height<=200.*t||width<=200.*t{return None;}
             // Both shoulders lie on the same level, flank the crest on
             // opposite sides, and the base lies below them.
             if !near(height,length(at(2)),t)||dot(dirs[c],dirs[at(2)])> -1.+1e-6||
