@@ -72,11 +72,15 @@ fn validate_part(brep:&BRepTopology,part:&quiddity::kernel::brep::Part) -> Resul
 
 pub(crate) fn project_views(brep:&BRepTopology,scale:f64,views:&[ProjectionView],frames:&BRepParameterFrames) -> Result<Views,String> {
     let built=build_haecceity_part_with_frames(brep,scale,frames)?;
-    validate_part(brep,&built.part)?;
+    project_part_views(brep,&built.part,views,&built.diagnostics)
+}
+
+pub(crate) fn project_part_views(brep:&BRepTopology,part:&quiddity::kernel::brep::Part,views:&[ProjectionView],diagnostics:&[String])->Result<Views,String>{
+    validate_part(brep,part)?;
     let mut result=Vec::with_capacity(views.len());
     for &view in views {
-        let native=hlr::project_with_origin(&built.part,&camera(view)?)
-            .map_err(|e|format!("{} Haecceity HLR: {e}; input: {}",view.label(),built.diagnostics.join("; ")))?;
+        let native=hlr::project_with_origin(part,&camera(view)?)
+            .map_err(|e|format!("{} Haecceity HLR: {e}; input: {}",view.label(),diagnostics.join("; ")))?;
         let curves=map_curves(brep,view,native)?;
         if curves.is_empty() {return Err(format!("{} Haecceity returned no curves",view.label()));}
         result.push((view,curves));
@@ -89,14 +93,19 @@ pub(crate) fn project_views(brep:&BRepTopology,scale:f64,views:&[ProjectionView]
 pub(crate) fn project_section(brep:&BRepTopology,scale:f64,view:ProjectionView,
     origin:[f64;3],normal:[f64;3],frames:&BRepParameterFrames) -> Result<(Vec<BRepProjectedCurve>,Vec<Vec<[f64;3]>>),String> {
     let built=build_haecceity_part_with_frames(brep,scale,frames)?;
-    validate_part(brep,&built.part)?;
+    project_part_section(brep,&built.part,scale,view,origin,normal)
+}
+
+pub(crate) fn project_part_section(brep:&BRepTopology,part:&quiddity::kernel::brep::Part,scale:f64,view:ProjectionView,
+    origin:[f64;3],normal:[f64;3])->Result<(Vec<BRepProjectedCurve>,Vec<Vec<[f64;3]>>),String>{
+    validate_part(brep,part)?;
     if origin.iter().chain(normal.iter()).any(|v|!v.is_finite()) {
         return Err("Invalid section plane".into());
     }
     let plane=Plane::new(origin.map(|v|v*scale),normal).ok_or("Invalid section plane normal")?;
-    let curves=hlr::project_section_with_origin(&built.part,&camera(view)?,&plane)
+    let curves=hlr::project_section_with_origin(part,&camera(view)?,&plane)
         .map_err(|e|format!("Haecceity section projection: {e}"))?;
-    let contours=hlr::section(&built.part,&plane).map_err(|e|format!("Haecceity section contours: {e}"))?;
+    let contours=hlr::section(part,&plane).map_err(|e|format!("Haecceity section contours: {e}"))?;
     if contours.iter().flatten().flatten().any(|v|!v.is_finite()) {
         return Err("Haecceity section returned invalid contour points".into());
     }

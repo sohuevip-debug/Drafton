@@ -620,7 +620,7 @@ pub(crate) fn recognize_brep_with_frames(brep:&BRepTopology,graph:&BrepAag,unit_
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
         return Err("源长度单位未知或无效，拒绝按猜测单位执行 B-Rep 特征识别".into());
     }
-    let mut topology = summarize_aag_topology(brep,graph);
+    let topology = summarize_aag_topology(brep,graph);
     let _ = native; // Compatibility argument; only Haecceity classes are authoritative.
     let built = match build_haecceity_part_with_frames(brep, unit_scale_to_mm, frames) {
         Ok(built) => built,
@@ -641,11 +641,18 @@ pub(crate) fn recognize_brep_with_frames(brep:&BRepTopology,graph:&BrepAag,unit_
             });
         }
     };
-    let edge_adjacencies = classify_brep_adjacencies_from_part(graph, &built.part);
-    let topo_features = map_part_topology(brep, graph, &built.part, &edge_adjacencies)?;
+    recognize_mapped_part(brep,graph,&built.part,unit_scale_to_mm,built.diagnostics)
+}
+
+/// Native STEP Part, already independently mapped to CAD-IR Face/Edge IDs.
+pub(crate) fn recognize_mapped_part(brep:&BRepTopology,graph:&BrepAag,part:&Part,
+    unit_scale_to_mm:f64,diagnostics:Vec<String>)->Result<BRepRecognition,String>{
+    let mut topology=summarize_aag_topology(brep,graph);
+    let edge_adjacencies = classify_brep_adjacencies_from_part(graph, part);
+    let topo_features = map_part_topology(brep, graph, part, &edge_adjacencies)?;
     apply_aag_adjacencies(graph,&mut topology,&edge_adjacencies);
-    if built.part.solids.is_empty() {
-        let mut diagnostics = built.diagnostics;
+    if part.solids.is_empty() {
+        let mut diagnostics = diagnostics;
         diagnostics.push("该 B-Rep 没有闭合实体，仅完成几何/拓扑分析；本阶段暂不对开放 Shell/Sheet Body 执行加工特征识别。".into());
         return Ok(BRepRecognition {
             topo_features,
@@ -660,7 +667,7 @@ pub(crate) fn recognize_brep_with_frames(brep:&BRepTopology,graph:&BrepAag,unit_
             edge_adjacencies,
         });
     }
-    let mut result = match recognize_part(&built.part, Some(brep), Some(graph), unit_scale_to_mm, built.diagnostics) {
+    let mut result = match recognize_part(part, Some(brep), Some(graph), unit_scale_to_mm, diagnostics) {
         Ok(result) => result,
         Err(error) => BRepRecognition { recognizer_failure_count: 1, diagnostics: vec![error], face_count: brep.faces.len(), ..Default::default() },
     };

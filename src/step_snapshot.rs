@@ -12,6 +12,7 @@ pub struct Snapshot{
     pub faces:HashMap<TopologyId,u64>,
     pub edges:HashMap<TopologyId,u64>,
     pub signatures:Vec<serde_json::Value>,
+    pub edge_witnesses:BTreeMap<TopologyId,Vec<[f64;3]>>,
 }
 struct Reader<'a>{v:&'a[f64],i:usize}
 impl Reader<'_>{
@@ -37,14 +38,15 @@ const SOLID:TopologyId=TopologyId(6_000_000_001);
 struct FaceSignature{area:f64,center:[f64;3],source_u_periodic:bool,source_v_periodic:bool}
 #[cfg(test)]
 fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
-    let (brep,sigs,_)=read_with_frames(raw)?;
+    let (brep,sigs,_,_)=read_with_frames(raw)?;
     Ok((brep,sigs))
 }
-fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParameterFrames)>{
+fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParameterFrames,BTreeMap<TopologyId,Vec<[f64;3]>>)>{
     let mut r=Reader{v:raw,i:0};
-    let version=r.n(3)?;
-    if version!=2&&version!=3{return Err("unsupported topology snapshot version".into());}
+    let version=r.n(4)?;
+    if version!=2&&version!=3&&version!=4{return Err("unsupported topology snapshot version".into());}
     let mut frames=BRepParameterFrames::default();
+    let mut witnesses=BTreeMap::new();
     let nv=r.n(1_000_000)?;let ne=r.n(1_000_000)?;let nf=r.n(1_000_000)?;let ns=r.n(100_000)?;
     if nv==0||ne==0||nf==0||ns==0{return Err("empty topology".into());}
     let mut b=BRepTopology{vertices:Vec::new(),edges:Vec::new(),wires:Vec::new(),faces:Vec::new(),
@@ -59,7 +61,8 @@ fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParamete
         let kind=r.n(4)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
         let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;
         let range=ParameterRange{start:r.f()?,end:r.f()?};
-        let x=if version==3{Some(Direction3(r.p()?))}else{None};
+        let x=if version>=3{Some(Direction3(r.p()?))}else{None};
+        if version>=4 {let points=if r.flag()?{vec![r.p()?,r.p()?,r.p()?]}else{Vec::new()};witnesses.insert(id(EDGE,i),points);}
         let (u,v)=(r.n(nv)?,r.n(nv)?);
         if u==0||v==0||tolerance<0.||range.end<=range.start{return Err("invalid edge trim".into());}
         let curve=match kind{
@@ -84,7 +87,7 @@ fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParamete
         if shell_index==0{return Err("face references unknown shell".into());}
         let kind=r.n(6)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
         let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;let orientation=r.orientation()?;
-        let frame=if version==3{let x=Direction3(r.p()?);let direct=r.flag()?;
+        let frame=if version>=3{let x=Direction3(r.p()?);let direct=r.flag()?;
             // The current metadata format has no handedness flag. Do not publish
             // an invented right-handed frame for an indirect source carrier.
             direct.then_some(ParameterFrame3{x,z:a})}else{None};
@@ -122,7 +125,7 @@ fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParamete
         if roles.iter().filter(|&&r|r==WireRole::Outer).count()!=1{return Err("ambiguous face outer wire".into());}
         let face_id=id(FACE,i);
         if kind<=5 {if let Some(frame)=frame{frames.surfaces.insert(face_id,frame);}}
-        if kind==3&&version==3{if p2<0.0{return Err("negative cone radius".into());}frames.cone_reference_radii.insert(face_id,p2);}
+        if kind==3&&version>=3{if p2<0.0{return Err("negative cone radius".into());}frames.cone_reference_radii.insert(face_id,p2);}
         shell_faces[shell_index-1].push(face_id);
         // CAD-IR only accepts periodic flags when the carrier exposes a known
         // parameterization. OCCT's non-analytic bucket also contains periodic
@@ -140,7 +143,7 @@ fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParamete
     }
     b.solids.push(BRepSolid{id:SOLID,shells:b.shells.iter().map(|shell|shell.id).collect()});
     frames.validate_for(&b)?;
-    Ok((b,signatures,frames))
+    Ok((b,signatures,frames,witnesses))
 }
 fn distance(a:[f64;3],b:[f64;3])->f64{(a[0]-b[0]).hypot(a[1]-b[1]).hypot(a[2]-b[2])}
 fn unique<T:Copy>(mut items:impl Iterator<Item=T>)->R<T>{
@@ -150,7 +153,7 @@ fn unique<T:Copy>(mut items:impl Iterator<Item=T>)->R<T>{
 pub fn extract(solid:&Solid)->R<Snapshot>{
     let mut payload=Vec::new();
     Solid::write_brep([solid],&mut payload).map_err(|e|format!("native snapshot write: {e:?}"))?;
-    let (brep,sig,frames)=read_with_frames(&occt_topology::extract_single_solid_topology(&payload)?)?;
+    let (brep,sig,frames,edge_witnesses)=read_with_frames(&occt_topology::extract_single_solid_topology(&payload)?)?;
     let graph=BrepAag::build(&brep)?;
     let native_faces:Vec<_>=solid.iter_face().collect();
     let native_edges:Vec<_>=solid.iter_edge().collect();
@@ -240,7 +243,7 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
             "neighbours":neighbours.into_iter().map(|(id,n)|serde_json::json!([id,n])).collect::<Vec<_>>(),
             "edge_ids":graph.face_edges(f.id).iter().map(|e|e.0).collect::<Vec<_>>() })
     }).collect();
-    Ok(Snapshot{brep,frames,faces,edges,signatures})
+    Ok(Snapshot{brep,frames,faces,edges,signatures,edge_witnesses})
 }
 #[cfg(test)]
 mod tests{

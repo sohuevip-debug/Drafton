@@ -61,7 +61,7 @@ fn failure(id: u64, reason: String) -> Value {
 }
 
 /// Report both kernels without treating a fallback as a passing Haecceity result.
-fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrInput>,frames:&BRepParameterFrames) -> Value {
+fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrInput>,frames:&BRepParameterFrames,mapped:Option<&crate::step_upstream::MappedStep>) -> Value {
     use crate::machining::legacy_quiddity::{BRepProjectedCurve, ProjectionView};
     use std::time::Instant;
     let Some(scale)=scale.filter(|v|v.is_finite() && *v>0.0) else {
@@ -84,7 +84,8 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
     }
     let views=ProjectionView::ALL;
     let start=Instant::now();
-    let upstream=crate::upstream_hlr::project_views(brep,scale,&views,frames);
+    let upstream=match mapped{Some(m)=>crate::upstream_hlr::project_part_views(&m.brep,&m.part,&views,&[]),
+        None=>crate::upstream_hlr::project_views(brep,scale,&views,frames)};
     let upstream_ms=start.elapsed().as_secs_f64()*1000.0;
     let start=Instant::now();
     let occt=crate::drawing_engine::project_occt_views_with_source(&native.solids,&native.shells,
@@ -106,8 +107,10 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
     let mut lo=f64::INFINITY;let mut hi=f64::NEG_INFINITY;
     for v in &brep.vertices {lo=lo.min(v.point.0[1]);hi=hi.max(v.point.0[1]);}
     let section=if lo.is_finite() && hi.is_finite() && hi>lo {
-        match crate::upstream_hlr::project_section(brep,scale,ProjectionView::Front,
-            [0.,lo+(hi-lo)*0.5,0.],[0.,-1.,0.],frames) {
+        let origin=[0.,lo+(hi-lo)*0.5,0.];let normal=[0.,-1.,0.];
+        let section=match mapped{Some(m)=>crate::upstream_hlr::project_part_section(&m.brep,&m.part,1.0,ProjectionView::Front,origin,normal),
+            None=>crate::upstream_hlr::project_section(brep,scale,ProjectionView::Front,origin,normal,frames)};
+        match section {
             Ok((curves,contours))=>json!({"status":"available","projection":stats(&curves),"contour_count":contours.len()}),
             Err(e)=>json!({"status":"failed","error":e}),
         }
@@ -117,7 +120,7 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
 }
 
 fn geometry(
-    id: GeometryId, brep: &BRepTopology, scale: Option<f64>, compare_projection: bool, frames:&BRepParameterFrames,
+    id: GeometryId, brep: &BRepTopology, scale: Option<f64>, compare_projection: bool, frames:&BRepParameterFrames, mapped:Option<&crate::step_upstream::MappedStep>,
     get_native: impl FnOnce() -> Result<NativeHlrInput, String>,
 ) -> Value {
     let (mut graph, isolation_report) = match BrepAag::build_isolated_components(brep) {
@@ -189,7 +192,10 @@ fn geometry(
     }
 
     let recognition = scale.filter(|v| v.is_finite() && *v > 0.0).and_then(|scale| {
-        match legacy_quiddity::recognize_brep_with_frames(brep,&graph,scale,None,frames) {
+        let result=match mapped{Some(m)=>legacy_quiddity::recognize_mapped_part(&m.brep,&m.graph,&m.part,1.0,
+            vec!["Original STEP reader; independently verified source IDs".into()]),
+            None=>legacy_quiddity::recognize_brep_with_frames(brep,&graph,scale,None,frames)};
+        match result {
             Ok(result) => { diagnostics.extend(result.diagnostics.iter().cloned()); Some(result) },
             Err(error) => { diagnostics.push(error); None }
         }
@@ -231,7 +237,8 @@ fn geometry(
     });
     json!({
         "geometry_id": id.0, "structure_pass": true, "native_identity_verified": native.is_some(),
-        "hlr_comparison": if compare_projection { compare_hlr(brep,scale,native.as_ref(),frames) } else { Value::Null },
+        "step_source_identity": mapped.map(|m|m.source_map()),
+        "hlr_comparison": if compare_projection { compare_hlr(brep,scale,native.as_ref(),frames,mapped) } else { Value::Null },
         "native_adjacency_complete": native_complete,
         "faces": source_face_ids, "edges": source_edge_ids,
         "native_face_identity_session_only": native_face_pairs,
@@ -267,6 +274,7 @@ fn audit_case(path: &Path, compare_projection:bool) -> Result<Vec<Value>, String
     if extension == "stp" || extension == "step" {
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let xde = Solid::read_step_assembly_instances(&mut file).map_err(|e| format!("STEP/XDE: {e:?}"))?;
+        let mut engine=crate::step_upstream::StepEngine::open(path,true)?;
         let mut rows = Vec::new();
         let mut next_id = 1_u64;
         for definition in &xde.definitions {
@@ -274,10 +282,13 @@ fn audit_case(path: &Path, compare_projection:bool) -> Result<Vec<Value>, String
                 let id = GeometryId(next_id);
                 next_id += 1;
                 let mut row = match crate::step_snapshot::extract(solid) {
-                    Ok(snapshot) => geometry(id, &snapshot.brep, Some(1.0), compare_projection, &snapshot.frames, || Ok(NativeHlrInput {
-                        solids: vec![solid.shallow()], shells: vec![],
-                        occt_face_ids: snapshot.faces.clone(), occt_edge_ids: snapshot.edges.clone(),
-                    })),
+                    Ok(snapshot) => match engine.map(&snapshot.brep,&crate::step_upstream::reference(&snapshot)){
+                        Ok(mapped)=>geometry(id, &snapshot.brep, Some(1.0), compare_projection, &snapshot.frames, Some(&mapped), || Ok(NativeHlrInput {
+                            solids: vec![solid.shallow()], shells: vec![],
+                            occt_face_ids: snapshot.faces.clone(), occt_edge_ids: snapshot.edges.clone(),
+                        })),
+                        Err(error)=>failure(id.0,error),
+                    },
                     Err(error) => failure(id.0, error),
                 };
                 row["step_definition_id"] = json!(definition.id);
@@ -303,7 +314,7 @@ fn audit_case(path: &Path, compare_projection:bool) -> Result<Vec<Value>, String
             return failure(id.0, "no exact B-Rep; mesh/faceted recognition prohibited".into());
         };
         let frames=match BRepParameterFrames::from_document(&document,id) {Ok(f)=>f,Err(error)=>return failure(id.0,error)};
-        geometry(id, brep, scale, compare_projection, &frames, || recover(&document, id, brep))
+        geometry(id, brep, scale, compare_projection, &frames, None, || recover(&document, id, brep))
     }).collect())
 }
 

@@ -60,3 +60,24 @@ carries conic x axes and analytic surface frames/reference radii, and the STEP
 document preserves them as geometry-local metadata. Legacy v2 snapshot fixtures
 remain readable. Periodic NURBS and general exact 2D p-curve conversion remain
 open; indirect frames are not published as right-handed source metadata.
+
+### Original STEP path (OCCT/XDE import retained)
+
+STEP import/display/instance placement still use OCCT/XDE. CAD-IR is the
+identity and display data model, not a STEP parser. Recognition and HLR read
+the original STEP file independently with Haecceity `StepFile`. A cached
+definition-local Part is used for XDE geometries; the direct-open fallback uses
+placed Parts. No STEP round-trip or regenerated analytic geometry is used for
+this path. The original Part is passed unchanged into Quiddity and HLR.
+
+Snapshot v4 publishes three independent OCCT trim witness points per
+non-degenerate edge, alongside the existing face moments/identity evidence.
+The importer retains these as derived geometry metadata. An ordered view of
+the existing CAD-IR arena is built only after unique Face and Edge matches,
+matching face moments, exact upstream edge evaluation at the witness points,
+and source incidence. Original STEP entity/instance IDs are exported in audit
+and dataset reports. Identical ambiguous parts, singular/degenerate topology,
+kernel count differences, missing moments, and failed source/trim identity are
+explicitly refused rather than guessed. Reopen STEP files imported before
+witness metadata was added. Section projection shares the mapped native Part
+in the HLR audit. This is an implementation, not yet a real-dataset acceptance.

@@ -98,7 +98,7 @@ rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> paylo
             if(o!=TopAbs_FORWARD&&o!=TopAbs_REVERSED)throw std::runtime_error("Unsupported topology orientation");
             put(o==TopAbs_FORWARD?0:1);
         };
-        put(3);put(vs.Extent());put(es.Extent());put(fs.Extent());put(ss.Extent());
+        put(4);put(vs.Extent());put(es.Extent());put(fs.Extent());put(ss.Extent());
         for(int i=1;i<=vs.Extent();++i){
             const auto v=TopoDS::Vertex(vs(i));point(BRep_Tool::Pnt(v));put(BRep_Tool::Tolerance(v));
         }
@@ -123,6 +123,8 @@ rust::Vec<double> extract_single_solid_topology(rust::Slice<const uint8_t> paylo
             }
             put(kind);point(o);dir(d);put(p1);put(p2);put(BRep_Tool::Tolerance(e));
             put(first);put(last);dir(x);
+            put(degenerated?0:1);
+            if(!degenerated){BRepAdaptor_Curve witness(e);for(double fraction:{0.25,0.5,0.75})point(witness.Value(first+(last-first)*fraction));}
             TopoDS_Vertex v1,v2;TopExp::Vertices(e,v1,v2);
             if(v1.IsNull()&&v2.IsNull())throw std::runtime_error("Missing edge vertices");
             if(v1.IsNull())v1=v2;

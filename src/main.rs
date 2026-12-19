@@ -15,6 +15,7 @@ mod machining;
 mod drawing_engine;
 mod upstream_hlr;
 mod step_snapshot;
+mod step_upstream;
 mod step_ir_import;
 mod face_alignment;
 mod aag_audit;
@@ -116,9 +117,13 @@ fn project_geometry_views(
     native: Option<&NativeHlrInput>,
     diagnostics: &mut Vec<String>,
     frames:&cad_ir::topology::BRepParameterFrames,
+    mapped:Option<&step_upstream::MappedStep>,
 ) -> Vec<ModelProjectionView> {
     let views = ProjectionView::ALL;
-    let (backend, result) = match upstream_hlr::project_views(brep, unit_scale_to_mm, &views, frames) {
+    let primary=if let Some(mapped)=mapped{
+        upstream_hlr::project_part_views(&mapped.brep,&mapped.part,&views,&[])
+    }else{upstream_hlr::project_views(brep,unit_scale_to_mm,&views,frames)};
+    let (backend, result) = match primary {
         Ok(result) => ("Haecceity", Ok(result)),
         Err(error) => {
             diagnostics.push(format!("Geometry {}：Haecceity HLR 拒绝输入：{error}", geometry_id.0));
@@ -449,15 +454,19 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
                 solid.iter_face().map(|face|face.id()))?;
             verify_native_identity(graph.edges().keys().copied(),&snapshot.edges,
                 solid.iter_edge().map(|edge|edge.id()))?;
-            let recognition=legacy_quiddity::recognize_brep_with_frames(brep,&graph,scale,None,&snapshot.frames)?;
+            let mut engine=step_upstream::StepEngine::open(&path,false)?;
+            let mapped=engine.map(brep,&step_upstream::reference(&snapshot))?;
+            let recognition=legacy_quiddity::recognize_mapped_part(&mapped.brep,&mapped.graph,&mapped.part,scale,
+                vec!["Original Haecceity STEP reader; independently verified source IDs".into()])?;
             let mut export=upstream_evaluation_export(&recognition,gid);
             export["case_id"]=serde_json::json!(id);
             export["source_native_face_bijection"]=serde_json::json!(true);
             export["source_native_edge_bijection"]=serde_json::json!(true);
-            export["evidence_tier"]=serde_json::json!("haecceity-quiddity");
+            export["evidence_tier"]=serde_json::json!("haecceity-original-step-quiddity");
             export["source_format"]=serde_json::json!("Step");
             export["geometry_count"]=serde_json::json!(1);
             export["step_face_signatures"]=serde_json::json!(snapshot.signatures);
+            export["step_source_identity"]=mapped.source_map();
             export["dataset_face_alignment_verified"]=serde_json::json!(false);
             export["diagnostics"]=serde_json::json!(recognition.diagnostics);
             Ok(export)
@@ -2688,6 +2697,13 @@ impl MyCadApp {
                         || diagnostic.code == "step.definition_geometry_unavailable")
                     .map(|diagnostic| format!("CAD-IR STEP 导入：{}", diagnostic.message))
                     .collect();
+                // STEP/XDE stores geometry-local witness records at import. Open
+                // the actual source once; do not reconstruct its UV/trim geometry.
+                let is_step=document.source.source_version.as_deref()==Some("STEP/XDE");
+                let mut step_engine=if is_step{
+                    Some(document.source.source_path.as_deref().ok_or("STEP source path missing".to_string())
+                        .and_then(|p|step_upstream::StepEngine::open(std::path::Path::new(p),true)))
+                }else{None};
                 for (geometry_id, model_indices, unit_scale) in jobs {
                     let Some(geometry) = document.geometries.get(&geometry_id) else {
                         diagnostics.push(format!("Geometry {}：CAD-IR 文档中不存在该几何定义。", geometry_id.0));
@@ -2799,13 +2815,29 @@ impl MyCadApp {
                         Ok(frames)=>frames,
                         Err(error)=>{diagnostics.push(format!("Geometry {}: invalid source parameter metadata: {error}",geometry_id.0));continue;}
                     };
+                    let mapped=if let Some(engine)=&mut step_engine{
+                        let result=match engine{
+                            Ok(engine)=>step_upstream::document_reference(&document,geometry_id)
+                                .and_then(|reference|engine.map(brep,&reference)),
+                            Err(error)=>Err(error.clone()),
+                        };
+                        match result{
+                            Ok(mapped)=>Some(mapped),
+                            Err(error)=>{diagnostics.push(format!("Geometry {}：原版 STEP 身份核验失败：{error}",geometry_id.0));continue;}
+                        }
+                    }else{None};
                     let projection_views = project_geometry_views(
-                        brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,&frames,
+                        brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,&frames,mapped.as_ref(),
                     );
                     // Haecceity consumes the source B-Rep independently of OCCT recovery.
                     // OCCT is retained only for exact projection and picking.
                     Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
-                    match legacy_quiddity::recognize_brep_with_frames(brep,&graph,unit_scale,None,&frames) {
+                    let recognition=match &mapped{
+                        Some(mapped)=>legacy_quiddity::recognize_mapped_part(&mapped.brep,&mapped.graph,&mapped.part,1.0,
+                            vec!["Original Haecceity STEP reader; independently verified source IDs".into()]),
+                        None=>legacy_quiddity::recognize_brep_with_frames(brep,&graph,unit_scale,None,&frames),
+                    };
+                    match recognition {
                         Ok(recognition) => {
                             let projection_view_ids = projection_views.iter()
                                 .map(|projection| projection.view)
@@ -2965,6 +2997,7 @@ impl MyCadApp {
                     if assembly.solids.is_empty() {
                         return Err("STEP 中没有可用的原生 B-Rep Solid".into());
                     }
+                    let mut engine=step_upstream::StepEngine::open(&path,false)?;
                     for (solid_index, (_, solid)) in assembly.solids.into_iter().enumerate() {
                         let solid_result = (|| -> Result<(), String> {
                     let snapshot = step_snapshot::extract(&solid)
@@ -2984,6 +3017,7 @@ impl MyCadApp {
                         solid.iter_edge().map(|edge| edge.id()),
                     ).map_err(|error| format!("Edge 原生身份核验失败：{error}"))?;
 
+                    let mapped=engine.map(brep,&step_upstream::reference(&snapshot))?;
                     let native = NativeHlrInput {
                         solids: vec![solid],
                         shells: Vec::new(),
@@ -2993,10 +3027,11 @@ impl MyCadApp {
                     let mut topo_features = Vec::new();
                     let mut summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
                     let mut projection_views = project_geometry_views(
-                        brep, 1.0, geometry_id, Some(&native), &mut diagnostics,&snapshot.frames,
+                        brep, 1.0, geometry_id, Some(&native), &mut diagnostics,&snapshot.frames,Some(&mapped),
                     );
-                    let recognition = legacy_quiddity::recognize_brep_with_frames(
-                        brep, &graph, 1.0, None,&snapshot.frames,
+                    let recognition = legacy_quiddity::recognize_mapped_part(
+                        &mapped.brep,&mapped.graph,&mapped.part,1.0,
+                        vec!["Original Haecceity STEP reader; independently verified source IDs".into()],
                     );
                     if let Ok(recognition) = &recognition {
                         attach_upstream_annotations(&mut projection_views, &recognition.features);

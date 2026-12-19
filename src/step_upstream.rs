@@ -1,0 +1,264 @@
+//! Original Haecceity STEP reader, with an independent OCCT-to-source identity
+//! proof. No analytic carrier or recognizer is reconstructed from the snapshot.
+use std::{collections::{BTreeMap,BTreeSet},path::Path,rc::Rc};
+use cad_ir::{Document,GeometryId};
+use cad_ir::topology::{BRepTopology,CurveGeometry,SurfaceGeometry,TopologyId};
+use quiddity::kernel::{brep::Part,geom::{self,Curve,Surface},step::{StepFile,Placement},sampling::edge_interval};
+use serde_json::{Value,json};
+use crate::topology::brep_aag::BrepAag;
+
+const NS:&str="drafton.step.identity-witness.v1";
+
+pub(crate) fn reference(snapshot:&crate::step_snapshot::Snapshot)->Value {
+    json!({"faces":snapshot.signatures,"edges":snapshot.edge_witnesses.iter()
+        .map(|(id,points)|json!([id.0,points])).collect::<Vec<_>>()})
+}
+pub(crate) fn store_reference(document:&mut Document,id:GeometryId,reference:Value) {
+    use cad_ir::attributes::{AttributeOwner,AttributeExactness,NativeAttribute,NativeAttributeSet,NativeValue};
+    document.native_attributes.push(NativeAttributeSet{owner:AttributeOwner::Geometry(id),
+        format:document.source.format.clone(),namespace:NS.into(),object_type:None,
+        attributes:vec![NativeAttribute{name:"witness".into(),value:NativeValue::String(reference.to_string()),
+            source:None,exactness:AttributeExactness::Derived}]});
+}
+pub(crate) fn document_reference(document:&Document,id:GeometryId)->Result<Value,String>{
+    use cad_ir::attributes::{AttributeOwner,NativeValue};
+    let mut entries=document.native_attributes.iter().filter(|s|s.owner==AttributeOwner::Geometry(id)&&s.namespace==NS);
+    let set=entries.next().ok_or("STEP identity witness missing; reopen the source file")?;
+    if entries.next().is_some() || set.format!=document.source.format {return Err("duplicate or invalid STEP identity witness".into());}
+    let entry=set.attributes.iter().find(|a|a.name=="witness").ok_or("missing STEP identity witness value")?;
+    let NativeValue::String(value)=&entry.value else{return Err("invalid STEP identity witness type".into());};
+    serde_json::from_str(value).map_err(|e|e.to_string())
+}
+
+#[derive(Clone,Copy)]
+enum Candidate {
+    Local(usize),
+    Placed(usize,Option<Placement>),
+}
+pub(crate) struct StepEngine {
+    file:StepFile,
+    candidates:Vec<Candidate>,
+    cache:BTreeMap<usize,Result<Rc<Part>,String>>,
+}
+pub(crate) struct MappedStep {
+    pub part:Rc<Part>,
+    // Same source entities and IDs, only arena order follows the upstream Part.
+    pub brep:BRepTopology,
+    pub graph:BrepAag,
+}
+impl MappedStep {
+    pub(crate) fn source_map(&self)->Value{
+        json!({"faces":self.brep.faces.iter().enumerate().map(|(i,f)|{
+            let source=self.part.face_source(i);
+            json!({"topology_id":f.id.0,"step_entity":source.map(|s|s.entity),"instance":source.map(|s|s.instance)})
+        }).collect::<Vec<_>>(),"edges":self.brep.edges.iter().enumerate().map(|(i,e)|{
+            let source=self.part.edge_source(i);
+            json!({"topology_id":e.id.0,"step_entity":source.map(|s|s.entity),"instance":source.map(|s|s.instance)})
+        }).collect::<Vec<_>>()})
+    }
+}
+impl StepEngine {
+    pub(crate) fn open(path:&Path,local:bool)->Result<Self,String>{
+        let bytes=quiddity::kernel::step::decode_step_file_bytes(path,std::fs::read(path).map_err(|e|e.to_string())?)
+            .map_err(|e|e.to_string())?;
+        Self::from_bytes(&bytes,local)
+    }
+    fn from_bytes(bytes:&[u8],local:bool)->Result<Self,String>{
+        let file=StepFile::read(bytes).map_err(|e|format!("Haecceity STEP: {e}"))?;
+        let mut candidates=Vec::new();let mut seen=BTreeSet::new();
+        for (i,def) in file.parts.iter().enumerate(){
+            if local {
+                if let Some(first)=def.placements.first(){
+                    if first.instances.len()==1 {candidates.push(Candidate::Local(i));}
+                    else {
+                        for &instance in &first.instances {candidates.push(Candidate::Placed(instance,Some(first.placement)));}
+                    }
+                }
+            }else{
+                for placement in &def.placements {for &instance in &placement.instances{
+                    if seen.insert(instance){candidates.push(Candidate::Placed(instance,None));}
+                }}
+            }
+        }
+        if candidates.is_empty(){return Err("Haecceity STEP contains no selectable bodies".into());}
+        Ok(Self{file,candidates,cache:BTreeMap::new()})
+    }
+    fn load(&mut self,i:usize)->Result<Rc<Part>,String>{
+        if let Some(result)=self.cache.get(&i){return result.clone();}
+        let result=(||{
+            let part=match self.candidates[i] {
+                Candidate::Local(index)=>self.file.part(index).map_err(|e|e.to_string())?,
+                Candidate::Placed(instance,placement)=>{
+                    let p=self.file.placed(&[instance]).map_err(|e|e.to_string())?;
+                    if let Some(at)=placement{
+                        // Inverse rigid placement; transformed() checks orthogonality
+                        // and refuses reflections/scaling instead of guessing.
+                        let mut inv=[[0.;4];3];
+                        for i in 0..3{
+                            for j in 0..3{inv[i][j]=at[j][i];}
+                            inv[i][3]=-(0..3).map(|j|inv[i][j]*at[j][3]).sum::<f64>();
+                        }
+                        p.transformed(&inv).map_err(|e|e.to_string())?
+                    }else{p}
+                }
+            };
+            if part.solids.len()!=1{return Err("STEP candidate is not exactly one solid".into());}
+            if !part.unresolved_faces().is_empty()||!part.unresolved_edges().is_empty(){
+                return Err(format!("unresolved STEP entities: faces {:?}, edges {:?}",part.unresolved_faces(),part.unresolved_edges()));
+            }
+            Ok(Rc::new(part))
+        })();
+        self.cache.insert(i,result.clone());result
+    }
+    pub(crate) fn map(&mut self,brep:&BRepTopology,reference:&Value)->Result<MappedStep,String>{
+        let mut hits=Vec::new();let mut rejects=Vec::new();
+        for i in 0..self.candidates.len(){
+            if let Candidate::Local(index)=self.candidates[i]{
+                let def=&self.file.parts[index];
+                if def.faces.len()!=brep.faces.len()||def.edges.len()!=brep.edges.len(){continue;}
+            }
+            match self.load(i).and_then(|part|align(brep,reference,part)){
+                Ok(mapped)=>hits.push(mapped),
+                Err(error)=>{if rejects.len()<4{rejects.push(error);}}
+            }
+            if hits.len()>1{return Err("multiple STEP bodies have the same identity evidence; refusing arbitrary assignment".into());}
+        }
+        hits.pop().ok_or_else(||format!("no independently aligned Haecceity STEP body: {}",rejects.join("; ")))
+    }
+}
+
+fn surface_matches(s:&SurfaceGeometry,t:&Surface)->bool{
+    matches!((s,t),
+        (SurfaceGeometry::Plane{..},Surface::Plane{..})|
+        (SurfaceGeometry::Cylinder{..},Surface::Cylinder{..})|
+        (SurfaceGeometry::Cone{..},Surface::Cone{..})|
+        (SurfaceGeometry::Sphere{..},Surface::Sphere{..})|
+        (SurfaceGeometry::Torus{..},Surface::Torus{..})|
+        (SurfaceGeometry::BSpline(_),Surface::Freeform{..})|
+        (SurfaceGeometry::Other{..},_))
+}
+fn curve_matches(s:&CurveGeometry,t:&Curve)->bool{
+    matches!((s,t),(CurveGeometry::Line{..},Curve::Line{..})|
+        (CurveGeometry::Circle{..},Curve::Circle{..})|
+        (CurveGeometry::Ellipse{..},Curve::Ellipse{..})|
+        (CurveGeometry::BSpline(_),Curve::Nurbs(_))|
+        (CurveGeometry::Other{..},_))
+}
+fn xyz(v:&Value)->Option<[f64;3]>{
+    let a=v.as_array()?;if a.len()!=3{return None;}
+    let p=[a[0].as_f64()?,a[1].as_f64()?,a[2].as_f64()?];
+    p.iter().all(|x|x.is_finite()).then_some(p)
+}
+fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,String>{
+    if part.faces.len()!=brep.faces.len()||part.edges.len()!=brep.edges.len(){return Err("STEP topology counts differ".into());}
+    if (0..part.faces.len()).any(|i|part.face_source(i).is_none()) ||
+        (0..part.edges.len()).any(|i|part.edge_source(i).is_none()){
+        return Err("original STEP source entities missing".into());
+    }
+    let graph=BrepAag::build(brep)?;
+    let rows=reference["faces"].as_array().ok_or("missing independent face witnesses")?;
+    let witnesses=reference["edges"].as_array().ok_or("missing independent edge witnesses")?;
+    if rows.len()!=brep.faces.len()||witnesses.len()!=brep.edges.len(){return Err("incomplete STEP reference witnesses".into());}
+    let mut rows_by_id=BTreeMap::new();
+    for row in rows{
+        let id=TopologyId(row["face_id"].as_u64().ok_or("invalid witness Face ID")?);
+        if rows_by_id.insert(id,row).is_some(){return Err("duplicate witness Face ID".into());}
+    }
+    let mut edge_points=BTreeMap::new();
+    for row in witnesses{
+        let pair=row.as_array().filter(|p|p.len()==2).ok_or("invalid edge witness row")?;
+        let id=TopologyId(pair[0].as_u64().ok_or("invalid witness Edge ID")?);
+        let points=pair[1].as_array().ok_or("missing edge witness points")?.iter().map(|p|xyz(p).ok_or("invalid witness point")).collect::<Result<Vec<_>,_>>()?;
+        if edge_points.insert(id,points).is_some(){return Err("duplicate witness Edge ID".into());}
+    }
+    let moments=(0..part.faces.len()).map(|i|part.face_moments(i).ok_or_else(||format!("Haecceity face {i} has no certified moments"))).collect::<Result<Vec<_>,_>>()?;
+    let mut faces=Vec::new();let mut used=BTreeSet::new();
+    for (i,f) in part.faces.iter().enumerate(){
+        let m=&moments[i];let count=part.face_edges(i).len();
+        let matches:Vec<_>=brep.faces.iter().filter(|source|{
+            let Some(row)=rows_by_id.get(&source.id)else{return false;};
+            let Some(area)=row["area_mm2"].as_f64()else{return false;};
+            let Some(center)=xyz(&row["center_mm"])else{return false;};
+            let tol=(source.tolerance*8.).max(1e-5);
+            surface_matches(&source.surface,&f.surface)&&graph.face_edges(source.id).len()==count&&
+            (m.area-area).abs()<=area.abs()*1e-6+tol*tol&&geom::dist(m.centroid,center)<=tol
+        }).collect();
+        if matches.len()!=1{return Err(format!("STEP face {i} identity ambiguous or missing ({} candidates)",matches.len()));}
+        let source=matches[0];
+        if !used.insert(source.id){return Err("duplicate mapped source Face".into());}
+        faces.push((*source).clone());
+    }
+    let vertices:BTreeMap<_,_>=brep.vertices.iter().map(|v|(v.id,v.point.0)).collect();
+    let mut edges=Vec::new();used.clear();
+    for (i,e) in part.edges.iter().enumerate(){
+        let incident:BTreeSet<_>=part.edge_faces()[i].iter().map(|&f|faces[f].id).collect();
+        let hits:Vec<_>=brep.edges.iter().filter(|source|{
+            let Some(points)=edge_points.get(&source.id)else{return false;};
+            let Some(p)=source.vertices.first().and_then(|id|vertices.get(id))else{return false;};
+            let Some(q)=source.vertices.last().and_then(|id|vertices.get(id))else{return false;};
+            let tol=(source.tolerance*8.).max(1e-5);
+            let near=|p,q|geom::dist(p,q)<=tol;
+            if !curve_matches(&source.curve,&e.curve)||e.is_closed()!=source.is_closed
+                ||graph.edge_faces(source.id).iter().copied().collect::<BTreeSet<_>>()!=incident
+                || !(near(*p,e.start)&&near(*q,e.end)||near(*p,e.end)&&near(*q,e.start)){return false;}
+            // Degenerate source has no 3D witness; refuse rather than assuming a
+            // non-degenerate edge with coincident vertices is the same curve.
+            if points.len()!=3{return false;}
+            let (a,b)=edge_interval(&e.curve,e.start,e.end,e.same_sense,e.is_closed());
+            let (lo,hi)=(a.min(b),a.max(b));
+            points.iter().all(|p|{
+                let t=e.curve.parameter(*p);
+                let in_trim=|t:f64| t.is_finite()&&t>=lo-1e-6&&t<=hi+1e-6&&near(*p,e.curve.value(t));
+                in_trim(t)||e.curve.period().is_some_and(|period|{
+                    let t=lo+(t-lo).rem_euclid(period);
+                    in_trim(t)||in_trim(t-period)||in_trim(t+period)
+                })
+            })
+        }).collect();
+        if hits.len()!=1{return Err(format!("STEP edge {i} identity ambiguous or missing ({} candidates)",hits.len()));}
+        if !used.insert(hits[0].id){return Err("duplicate mapped source Edge".into());}
+        edges.push((*hits[0]).clone());
+    }
+    let mut ordered=brep.clone();ordered.faces=faces;ordered.edges=edges;
+    let graph=BrepAag::build(&ordered)?;
+    // Verify every source incidence against the now-ordered original Part.
+    for (i,e) in ordered.edges.iter().enumerate(){
+        let actual:BTreeSet<_>=part.edge_faces()[i].iter().map(|&j|ordered.faces[j].id).collect();
+        if actual!=graph.edge_faces(e.id).iter().copied().collect(){return Err("STEP mapped incidence mismatch".into());}
+    }
+    Ok(MappedStep{part,brep:ordered,graph})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadrum::{DVec3,Solid};
+    use crate::machining::legacy_quiddity::ProjectionView;
+    fn exercise(solid:Solid){
+        let mut bytes=Vec::new();
+        Solid::write_step([&solid],&mut bytes,cadrum::Step::default()).expect("write original STEP fixture");
+        // Take the independent OCCT snapshot from the very STEP file the upstream reader consumes.
+        let assembly=Solid::read_step_assembly(&mut std::io::Cursor::new(&bytes)).expect("OCCT STEP");
+        let snapshot=crate::step_snapshot::extract(&assembly.solids[0].1).expect("OCCT identity reference");
+        let mut shuffled=snapshot.brep.clone();shuffled.faces.reverse();shuffled.edges.reverse();
+        let mut engine=StepEngine::from_bytes(&bytes,false).expect("original STEP");
+        let mapped=engine.map(&shuffled,&reference(&snapshot)).expect("non-ordinal identity map");
+        assert_eq!(mapped.brep.faces.len(),snapshot.brep.faces.len());
+        assert!(mapped.source_map()["faces"].as_array().unwrap().iter().all(|r|r["step_entity"].is_u64()));
+        let views=crate::upstream_hlr::project_part_views(&mapped.brep,&mapped.part,&ProjectionView::ALL,&[]).unwrap();
+        assert_eq!(views.len(),4);
+        let recognition=crate::machining::legacy_quiddity::recognize_mapped_part(
+            &mapped.brep,&mapped.graph,&mapped.part,1.0,vec![]).unwrap();
+        assert_eq!(recognition.recognizer_failure_count,0,"{:?}",recognition.diagnostics);
+        let mut bad=reference(&snapshot);bad["edges"][0][1]=json!([]);
+        assert!(engine.map(&shuffled,&bad).is_err());
+    }
+    #[test]
+    fn step_cube_original_reader_to_recognition_and_hlr(){
+        exercise(Solid::cube(DVec3::ZERO,DVec3::new(3.,5.,8.)));
+    }
+    #[test]
+    fn step_cylinder_original_reader_with_periodic_seam(){
+        exercise(Solid::cylinder(4.,DVec3::new(0.,0.,12.)));
+    }
+}

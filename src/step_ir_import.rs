@@ -89,6 +89,7 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
             snapshot_count += 1;
             match snapshot_result {
                 Ok(snapshot) => {
+                    let identity_reference=crate::step_upstream::reference(&snapshot);
                     // Keep the exact CAD-IR topology and a display mesh together.
                     // Triangle face IDs are mapped through the verified native-face
                     // bijection from this same local Definition solid.
@@ -137,6 +138,7 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                     });
                     let frame_attributes=snapshot.frames.to_attributes(geometry_id,document.source.format.clone());
                     if !frame_attributes.attributes.is_empty(){document.native_attributes.push(frame_attributes);}
+                    crate::step_upstream::store_reference(&mut document,geometry_id,identity_reference);
                     product.geometries.push(geometry_id);
                 }
                 Err(error) => {
