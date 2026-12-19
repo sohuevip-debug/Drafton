@@ -978,7 +978,8 @@ fn source_wire_cycle(b:&BRepTopology,g:&BrepAag,edges:&[TopologyId])->bool{
         let Some(e)=g.edge(b,id)else{return false;};
         if !unique.insert(id)||e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]{return false;}
         let a=e.vertices[0];let c=e.vertices[1];
-        if g.vertex(b,a).is_none()||g.vertex(b,c).is_none(){return false;}
+        if !e.range.start.is_finite()||!e.range.end.is_finite()||e.range.start==e.range.end{return false;}
+        if [a,c].iter().any(|&id|g.vertex(b,id).is_none_or(|v|v.point.0.iter().any(|x|!x.is_finite()))){return false;}
         graph.entry(a).or_default().push(c);graph.entry(c).or_default().push(a);
     }
     if graph.len()!=edges.len()||graph.values().any(|n|n.len()!=2||n[0]==n[1]){return false;}
