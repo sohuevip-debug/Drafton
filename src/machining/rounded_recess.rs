@@ -51,8 +51,9 @@ fn half_circle(b:&BRepTopology,g:&BrepAag,id:TopologyId,axis:[f64;3],t:f64)->Opt
 }
 fn outer_edge(b:&BRepTopology,g:&BrepAag,face:TopologyId,edge:TopologyId)->bool{
     let Some(f)=g.face(b,face)else{return false;};
-    f.wires.iter().enumerate().any(|(i,w)|f.wire_roles.get(i)==Some(&WireRole::Outer)&&
-        g.wire(b,*w).is_some_and(|w|w.is_closed&&w.edges.contains(&edge)))
+    if !g.nodes().get(&face).is_some_and(|n|n.trim.has_one_closed_outer()){return false;}
+    f.wires.iter().enumerate().filter(|(i,w)|f.wire_roles.get(*i)==Some(&WireRole::Outer)&&
+        g.wire(b,**w).is_some_and(|w|w.is_closed&&w.edges.iter().filter(|&&e|e==edge).count()==1)).count()==1
 }
 fn same_vertices(a:[TopologyId;2],b:[TopologyId;2])->bool{a==b||a==[b[1],b[0]]}
 fn at_end(b:&BRepTopology,g:&BrepAag,edge:TopologyId,o:[f64;3],axis:[f64;3],z:f64,t:f64)->Option<TopologyId>{
