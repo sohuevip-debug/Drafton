@@ -410,12 +410,17 @@ impl BrepAag {
         }
         let coedges:HashMap<_,_>=brep.coedges.iter().map(|e|(e.id,e)).collect();
         let mut loops=BTreeMap::<TopologyId,Vec<TopologyId>>::new();
+        // Explicit coedge senses already describe face-relative traversal
+        // (CAD-IR shell_orientation_report); do not apply face sense again.
+        let mut explicit_senses=BTreeMap::<TopologyId,Vec<cad_ir::topology::Orientation>>::new();
         for boundary in &brep.loops{
             if !nodes.contains_key(&boundary.face){return Err("Loop face missing".into());}
             nodes.get_mut(&boundary.face).ok_or("Loop face missing")?.trim.add(boundary.role,boundary.is_closed);
             let ids=loops.entry(boundary.face).or_default();
             for coedge_id in &boundary.coedges{
-                ids.push(coedges.get(coedge_id).ok_or("Loop coedge missing")?.edge);
+                let coedge=coedges.get(coedge_id).ok_or("Loop coedge missing")?;
+                ids.push(coedge.edge);
+                explicit_senses.entry(coedge.edge).or_default().push(coedge.orientation);
             }
         }
         let mut edges:BTreeMap<_,_>=brep.edges.iter().map(|e|{
@@ -478,6 +483,13 @@ impl BrepAag {
                 []=>EdgeTopology::Unreferenced,
                 _ if attr.faces.len()>2||attr.uses.values().any(|&count|count>2)=>EdgeTopology::NonManifold,
                 _ if ambiguous.contains(&edge)||attr.uses.len()!=attr.faces.len()=>EdgeTopology::Ambiguous,
+                // If two actual source uses are present, require opposite
+                // senses for either a seam or a manifold shared edge. Legacy
+                // membership-only wires cannot prove or disprove direction.
+                _ if explicit_senses.get(&edge).is_some_and(|senses|{
+                    use cad_ir::topology::Orientation::{Forward,Reversed};
+                    senses.len()==2&&!matches!(senses.as_slice(),[Forward,Reversed]|[Reversed,Forward])
+                })=>EdgeTopology::Ambiguous,
                 [f] if attr.uses.get(f)==Some(&2)&&nodes[f].periodic.iter().any(|&v|v)=>EdgeTopology::Seam,
                 [f] if attr.uses.get(f)!=Some(&1)=>EdgeTopology::Ambiguous,
                 [_]=>EdgeTopology::Boundary,
@@ -853,6 +865,36 @@ mod tests{
         assert_eq!(graph.subgraph_components(&allowed),vec![vec![TopologyId(2)],vec![TopologyId(3)],vec![TopologyId(4)]]);
         assert_eq!(graph.pairs().len(),1);
     }
+    #[test]
+    fn explicit_same_sense_shared_edges_and_seams_are_not_certified(){
+        let mut brep=fixture();
+        // Keep edge membership and multiplicity identical to the legacy
+        // wires, but introduce independent direction faults on edge 10 and 12.
+        for (face,uses) in [
+            (1,vec![(10,Orientation::Forward),(11,Orientation::Forward),(12,Orientation::Forward),
+                (12,Orientation::Forward),(13,Orientation::Forward),(15,Orientation::Forward)]),
+            (2,vec![(10,Orientation::Forward),(11,Orientation::Reversed),(15,Orientation::Reversed)]),
+        ]{
+            let mut ids=Vec::new();
+            for (edge,orientation) in uses{
+                let id=TopologyId(100+brep.coedges.len() as u64);
+                ids.push(id);
+                brep.coedges.push(BRepCoedge{id,edge:TopologyId(edge),orientation,pcurve_indices:vec![]});
+            }
+            brep.loops.push(BRepLoop{id:TopologyId(200+face),face:TopologyId(face),role:WireRole::Outer,coedges:ids,is_closed:false});
+        }
+        // Reversing a Face must not compose its explicit coedges a second time.
+        brep.faces[1].orientation=Orientation::Reversed;
+        let mut graph=BrepAag::index(&brep).unwrap();
+        assert_eq!(graph.edges()[&TopologyId(10)].topology,EdgeTopology::Ambiguous);
+        assert_eq!(graph.edges()[&TopologyId(12)].topology,EdgeTopology::Ambiguous);
+        assert_eq!(graph.edges()[&TopologyId(11)].topology,EdgeTopology::Manifold);
+        assert_eq!(graph.shared_edges(TopologyId(1),TopologyId(2)),&[TopologyId(11)]);
+        graph.set_dihedrals(&BTreeMap::from([(TopologyId(10),EdgeAdjacencyKind::Convex),(TopologyId(11),EdgeAdjacencyKind::Concave)]),DihedralSource::Occt);
+        assert!(!graph.dihedrals().contains_key(&TopologyId(10)));
+        assert_eq!(graph.pair_kind(TopologyId(1),TopologyId(2)),EdgeAdjacencyKind::Concave);
+    }
+
     #[test]
     fn explicit_coedges_take_precedence_over_compatibility_wire_counts(){
         let mut brep=fixture();
