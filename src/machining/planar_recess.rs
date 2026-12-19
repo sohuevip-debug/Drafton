@@ -2153,7 +2153,7 @@ fn multilevel_step_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->V
     for &cap in g.nodes().keys(){
         let Some(p)=orthogonal_prism(b,g,cap)else{continue;};
         let n=p.verts.len();let t=p.tol;let levels=(n-2)/2;
-        if levels<3{continue;}
+        if levels<3||!scale.is_finite()||scale<=0.0||!t.is_finite()||t<=0.0{continue;}
         for base in 0..n{
             let at=|i:usize|(base+i)%n;
             let len=|i:usize|norm(sub(p.verts[(i+1)%n],p.verts[i]));
