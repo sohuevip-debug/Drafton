@@ -1,10 +1,7 @@
 name: Drafton Windows x64 Build
 
 on:
-  # One-time main validation for the HLR migration.
-  push:
-    branches: [main]
-    paths: [".github/workflows/windows-build.yml"]
+  # Manual validation only; do not launch a build when this workflow changes.
   workflow_dispatch:
     inputs:
       build_reason:
