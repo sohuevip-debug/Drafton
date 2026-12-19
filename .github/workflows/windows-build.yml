@@ -1,10 +1,7 @@
 name: Drafton Windows x64 Build
 
 on:
-  # One-time Windows Release validation for the original STEP adapter.
-  push:
-    branches: [main]
-    paths: [".github/workflows/windows-build.yml"]
+  # Manual validation only; do not launch a build when this workflow changes.
   workflow_dispatch:
     inputs:
       build_reason:
