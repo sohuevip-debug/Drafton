@@ -323,7 +323,7 @@ fn polygon_outer_impl(b:&BRepTopology,g:&BrepAag,floor:TopologyId,raised:bool,wi
             dot(p.normal,dirs[i]).abs()>1e-6{return None;}
         walls.push(wall);
     }
-    if walls.iter().copied().collect::<BTreeSet<_>>().len()!=count{return None;}
+    if walls.contains(&floor)||walls.iter().copied().collect::<BTreeSet<_>>().len()!=count{return None;}
     let first=rectangle(b,g,walls[0],verts[0],[dirs[0],f.normal],t)?;
     let z=if near(first.bounds[1][0],0.,t)&&first.bounds[1][1]>100.*t{f.normal}
         else if near(first.bounds[1][1],0.,t)&&first.bounds[1][0]< -100.*t{f.normal.map(|x|-x)}else{return None;};
