@@ -27,7 +27,7 @@ fn mul(a:[f64;3],v:f64)->[f64;3]{a.map(|x|x*v)}
 fn dot(a:[f64;3],b:[f64;3])->f64{a.iter().zip(b).map(|(x,y)|x*y).sum()}
 fn cross(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
 fn norm(a:[f64;3])->f64{a[0].hypot(a[1]).hypot(a[2])}
-fn unit(a:[f64;3])->Option<[f64;3]>{let n=norm(a);(n.is_finite()&&n>0.0).then(||mul(a,1.0/n))}
+fn unit(a:[f64;3])->Option<[f64;3]>{let n=norm(a);(n.is_finite()&&n>0.0).then(||a.map(|v|v/n))}
 fn scalar(v:&Value,k:&str)->Option<f64>{v.get(k)?.as_f64().filter(|x|x.is_finite()&&*x>0.0)}
 fn vector(v:&Value,k:&str)->Option<[f64;3]>{let a=v.get(k)?.as_array()?;if a.len()!=3{return None;}let r=[a[0].as_f64()?,a[1].as_f64()?,a[2].as_f64()?];r.iter().all(|x|x.is_finite()).then_some(r)}
 fn parallel(a:[f64;3],b:[f64;3])->bool{(dot(a,b).abs()-1.0).abs()<=1e-8}
