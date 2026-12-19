@@ -45,3 +45,18 @@ Haecceity midpoint section. The section API is exposed to the audit path,
 not yet a drawing-menu command. A comparison being available does not imply
 accuracy. No automatic retirement of OCCT HLR is permitted until the Windows
 Release tests and real-model visual/identity/section comparisons pass.
+
+### Source-exact parameter metadata
+
+Recognition and HLR now share the geometry-local CAD-IR `BRepParameterFrames`.
+Source-certified analytic x/z axes and conical reference radius are passed to
+Haecceity instead of being inferred from manufacturing features. Ellipses
+require a source major-axis direction. Conic trim intervals are checked against
+the actual upstream endpoint inversion before recognition. Only complete,
+source-frame-aligned linear UV branches with endpoint/interior checks are
+passed to Haecceity's p-curve sizing API; unsupported nonlinear branches remain
+explicitly unattached, not approximated as lines. The STEP native snapshot v3
+carries conic x axes and analytic surface frames/reference radii, and the STEP
+document preserves them as geometry-local metadata. Legacy v2 snapshot fixtures
+remain readable. Periodic NURBS and general exact 2D p-curve conversion remain
+open; indirect frames are not published as right-handed source metadata.

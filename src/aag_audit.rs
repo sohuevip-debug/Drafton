@@ -61,7 +61,7 @@ fn failure(id: u64, reason: String) -> Value {
 }
 
 /// Report both kernels without treating a fallback as a passing Haecceity result.
-fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrInput>) -> Value {
+fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrInput>,frames:&BRepParameterFrames) -> Value {
     use crate::machining::legacy_quiddity::{BRepProjectedCurve, ProjectionView};
     use std::time::Instant;
     let Some(scale)=scale.filter(|v|v.is_finite() && *v>0.0) else {
@@ -84,7 +84,7 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
     }
     let views=ProjectionView::ALL;
     let start=Instant::now();
-    let upstream=crate::upstream_hlr::project_views(brep,scale,&views);
+    let upstream=crate::upstream_hlr::project_views(brep,scale,&views,frames);
     let upstream_ms=start.elapsed().as_secs_f64()*1000.0;
     let start=Instant::now();
     let occt=crate::drawing_engine::project_occt_views_with_source(&native.solids,&native.shells,
@@ -107,7 +107,7 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
     for v in &brep.vertices {lo=lo.min(v.point.0[1]);hi=hi.max(v.point.0[1]);}
     let section=if lo.is_finite() && hi.is_finite() && hi>lo {
         match crate::upstream_hlr::project_section(brep,scale,ProjectionView::Front,
-            [0.,lo+(hi-lo)*0.5,0.],[0.,-1.,0.]) {
+            [0.,lo+(hi-lo)*0.5,0.],[0.,-1.,0.],frames) {
             Ok((curves,contours))=>json!({"status":"available","projection":stats(&curves),"contour_count":contours.len()}),
             Err(e)=>json!({"status":"failed","error":e}),
         }
@@ -117,7 +117,7 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
 }
 
 fn geometry(
-    id: GeometryId, brep: &BRepTopology, scale: Option<f64>, compare_projection: bool,
+    id: GeometryId, brep: &BRepTopology, scale: Option<f64>, compare_projection: bool, frames:&BRepParameterFrames,
     get_native: impl FnOnce() -> Result<NativeHlrInput, String>,
 ) -> Value {
     let (mut graph, isolation_report) = match BrepAag::build_isolated_components(brep) {
@@ -189,7 +189,7 @@ fn geometry(
     }
 
     let recognition = scale.filter(|v| v.is_finite() && *v > 0.0).and_then(|scale| {
-        match legacy_quiddity::recognize_brep_with_aag(brep,&graph,scale,None) {
+        match legacy_quiddity::recognize_brep_with_frames(brep,&graph,scale,None,frames) {
             Ok(result) => { diagnostics.extend(result.diagnostics.iter().cloned()); Some(result) },
             Err(error) => { diagnostics.push(error); None }
         }
@@ -231,7 +231,7 @@ fn geometry(
     });
     json!({
         "geometry_id": id.0, "structure_pass": true, "native_identity_verified": native.is_some(),
-        "hlr_comparison": if compare_projection { compare_hlr(brep,scale,native.as_ref()) } else { Value::Null },
+        "hlr_comparison": if compare_projection { compare_hlr(brep,scale,native.as_ref(),frames) } else { Value::Null },
         "native_adjacency_complete": native_complete,
         "faces": source_face_ids, "edges": source_edge_ids,
         "native_face_identity_session_only": native_face_pairs,
@@ -274,7 +274,7 @@ fn audit_case(path: &Path, compare_projection:bool) -> Result<Vec<Value>, String
                 let id = GeometryId(next_id);
                 next_id += 1;
                 let mut row = match crate::step_snapshot::extract(solid) {
-                    Ok(snapshot) => geometry(id, &snapshot.brep, Some(1.0), compare_projection, || Ok(NativeHlrInput {
+                    Ok(snapshot) => geometry(id, &snapshot.brep, Some(1.0), compare_projection, &snapshot.frames, || Ok(NativeHlrInput {
                         solids: vec![solid.shallow()], shells: vec![],
                         occt_face_ids: snapshot.faces.clone(), occt_edge_ids: snapshot.edges.clone(),
                     })),
@@ -302,7 +302,8 @@ fn audit_case(path: &Path, compare_projection:bool) -> Result<Vec<Value>, String
         let (GeometryData::BRep(brep) | GeometryData::Hybrid { brep, .. }) = &source.data else {
             return failure(id.0, "no exact B-Rep; mesh/faceted recognition prohibited".into());
         };
-        geometry(id, brep, scale, compare_projection, || recover(&document, id, brep))
+        let frames=match BRepParameterFrames::from_document(&document,id) {Ok(f)=>f,Err(error)=>return failure(id.0,error)};
+        geometry(id, brep, scale, compare_projection, &frames, || recover(&document, id, brep))
     }).collect())
 }
 

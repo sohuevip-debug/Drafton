@@ -8,6 +8,7 @@ use crate::topology::brep_aag::BrepAag;
 type R<T>=Result<T,String>;
 pub struct Snapshot{
     pub brep:BRepTopology,
+    pub frames:BRepParameterFrames,
     pub faces:HashMap<TopologyId,u64>,
     pub edges:HashMap<TopologyId,u64>,
     pub signatures:Vec<serde_json::Value>,
@@ -34,9 +35,16 @@ const SHELL_BASE:u64=5_000_000_000;
 const SOLID:TopologyId=TopologyId(6_000_000_001);
 #[derive(Clone)]
 struct FaceSignature{area:f64,center:[f64;3],source_u_periodic:bool,source_v_periodic:bool}
+#[cfg(test)]
 fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
+    let (brep,sigs,_)=read_with_frames(raw)?;
+    Ok((brep,sigs))
+}
+fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParameterFrames)>{
     let mut r=Reader{v:raw,i:0};
-    if r.n(2)?!=2{return Err("unsupported topology snapshot version".into());}
+    let version=r.n(3)?;
+    if version!=2&&version!=3{return Err("unsupported topology snapshot version".into());}
+    let mut frames=BRepParameterFrames::default();
     let nv=r.n(1_000_000)?;let ne=r.n(1_000_000)?;let nf=r.n(1_000_000)?;let ns=r.n(100_000)?;
     if nv==0||ne==0||nf==0||ns==0{return Err("empty topology".into());}
     let mut b=BRepTopology{vertices:Vec::new(),edges:Vec::new(),wires:Vec::new(),faces:Vec::new(),
@@ -51,15 +59,19 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
         let kind=r.n(4)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
         let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;
         let range=ParameterRange{start:r.f()?,end:r.f()?};
+        let x=if version==3{Some(Direction3(r.p()?))}else{None};
         let (u,v)=(r.n(nv)?,r.n(nv)?);
         if u==0||v==0||tolerance<0.||range.end<=range.start{return Err("invalid edge trim".into());}
         let curve=match kind{
             1=>CurveGeometry::Line{origin:o,direction:a},
-            2 if p1>0.=>CurveGeometry::Circle{center:o,axis:a,radius:p1, ref_dir: None},
+            2 if p1>0.=>CurveGeometry::Circle{center:o,axis:a,radius:p1, ref_dir: x},
             3 if p1>=p2&&p2>0.=>CurveGeometry::Ellipse{center:o,axis:a,major_radius:p1,minor_radius:p2},
             4=>CurveGeometry::Other{type_name:"OCCT non-analytic curve".into()},
             _=>return Err("invalid edge carrier".into())
         };
+        if matches!(kind,2|3) {
+            if let Some(x)=x {frames.curves.insert(id(EDGE,i),ParameterFrame3{x,z:a});}
+        }
         let mut vertices=vec![id(VERT,u)];if u!=v{vertices.push(id(VERT,v));}
         b.edges.push(BRepEdge{id:id(EDGE,i),vertices,curve,range,orientation:Orientation::Forward,
             tolerance,is_closed:u==v});
@@ -72,6 +84,10 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
         if shell_index==0{return Err("face references unknown shell".into());}
         let kind=r.n(6)?;let o=Point3(r.p()?);let a=Direction3(r.p()?);
         let p1=r.f()?;let p2=r.f()?;let tolerance=r.f()?;let orientation=r.orientation()?;
+        let frame=if version==3{let x=Direction3(r.p()?);let direct=r.flag()?;
+            // The current metadata format has no handedness flag. Do not publish
+            // an invented right-handed frame for an indirect source carrier.
+            direct.then_some(ParameterFrame3{x,z:a})}else{None};
         let u_periodic=r.flag()?;let v_periodic=r.flag()?;
         let source_u_periodic=u_periodic;let source_v_periodic=v_periodic;
         let area=r.f()?;let center=r.p()?;
@@ -105,6 +121,8 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
         }
         if roles.iter().filter(|&&r|r==WireRole::Outer).count()!=1{return Err("ambiguous face outer wire".into());}
         let face_id=id(FACE,i);
+        if kind<=5 {if let Some(frame)=frame{frames.surfaces.insert(face_id,frame);}}
+        if kind==3&&version==3{if p2<0.0{return Err("negative cone radius".into());}frames.cone_reference_radii.insert(face_id,p2);}
         shell_faces[shell_index-1].push(face_id);
         // CAD-IR only accepts periodic flags when the carrier exposes a known
         // parameterization. OCCT's non-analytic bucket also contains periodic
@@ -121,7 +139,8 @@ fn read(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>)>{
         b.shells.push(BRepShell{id:id(SHELL_BASE,index+1),faces,is_closed:shell_closed[index]});
     }
     b.solids.push(BRepSolid{id:SOLID,shells:b.shells.iter().map(|shell|shell.id).collect()});
-    Ok((b,signatures))
+    frames.validate_for(&b)?;
+    Ok((b,signatures,frames))
 }
 fn distance(a:[f64;3],b:[f64;3])->f64{(a[0]-b[0]).hypot(a[1]-b[1]).hypot(a[2]-b[2])}
 fn unique<T:Copy>(mut items:impl Iterator<Item=T>)->R<T>{
@@ -131,7 +150,7 @@ fn unique<T:Copy>(mut items:impl Iterator<Item=T>)->R<T>{
 pub fn extract(solid:&Solid)->R<Snapshot>{
     let mut payload=Vec::new();
     Solid::write_brep([solid],&mut payload).map_err(|e|format!("native snapshot write: {e:?}"))?;
-    let (brep,sig)=read(&occt_topology::extract_single_solid_topology(&payload)?)?;
+    let (brep,sig,frames)=read_with_frames(&occt_topology::extract_single_solid_topology(&payload)?)?;
     let graph=BrepAag::build(&brep)?;
     let native_faces:Vec<_>=solid.iter_face().collect();
     let native_edges:Vec<_>=solid.iter_edge().collect();
@@ -221,7 +240,7 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
             "neighbours":neighbours.into_iter().map(|(id,n)|serde_json::json!([id,n])).collect::<Vec<_>>(),
             "edge_ids":graph.face_edges(f.id).iter().map(|e|e.0).collect::<Vec<_>>() })
     }).collect();
-    Ok(Snapshot{brep,faces,edges,signatures})
+    Ok(Snapshot{brep,frames,faces,edges,signatures})
 }
 #[cfg(test)]
 mod tests{
@@ -236,6 +255,8 @@ mod tests{
         assert_eq!(snapshot.brep.shells.len(),1);assert_eq!(snapshot.brep.solids[0].shells.len(),1);
         assert!(snapshot.brep.wires.iter().all(|w|w.is_closed&&w.edge_uses.len()==4));
         assert_eq!(snapshot.signatures.len(),6);
+        assert_eq!(snapshot.frames.surfaces.len(),6);
+        snapshot.frames.validate_for(&snapshot.brep).unwrap();
     }
     #[test]
     fn non_analytic_surface_and_curve_keep_topology_entities() {

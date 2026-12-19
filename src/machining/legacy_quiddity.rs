@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use cad_ir::topology::{
-    BRepCoedge, BRepFace, BRepLoop, BRepTopology, BRepWire, CurveGeometry, Orientation, Point3, SurfaceGeometry, TopologyId,
+    BRepCoedge, BRepFace, BRepLoop, BRepParameterFrames, BRepTopology, BRepWire, Curve2D, CurveGeometry, Orientation, ParameterFrame3, Point3, SurfaceGeometry, TopologyId,
 };
 use serde_json::Value;
 
-use quiddity::kernel::brep::{Arc as BrepArc, Edge, Face, Loop, Part, Solid};
+use quiddity::kernel::brep::{Arc as BrepArc, Edge, Face, Loop, Part, Pcurve, Solid};
 use quiddity::kernel::geom::{self, Curve, Frame, Surface};
 use quiddity::kernel::nurbs::{NurbsCurve, NurbsSurface};
 use quiddity::kernel::sampling::sample_edge;
@@ -611,12 +611,18 @@ pub fn recognize_brep_with_adjacencies(
 }
 pub fn recognize_brep_with_aag(brep:&BRepTopology,graph:&BrepAag,unit_scale_to_mm:f64,
     native:Option<&BTreeMap<TopologyId,EdgeAdjacencyKind>>)->Result<BRepRecognition,String>{
+    recognize_brep_with_frames(brep,graph,unit_scale_to_mm,native,&BRepParameterFrames::default())
+}
+
+/// Shared source-exact parameter metadata for recognition and projection.
+pub(crate) fn recognize_brep_with_frames(brep:&BRepTopology,graph:&BrepAag,unit_scale_to_mm:f64,
+    native:Option<&BTreeMap<TopologyId,EdgeAdjacencyKind>>,frames:&BRepParameterFrames)->Result<BRepRecognition,String>{
     if !unit_scale_to_mm.is_finite() || unit_scale_to_mm <= 0.0 {
         return Err("源长度单位未知或无效，拒绝按猜测单位执行 B-Rep 特征识别".into());
     }
     let mut topology = summarize_aag_topology(brep,graph);
     let _ = native; // Compatibility argument; only Haecceity classes are authoritative.
-    let built = match build_haecceity_part(brep, unit_scale_to_mm) {
+    let built = match build_haecceity_part_with_frames(brep, unit_scale_to_mm, frames) {
         Ok(built) => built,
         Err(error) => {
             return Ok(BRepRecognition {
@@ -2125,6 +2131,11 @@ fn feature_geometry_tolerance_mm(
 }
 
 pub(crate) fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<BuiltPart, String> {
+    build_haecceity_part_with_frames(brep,scale,&BRepParameterFrames::default())
+}
+
+pub(crate) fn build_haecceity_part_with_frames(brep: &BRepTopology, scale: f64, frames:&BRepParameterFrames) -> Result<BuiltPart, String> {
+    frames.validate_for(brep)?;
     if !scale.is_finite() || scale <= 0.0 {
         return Err("B-Rep 长度单位换算比例必须是有限正数。".into());
     }
@@ -2160,7 +2171,7 @@ pub(crate) fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<Bu
     let mut synthetic_vertex = brep.vertices.len();
 
     for source in &brep.edges {
-        let curve = convert_curve(&source.curve, scale)
+        let curve = convert_curve(&source.curve, scale, frames.curves.get(&source.id))
             .map_err(|error| format!("Edge {}：{error}", source.id.0))?;
         if !source.range.is_valid() {
             return Err(format!("Edge {} 的参数范围无效。", source.id.0));
@@ -2204,16 +2215,16 @@ pub(crate) fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<Bu
                 // parameter window. With neither, the phase is unknowable.
                 let arc_phase_known = match &source.curve {
                     CurveGeometry::Circle { ref_dir: Some(_), .. } => true,
-                    CurveGeometry::Circle { .. } => false,
+                    CurveGeometry::Circle { .. } | CurveGeometry::Ellipse { .. } => frames.curves.contains_key(&source.id),
                     _ => true,
                 };
-                if matches!(&source.curve, CurveGeometry::Circle { .. }) && !source.is_closed && !arc_phase_known {
+                if matches!(&source.curve, CurveGeometry::Circle { .. } | CurveGeometry::Ellipse { .. }) && !source.is_closed && !arc_phase_known {
                     return Err(format!("Edge {} 是非闭合圆弧，既没有端点 Vertex 也没有源参考方向，无法恢复圆弧相位。", source.id.0));
                 }
                 let first = synthetic_vertex;
                 synthetic_vertex += 1;
                 if source.is_closed {
-                    let parameter = if matches!(&source.curve, CurveGeometry::Circle { .. }) { 0.0 } else { source.range.start };
+                    let parameter = if matches!(&source.curve, CurveGeometry::Circle { ref_dir: None, .. }) && !frames.curves.contains_key(&source.id) { 0.0 } else { source.range.start };
                     let point = curve.value(parameter);
                     (first, first, point, point)
                 } else {
@@ -2225,8 +2236,16 @@ pub(crate) fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<Bu
             _ => return Err(format!("Edge {} 拥有超过两个端点，无法无损映射。", source.id.0)),
         };
 
-        let same_sense = edge_same_sense(source.orientation, &curve, start, end)
+        let mut same_sense = edge_same_sense(source.orientation, &curve, start, end)
             .map_err(|error| format!("Edge {}：{error}", source.id.0))?;
+        // With a source-exact conic frame the native interval is authoritative.
+        // Do not let endpoint inversion choose the complementary arc.
+        if matches!(&curve, Curve::Circle{..}|Curve::Ellipse{..})
+            && (frames.curves.contains_key(&source.id) || matches!(&source.curve,CurveGeometry::Circle{ref_dir:Some(_),..})) {
+            same_sense=certify_conic_interval(&curve,source.range.start,source.range.end,
+                start,end,same_sense,source.is_closed,(source.tolerance*scale).max(1.0e-6))
+                .map_err(|e|format!("Edge {}：{e}",source.id.0))?;
+        }
         if source.is_closed && matches!(&source.curve, CurveGeometry::BSpline(_)) {
             return Err(format!("Edge {} 是闭合 NURBS 边；当前 Haecceity 适配尚不能无损恢复其周期区间。", source.id.0));
         }
@@ -2247,7 +2266,8 @@ pub(crate) fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<Bu
     let mut faces = Vec::with_capacity(brep.faces.len());
     let mut unsupported_pcurves = 0usize;
     for source in &brep.faces {
-        let surface = convert_surface(&source.surface, scale, &mut diagnostics)
+        let surface = convert_surface(&source.surface, scale, &mut diagnostics,
+            frames.surfaces.get(&source.id), frames.cone_reference_radii.get(&source.id).copied())
             .map_err(|error| format!("Face {}：{error}", source.id.0))?;
         let loops = convert_face_loops(source, brep, &edge_indices, &coedges, &wires)?;
         let mut face = Face::new(surface, loops);
@@ -2257,15 +2277,24 @@ pub(crate) fn build_haecceity_part(brep: &BRepTopology, scale: f64) -> Result<Bu
             _ => return Err(format!("Face {} 使用 Internal/External 方向，拒绝猜测法向。", source.id.0)),
         };
 
-        // CAD-IR currently stores the surface axis/origin but not the original
-        // surface parameter frame. Attaching source UV p-curves to a newly chosen
-        // frame would be incorrect, so let Haecceity project exact 3D edge samples.
-        unsupported_pcurves += source.edge_curves.len();
+        // The pinned kernel exposes p-curves as sizing bounds, not arbitrary
+        // exact UV curves. Supply all linear branches only when their coordinate
+        // system and 3D endpoint correspondence are verified.
+        if !source.edge_curves.is_empty() {
+            match linear_pcurve_bounds(source,&face,&edges,&edge_indices,scale,
+                frames.surfaces.contains_key(&source.id)) {
+                Ok(bounds)=>face.pcurves=bounds,
+                Err(reason)=>{
+                    unsupported_pcurves+=source.edge_curves.len();
+                    diagnostics.push(format!("Face {} UV bounds not attached: {reason}",source.id.0));
+                }
+            }
+        }
         faces.push(face);
     }
     if unsupported_pcurves > 0 {
         diagnostics.push(format!(
-            "{} 条源 p-curve 未直接挂接：CAD-IR 未保留原曲面参数框架，Haecceity 将从精确 3D Edge 投影求 UV，避免参数坐标错配。",
+            "{} 条源 p-curve 未直接挂接：缺少可证实的原始坐标系、完整线性分支或端点对应；Haecceity 使用 3D Edge 求 UV。",
             unsupported_pcurves,
         ));
     }
@@ -2430,7 +2459,7 @@ fn edge_same_sense(
     // For non-periodic curves, derive traversal sense from the actual endpoint
     // parameters. Periodic circles need the source orientation to disambiguate
     // which of the two possible arcs is intended.
-    if matches!(curve, Curve::Circle { .. }) {
+    if matches!(curve, Curve::Circle { .. } | Curve::Ellipse { .. }) {
         return Ok(fallback);
     }
     let a = curve.parameter(start);
@@ -2454,27 +2483,32 @@ fn convert_surface(
     source: &SurfaceGeometry,
     scale: f64,
     diagnostics: &mut Vec<String>,
+    source_frame: Option<&ParameterFrame3>,
+    cone_radius: Option<f64>,
 ) -> Result<Surface, String> {
     Ok(match source {
         SurfaceGeometry::Plane { origin, normal } => {
-            Surface::Plane { frame: frame_for_axis(scale_point(*origin, scale), normal.0)? }
+            Surface::Plane { frame: analytic_frame(scale_point(*origin,scale),normal.0,source_frame)? }
         }
         SurfaceGeometry::Cylinder { origin, axis, radius } => Surface::Cylinder {
-            frame: frame_for_axis(scale_point(*origin, scale), axis.0)?,
+            frame: analytic_frame(scale_point(*origin,scale),axis.0,source_frame)?,
             radius: radius * scale,
         },
-        // CAD-IR's cone descriptor currently omits the reference radius required by
-        // Haecceity's analytic cone carrier. Keep it opaque instead of fabricating one.
-        SurfaceGeometry::Cone { .. } => {
-            diagnostics.push("圆锥面保留为不透明曲面：当前 CAD-IR 描述没有 Quiddity 所需的参考半径，锥孔/沉头识别可能不完整。".into());
-            Surface::Other { kind: "CAD-IR cone without reference radius" }
-        }
+        SurfaceGeometry::Cone { origin, axis, semi_angle } => match cone_radius {
+            Some(radius) if radius.is_finite() && radius>=0.0 && (radius*scale).is_finite() =>
+                Surface::Cone { frame:analytic_frame(scale_point(*origin,scale),axis.0,source_frame)?,
+                    radius:radius*scale, semi_angle:*semi_angle },
+            _=>{
+                diagnostics.push("圆锥面缺少源参考半径，保留为不透明曲面。".into());
+                Surface::Other { kind: "CAD-IR cone without reference radius" }
+            }
+        },
         SurfaceGeometry::Sphere { center, radius } => Surface::Sphere {
-            frame: Frame::new(scale_point(*center, scale), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            frame: analytic_frame(scale_point(*center,scale),source_frame.map_or([0.,0.,1.],|f|f.z.0),source_frame)?,
             radius: radius * scale,
         },
         SurfaceGeometry::Torus { center, axis, major_radius, minor_radius } => Surface::Torus {
-            frame: frame_for_axis(scale_point(*center, scale), axis.0)?,
+            frame: analytic_frame(scale_point(*center,scale),axis.0,source_frame)?,
             major: major_radius * scale,
             minor: minor_radius * scale,
         },
@@ -2512,22 +2546,29 @@ fn convert_surface(
     })
 }
 
-fn convert_curve(source: &CurveGeometry, scale: f64) -> Result<Curve, String> {
+fn convert_curve(source: &CurveGeometry, scale: f64, source_frame:Option<&ParameterFrame3>) -> Result<Curve, String> {
     Ok(match source {
         CurveGeometry::Line { origin, direction } => Curve::Line {
             origin: scale_point(*origin, scale),
             dir: scale_vector(direction.0, scale),
         },
         CurveGeometry::Circle { center, axis, radius, ref_dir } => Curve::Circle {
-            frame: match ref_dir {
-                Some(direction) => frame_for_axis_with_ref(
-                    scale_point(*center, scale), axis.0, direction.0)?,
-                None => frame_for_axis(scale_point(*center, scale), axis.0)?,
+            frame: match (source_frame,ref_dir) {
+                (Some(f),Some(direction))=>{
+                    let x=geom::unit(direction.0).ok_or("invalid circle reference direction")?;
+                    if geom::dist(x,f.x.0)>1e-6 {return Err("circle reference direction conflicts with source frame".into());}
+                    analytic_frame(scale_point(*center,scale),axis.0,Some(f))?
+                }
+                (Some(f),None)=>analytic_frame(scale_point(*center,scale),axis.0,Some(f))?,
+                (None,Some(direction))=>frame_for_axis_with_ref(scale_point(*center,scale),axis.0,direction.0)?,
+                (None,None)=>frame_for_axis(scale_point(*center,scale),axis.0)?,
             },
             radius: radius * scale,
         },
-        CurveGeometry::Ellipse { .. } => {
-            return Err("CAD-IR 椭圆曲线描述缺少主轴参考方向；拒绝用任意局部坐标系制造错误椭圆。".into());
+        CurveGeometry::Ellipse { center,axis,major_radius,minor_radius } => {
+            let frame=source_frame.ok_or("椭圆缺少源主轴参考方向")?;
+            Curve::Ellipse{frame:analytic_frame(scale_point(*center,scale),axis.0,Some(frame))?,
+                major:major_radius*scale,minor:minor_radius*scale}
         }
         CurveGeometry::BSpline(spline) if spline.periodic => {
             return Err("周期 NURBS 边曲线尚不能无损映射到 Haecceity；该 B-Rep 的加工识别已跳过。".into());
@@ -2574,6 +2615,89 @@ fn expand_knots(knots: &[f64], multiplicities: &[u32]) -> Result<Vec<f64>, Strin
     Ok(expanded)
 }
 
+/// Raw frames use the exact native x/z directions and a right-handed y axis.
+fn analytic_frame(origin:[f64;3],axis:[f64;3],source:Option<&ParameterFrame3>)->Result<Frame,String>{
+    match source {
+        Some(f) if f.is_valid()=>Ok(Frame::new(origin,f.x.0,geom::cross(f.z.0,f.x.0),f.z.0)),
+        Some(_)=>Err("invalid source parameter frame".into()),
+        None=>frame_for_axis(origin,axis),
+    }
+}
+
+/// Certify the source trim before handing it to the original endpoint-based kernel.
+fn certify_conic_interval(curve:&Curve,lo:f64,hi:f64,start:[f64;3],end:[f64;3],
+    fallback:bool,closed:bool,tol:f64)->Result<bool,String>{
+    let span=hi-lo;
+    if !tol.is_finite() || span<=0.0 || span>std::f64::consts::TAU+1e-8 {
+        return Err("invalid conic trim interval".into());
+    }
+    let a=curve.value(lo);let b=curve.value(hi);
+    let forward=geom::dist(a,start)<=tol && geom::dist(b,end)<=tol;
+    let reversed=geom::dist(a,end)<=tol && geom::dist(b,start)<=tol;
+    let sense=match (forward,reversed) {(true,false)=>true,(false,true)=>false,(true,true)=>fallback,
+        _=>return Err("conic source endpoints disagree with native interval".into())};
+    if closed && (span-std::f64::consts::TAU).abs()>1e-8 {
+        return Err("closed conic is not one complete native turn".into());
+    }
+    let (t0,t1)=quiddity::kernel::sampling::edge_interval(curve,start,end,sense,closed);
+    if !t0.is_finite() || !t1.is_finite() || ((t1-t0).abs()-span).abs()>1e-6 {
+        return Err("Haecceity conic interval disagrees with source trim".into());
+    }
+    Ok(sense)
+}
+
+/// Only exact degree-one UV bounds, with full face coverage. Pcurve::Poles
+/// represents the bounding control polygon; a straight segment has two poles.
+fn linear_pcurve_bounds(source:&BRepFace,face:&Face,edges:&[Edge],
+    indices:&HashMap<TopologyId,usize>,scale:f64,has_frame:bool)->Result<Vec<(usize,Pcurve)>,String>{
+    if !has_frame {return Err("no source UV frame".into());}
+    let factor=match &source.surface {
+        SurfaceGeometry::Plane{..}=>[scale,scale],
+        SurfaceGeometry::Cylinder{..}|SurfaceGeometry::Cone{..}=>[1.,scale],
+        SurfaceGeometry::Sphere{..}|SurfaceGeometry::Torus{..}=>[1.,1.],
+        _=>return Err("unsupported UV carrier".into()),
+    };
+    let expected:BTreeSet<_>=face.loops.iter().flat_map(|l|l.edges.iter().map(|(i,_)|*i)).collect();
+    let mut seen=BTreeSet::new();
+    let mut bounds=Vec::new();
+    for p in &source.edge_curves {
+        let Curve2D::Line{..}=&p.curve else{return Err("nonlinear p-curve".into());};
+        let i=*indices.get(&p.edge).ok_or("p-curve edge outside source domain")?;
+        if !expected.contains(&i){return Err("p-curve edge not used by face".into());}
+        let edge=&edges[i];
+        let uv=|t| p.curve.point_at_parameter(t).map(|q|(q.0[0]*factor[0],q.0[1]*factor[1]));
+        let a=uv(p.range.start).ok_or("invalid UV start")?;
+        let b=uv(p.range.end).ok_or("invalid UV end")?;
+        let pa=face.surface.value(a.0,a.1);let pb=face.surface.value(b.0,b.1);
+        let tol=(source.tolerance*scale).max(1.0e-6);
+        let near=|p,q|geom::dist(p,q)<=tol;
+        if !(near(pa,edge.start)&&near(pb,edge.end)||near(pa,edge.end)&&near(pb,edge.start)){
+            return Err("p-curve endpoint correspondence failed".into());
+        }
+        let direct=near(pa,edge.start)&&near(pb,edge.end);
+        let (lo,hi)=quiddity::kernel::sampling::edge_interval(&edge.curve,edge.start,edge.end,
+            edge.same_sense,edge.vertices.0==edge.vertices.1);
+        for f in [0.25,0.5,0.75] {
+            let q=uv(p.range.start+(p.range.end-p.range.start)*f).ok_or("invalid UV interior")?;
+            let t=if direct {lo+(hi-lo)*f}else{hi+(lo-hi)*f};
+            if !near(face.surface.value(q.0,q.1),edge.curve.value(t)){
+                return Err("p-curve interior correspondence failed".into());
+            }
+        }
+        seen.insert(i);
+        bounds.push((i,Pcurve::Poles(vec![a,b])));
+    }
+    // Require all loop uses, including repeated periodic seam branches.
+    let mut uses=BTreeMap::<usize,usize>::new();
+    for (i,_) in face.loops.iter().flat_map(|l|l.edges.iter()) {*uses.entry(*i).or_default()+=1;}
+    let mut mapped=BTreeMap::<usize,usize>::new();
+    for (i,_) in &bounds {*mapped.entry(*i).or_default()+=1;}
+    if seen!=expected || uses.iter().any(|(i,n)|mapped.get(i).copied().unwrap_or(0)<*n) {
+        return Err("incomplete face UV coverage".into());
+    }
+    Ok(bounds)
+}
+
 fn frame_for_axis(origin: [f64; 3], axis: [f64; 3]) -> Result<Frame, String> {
     let z = geom::unit(axis).ok_or_else(|| "曲面/曲线轴向量无效。".to_string())?;
     let x = geom::default_x_axis(z);
@@ -2594,7 +2718,7 @@ fn frame_for_axis_with_ref(
         ref_dir[1] - dot * z[1],
         ref_dir[2] - dot * z[2],
     ];
-    let x = geom::unit(projected).unwrap_or_else(|| geom::default_x_axis(z));
+    let x = geom::unit(projected).ok_or("参考方向与轴平行或无效")?;
     let y = geom::unit(geom::cross(z, x))
         .ok_or_else(|| "无法构造右手局部坐标系。".to_string())?;
     Ok(Frame::new(origin, x, y, z))
@@ -2611,6 +2735,34 @@ fn scale_vector(vector: [f64; 3], scale: f64) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn source_cone_radius_and_frame_reach_original_surface() {
+        use cad_ir::topology::{Direction3,ParameterFrame3};
+        let frame=ParameterFrame3{x:Direction3([0.,1.,0.]),z:Direction3([0.,0.,1.])};
+        let source=SurfaceGeometry::Cone{origin:Point3([1.,2.,3.]),axis:frame.z,semi_angle:0.3};
+        let mut diagnostics=Vec::new();
+        let surface=convert_surface(&source,10.,&mut diagnostics,Some(&frame),Some(2.)).unwrap();
+        assert!(matches!(&surface,Surface::Cone{radius,..} if (*radius-20.).abs()<1e-9));
+        assert!(geom::dist(surface.value(0.,0.),[10.,40.,30.])<1e-9);
+        assert!(matches!(convert_surface(&source,10.,&mut diagnostics,Some(&frame),None).unwrap(),Surface::Other{..}));
+    }
+
+    #[test]
+    fn rotated_ellipse_uses_source_major_axis_and_trim() {
+        use cad_ir::topology::{Direction3,ParameterFrame3};
+        let frame=ParameterFrame3{x:Direction3([0.,1.,0.]),z:Direction3([0.,0.,1.])};
+        let source=CurveGeometry::Ellipse{center:Point3([0.,0.,0.]),axis:frame.z,major_radius:5.,minor_radius:2.};
+        assert!(convert_curve(&source,1.,None).is_err());
+        let curve=convert_curve(&source,1.,Some(&frame)).unwrap();
+        let a=curve.value(0.);let b=curve.value(std::f64::consts::FRAC_PI_2);
+        assert!(geom::dist(a,[0.,5.,0.])<1e-9);
+        assert!(geom::dist(b,[-2.,0.,0.])<1e-9);
+        assert!(certify_conic_interval(&curve,0.,std::f64::consts::FRAC_PI_2,a,b,true,false,1e-6).unwrap());
+        assert!(!certify_conic_interval(&curve,0.,std::f64::consts::FRAC_PI_2,b,a,true,false,1e-6).unwrap());
+        assert!(certify_conic_interval(&curve,0.,std::f64::consts::PI,a,b,true,false,1e-6).is_err());
+    }
 
     #[test]
     fn quiddity_support_records_are_not_published_as_machining_features() {

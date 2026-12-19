@@ -115,9 +115,10 @@ fn project_geometry_views(
     geometry_id: cad_ir::GeometryId,
     native: Option<&NativeHlrInput>,
     diagnostics: &mut Vec<String>,
+    frames:&cad_ir::topology::BRepParameterFrames,
 ) -> Vec<ModelProjectionView> {
     let views = ProjectionView::ALL;
-    let (backend, result) = match upstream_hlr::project_views(brep, unit_scale_to_mm, &views) {
+    let (backend, result) = match upstream_hlr::project_views(brep, unit_scale_to_mm, &views, frames) {
         Ok(result) => ("Haecceity", Ok(result)),
         Err(error) => {
             diagnostics.push(format!("Geometry {}：Haecceity HLR 拒绝输入：{error}", geometry_id.0));
@@ -382,7 +383,8 @@ fn evaluate_ir_document(
     }
     // Classify convex/concave/tangent dihedrals from the neutral B-Rep via the
     // legacy Quiddity bridge (DihedralSource::Legacy), never fabricating OCCT IDs.
-    let recognition=legacy_quiddity::recognize_brep_with_aag(brep,&graph,scale,None)?;
+    let frames=cad_ir::topology::BRepParameterFrames::from_document(&document,gid)?;
+    let recognition=legacy_quiddity::recognize_brep_with_frames(brep,&graph,scale,None,&frames)?;
     let mut export=upstream_evaluation_export(&recognition,gid);
     export["case_id"]=serde_json::json!(id);
     export["source_native_face_bijection"]=serde_json::json!(false);
@@ -447,7 +449,7 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
                 solid.iter_face().map(|face|face.id()))?;
             verify_native_identity(graph.edges().keys().copied(),&snapshot.edges,
                 solid.iter_edge().map(|edge|edge.id()))?;
-            let recognition=legacy_quiddity::recognize_brep_with_aag(brep,&graph,scale,None)?;
+            let recognition=legacy_quiddity::recognize_brep_with_frames(brep,&graph,scale,None,&snapshot.frames)?;
             let mut export=upstream_evaluation_export(&recognition,gid);
             export["case_id"]=serde_json::json!(id);
             export["source_native_face_bijection"]=serde_json::json!(true);
@@ -2793,13 +2795,17 @@ impl MyCadApp {
                         }
                         diagnostics.push(format!("Geometry {}：无完整核验的 OCCT Face/Edge 映射；OCCT 备用投影与原生 ID 高亮不可用；继续尝试 Haecceity 投影及识别", geometry_id.0));
                     }
+                    let frames=match cad_ir::topology::BRepParameterFrames::from_document(&document,geometry_id) {
+                        Ok(frames)=>frames,
+                        Err(error)=>{diagnostics.push(format!("Geometry {}: invalid source parameter metadata: {error}",geometry_id.0));continue;}
+                    };
                     let projection_views = project_geometry_views(
-                        brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
+                        brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,&frames,
                     );
                     // Haecceity consumes the source B-Rep independently of OCCT recovery.
                     // OCCT is retained only for exact projection and picking.
                     Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
-                    match legacy_quiddity::recognize_brep_with_aag(brep,&graph,unit_scale,None) {
+                    match legacy_quiddity::recognize_brep_with_frames(brep,&graph,unit_scale,None,&frames) {
                         Ok(recognition) => {
                             let projection_view_ids = projection_views.iter()
                                 .map(|projection| projection.view)
@@ -2987,10 +2993,10 @@ impl MyCadApp {
                     let mut topo_features = Vec::new();
                     let mut summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
                     let mut projection_views = project_geometry_views(
-                        brep, 1.0, geometry_id, Some(&native), &mut diagnostics,
+                        brep, 1.0, geometry_id, Some(&native), &mut diagnostics,&snapshot.frames,
                     );
-                    let recognition = legacy_quiddity::recognize_brep_with_aag(
-                        brep, &graph, 1.0, None,
+                    let recognition = legacy_quiddity::recognize_brep_with_frames(
+                        brep, &graph, 1.0, None,&snapshot.frames,
                     );
                     if let Ok(recognition) = &recognition {
                         attach_upstream_annotations(&mut projection_views, &recognition.features);

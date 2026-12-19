@@ -1,10 +1,10 @@
 //! Thin Haecceity HLR adapter. Visibility, contour tracing and exact curves are
 //! provided by the pinned upstream kernel; we only map source IDs and units.
 use std::collections::{BTreeMap, BTreeSet};
-use cad_ir::topology::{BRepTopology, TopologyId};
+use cad_ir::topology::{BRepParameterFrames,BRepTopology, TopologyId};
 use quiddity::kernel::hlr::{self, Class, Plane, Projected, ProjectionOrigin, View};
 use crate::machining::legacy_quiddity::{
-    build_haecceity_part, BRepProjectedCurve, ProjectionCurveClass, ProjectionCurveId,
+    build_haecceity_part_with_frames, BRepProjectedCurve, ProjectionCurveClass, ProjectionCurveId,
     ProjectionSource, ProjectionView,
 };
 
@@ -70,8 +70,8 @@ fn validate_part(brep:&BRepTopology,part:&quiddity::kernel::brep::Part) -> Resul
     Ok(())
 }
 
-pub(crate) fn project_views(brep:&BRepTopology,scale:f64,views:&[ProjectionView]) -> Result<Views,String> {
-    let built=build_haecceity_part(brep,scale)?;
+pub(crate) fn project_views(brep:&BRepTopology,scale:f64,views:&[ProjectionView],frames:&BRepParameterFrames) -> Result<Views,String> {
+    let built=build_haecceity_part_with_frames(brep,scale,frames)?;
     validate_part(brep,&built.part)?;
     let mut result=Vec::with_capacity(views.len());
     for &view in views {
@@ -87,8 +87,8 @@ pub(crate) fn project_views(brep:&BRepTopology,scale:f64,views:&[ProjectionView]
 /// The plane origin is expressed in source units, the normal is dimensionless.
 /// Contour points and projected exact intervals are in millimetres.
 pub(crate) fn project_section(brep:&BRepTopology,scale:f64,view:ProjectionView,
-    origin:[f64;3],normal:[f64;3]) -> Result<(Vec<BRepProjectedCurve>,Vec<Vec<[f64;3]>>),String> {
-    let built=build_haecceity_part(brep,scale)?;
+    origin:[f64;3],normal:[f64;3],frames:&BRepParameterFrames) -> Result<(Vec<BRepProjectedCurve>,Vec<Vec<[f64;3]>>),String> {
+    let built=build_haecceity_part_with_frames(brep,scale,frames)?;
     validate_part(brep,&built.part)?;
     if origin.iter().chain(normal.iter()).any(|v|!v.is_finite()) {
         return Err("Invalid section plane".into());
@@ -110,7 +110,7 @@ mod tests {
     fn cube_projection_preserves_origins_and_exact_curves() {
         let solid=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::new(4.,6.,8.));
         let snap=crate::step_snapshot::extract(&solid).expect("source snapshot");
-        let result=project_views(&snap.brep,1.0,&ProjectionView::ALL).expect("Haecceity HLR");
+        let result=project_views(&snap.brep,1.0,&ProjectionView::ALL,&snap.frames).expect("Haecceity HLR");
         assert_eq!(result.len(),4);
         let reference=crate::drawing_engine::project_occt_views_with_source(
             &[solid],&[],&snap.edges,&snap.faces,1.0,&ProjectionView::ALL).expect("OCCT HLR baseline");
@@ -138,7 +138,7 @@ mod tests {
             }
         }
         let (_,contours)=project_section(&snap.brep,1.0,ProjectionView::Front,
-            [0.,3.,0.],[0.,-1.,0.]).expect("Haecceity section");
+            [0.,3.,0.],[0.,-1.,0.],&snap.frames).expect("Haecceity section");
         assert!(!contours.is_empty());
     }
 }

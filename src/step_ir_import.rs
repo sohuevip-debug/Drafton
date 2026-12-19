@@ -135,6 +135,8 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
                         data,
                         properties: Vec::new(),
                     });
+                    let frame_attributes=snapshot.frames.to_attributes(geometry_id,document.source.format.clone());
+                    if !frame_attributes.attributes.is_empty(){document.native_attributes.push(frame_attributes);}
                     product.geometries.push(geometry_id);
                 }
                 Err(error) => {
