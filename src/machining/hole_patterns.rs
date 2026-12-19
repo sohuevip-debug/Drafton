@@ -131,7 +131,11 @@ fn layout(points:&[[f64;3]],normal:[f64;3],diameter:f64,tol:f64)->Option<Layout>
         if !l.is_finite()||l<=diameter+tol{return None;}
         if closest.is_none_or(|(v,_)|l<v){closest=Some((l,d));}
     }}
-    let x=unit(closest?.1)?;let y=unit(cross(normal,x))?;
+    // Project the shortest displacement onto the host plane before constructing
+    // the layout frame. Small admissible axial errors must not tilt the grid.
+    let d=closest?.1;
+    let x=unit(sub(d,mul(normal,dot(d,normal))))?;
+    let y=unit(cross(normal,x))?;
     let u:Vec<_>=p.iter().map(|&v|dot(v,x)).collect();let v:Vec<_>=p.iter().map(|&v|dot(v,y)).collect();
     if v.iter().all(|&v|v.abs()<=tol){
         return evenly_spaced(u,tol).map(|pitch|Layout::Linear{pitch});
@@ -145,6 +149,8 @@ fn layout(points:&[[f64;3]],normal:[f64;3],diameter:f64,tol:f64)->Option<Layout>
     // Three non-collinear points always admit a circle: require at least four
     // and verify a complete equal-angle orbit. A full rectangular grid takes priority.
     if n<4{return None;}
+    // Fit the orbit in the host plane, not through out-of-plane tolerance noise.
+    let p:Vec<_>=p.iter().map(|&q|sub(q,mul(normal,dot(q,normal)))).collect();
     let a=*p.iter().max_by(|a,b|norm(**a).total_cmp(&norm(**b)))?;
     let b=*p.iter().max_by(|b,c|norm(cross(a,**b)).total_cmp(&norm(cross(a,**c))))?;
     let k=cross(a,b);let k2=dot(k,k);
