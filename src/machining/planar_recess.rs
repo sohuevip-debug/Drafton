@@ -548,7 +548,8 @@ fn circle_clear_polygon(c:[f64;2],r:f64,p:&[[f64;2]],t:f64)->bool{
         let l=v[0]*v[0]+v[1]*v[1];
         if !l.is_finite()||l<=t*t{return false;}
         let u=(((c[0]-a[0])*v[0]+(c[1]-a[1])*v[1])/l).clamp(0.,1.);
-        (c[0]-a[0]-u*v[0]).hypot(c[1]-a[1]-u*v[1])>r+t
+        let distance=(c[0]-a[0]-u*v[0]).hypot(c[1]-a[1]-u*v[1]);
+        distance.is_finite()&&distance>r+t
     })
 }
 pub fn perforated_pocket_records(b:&BRepTopology,g:&BrepAag,native:&[SupportingEvidenceRecord],
