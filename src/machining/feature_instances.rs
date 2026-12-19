@@ -160,7 +160,7 @@ pub fn evidence_grades(inv:&Inventory)->Vec<EvidenceGrade>{
         for (i,d) in res.dispositions.iter().enumerate(){
             if let Some(g)=grades.get_mut(i){
                 if *d==Disposition::UnresolvedConflict{*g=EvidenceGrade::Conflict;}
-                else if !res.complete&&*g!=EvidenceGrade::Conflict{*g=EvidenceGrade::SearchIncomplete;}
+                else if (!res.complete||*d==Disposition::SearchIncomplete)&&*g!=EvidenceGrade::Conflict{*g=EvidenceGrade::SearchIncomplete;}
             }
         }
     }
