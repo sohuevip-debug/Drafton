@@ -1,3 +1,20 @@
+# STEP 第一阶段：原版引擎接入验收
+
+当前主线不再以自研识别器为目标。STEP/XDE 导入及显示保持 OCCT；Haecceity 0.7.3 原版 STEP Part 直接供 Quiddity 0.7.3 使用。Face/Edge 独立对应后才发布结果。下文旧“原生特征”数据与指标是迁移前历史记录，不是新引擎验收成绩。
+
+```powershell
+cargo test --locked --release --bin drafton step_upstream::tests -- --nocapture
+drafton.exe --evaluate-batch tools/evaluation/manifests/smoke.json results/step-stage1
+```
+
+- 测试使用 OCCT 生成并重新读取 STEP，同时以 Haecceity 读取同一文件。覆盖长方体、周期缝圆柱、布尔贯通孔、扰乱源拓扑顺序、篡改面 ID、漏掉特征和篡改原始记录。
+- `original_inventory_parity_verified` 只表示原版 Evidence 的加工特征和辅助记录、参数、面与边索引/ID 未丢失或改变；不代表给定真实模型的识别率达到 100%。
+- `step_source_identity` 为 Haecceity 原版索引顺序与 CAD-IR/OCCT TopologyId 对应表，源身份由 STEP 实体号及放置实例共同组成；inventory 保留原版索引、映射 IDs、拓扑列表及辅助记录。
+- 数据集准确率仍须独立标签映射和逐类 Precision/Recall/F1/面 IoU；拒绝、未映射或导入失败样本必须单列并计入覆盖率。不能将原版自身漏识别误认为接口问题，也不能通过放宽身份校验提高覆盖率。
+- 此阶段尚未验收多实体装配、复杂曲面退化边、周期 NURBS 及真实语料；未验证的输入必须报告失败原因而非猜测映射。
+
+--- 
+
 # 原生特征评估（第一阶段）
 
 从右侧原生特征实例菜单导出 inventory.json。评估工具仅依赖 Python 3 标准库。

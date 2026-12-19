@@ -255,15 +255,37 @@ pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepReco
     geometry_id: cad_ir::GeometryId) -> serde_json::Value {
     let features: Vec<_> = recognition.features.iter().map(|f| serde_json::json!({
         "family": f.family, "evidence_index": f.evidence_index,
+        "family_record_index": f.family_record_index,
+        "defining_face_indices": f.defining_face_indices,
+        "constituent_face_indices": f.constituent_face_indices,
+        "host_face_indices": f.host_face_indices,
+        "instance_face_group_indices": f.instance_face_group_indices,
+        "defining_edge_indices":f.defining_edge_indices,
+        "defining_edges":f.defining_edges.iter().map(|id|id.0).collect::<Vec<_>>(),
         "defining_faces": f.defining_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
         "constituent_faces": f.constituent_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
         "host_faces": f.host_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
         "instance_face_groups": f.instance_face_groups.iter().map(|g|g.iter().map(|id|id.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
         "parameters": f.parameters,
     })).collect();
+    let support:Vec<_>=recognition.supporting_evidence.iter().map(|f|serde_json::json!({
+        "family":f.family,"evidence_index":f.evidence_index,"family_record_index":f.family_record_index,
+        "record":f.record,"defining_face_indices":f.defining_face_indices,
+        "constituent_face_indices":f.constituent_face_indices,"host_face_indices":f.host_face_indices,
+        "instance_face_group_indices":f.instance_face_group_indices,
+        "defining_faces":f.defining_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
+        "constituent_faces":f.constituent_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
+        "host_faces":f.host_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
+        "instance_face_groups":f.instance_face_groups.iter().map(|g|g.iter().map(|id|id.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
+    })).collect();
+    let topology:Vec<_>=recognition.topo_features.iter().map(|f|serde_json::json!({
+        "kind":format!("{:?}",f.kind),"entity_id":f.entity_id.0,"entity_kind":f.entity_kind,
+        "related_entity_ids":f.related_entity_ids.iter().map(|id|id.0).collect::<Vec<_>>(),
+    })).collect();
     serde_json::json!({"schema":"drafton.quiddity-inventory.v1","engine":"quiddity",
         "geometry_id":geometry_id.0,"complete":recognition.recognizer_failure_count==0,
-        "features":features,"candidate_count":recognition.candidate_count,
+        "features":features,"supporting_evidence":support,"topology_features":topology,
+        "candidate_count":recognition.candidate_count,
         "rejected_candidate_count":recognition.rejected_candidate_count,
         "recognizer_failure_count":recognition.recognizer_failure_count,
         "topology_feature_count": recognition.topo_features.len(),"diagnostics":recognition.diagnostics})
@@ -467,6 +489,9 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             export["geometry_count"]=serde_json::json!(1);
             export["step_face_signatures"]=serde_json::json!(snapshot.signatures);
             export["step_source_identity"]=mapped.source_map();
+            // Complete means the adapter also passed the raw Evidence inventory audit.
+            // This is mapping parity, not ground-truth machining accuracy.
+            export["original_inventory_parity_verified"]=serde_json::json!(recognition.recognizer_failure_count==0);
             export["dataset_face_alignment_verified"]=serde_json::json!(false);
             export["diagnostics"]=serde_json::json!(recognition.diagnostics);
             Ok(export)

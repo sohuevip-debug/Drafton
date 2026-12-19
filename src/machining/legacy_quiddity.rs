@@ -754,6 +754,20 @@ fn recognize_part(
             evidence.edge_sources.len(), part.edges.len(),
         ));
     }
+    // A STEP source identifier is (entity, placed instance), not just an arena index.
+    // Compare the actual engine evidence to the same original Part before mapping.
+    for (index, source) in evidence.face_sources.iter().enumerate() {
+        if source.as_ref().map(|s| (s.entity, s.instance))
+            != part.face_source(index).map(|s| (s.entity, s.instance)) {
+            return Err(format!("Quiddity FaceSource identity mismatch at index {index}"));
+        }
+    }
+    for (index, source) in evidence.edge_sources.iter().enumerate() {
+        if source.as_ref().map(|s| (s.entity, s.instance))
+            != part.edge_source(index).map(|s| (s.entity, s.instance)) {
+            return Err(format!("Quiddity EdgeSource identity mismatch at index {index}"));
+        }
+    }
     if let Some(brep) = source_brep {
         if evidence.face_count != brep.faces.len() || part.edges.len() != brep.edges.len() {
             return Err(format!(
@@ -793,11 +807,7 @@ fn recognize_part(
                     &instance_face_group_indices,
                     evidence.face_count,
                 ) {
-                    result.diagnostics.push(format!(
-                        "拒绝保留辅助证据 {}[{}]：{error}",
-                        record.family, record.index,
-                    ));
-                    continue;
+                    return Err(format!("Quiddity supporting evidence {}[{}]: {error}",record.family,record.index));
                 }
                 let (defining_faces, constituent_faces, host_faces, instance_face_groups) =
                     if let Some(ids) = face_ids.as_deref() {
@@ -814,11 +824,7 @@ fn recognize_part(
                                 let error = [a.err(), b.err(), c.err(), d.err()]
                                     .into_iter().flatten().next()
                                     .unwrap_or_else(|| "未知 Face 映射错误".into());
-                                result.diagnostics.push(format!(
-                                    "保留失败：Quiddity 辅助证据 {}[{}] Face 映射失败：{error}",
-                                    record.family, record.index,
-                                ));
-                                continue;
+                                return Err(format!("Quiddity supporting evidence {}[{}] Face mapping: {error}",record.family,record.index));
                             }
                         }
                     } else {
@@ -869,11 +875,7 @@ fn recognize_part(
             &instance_face_group_indices,
             evidence.face_count,
         ) {
-            result.diagnostics.push(format!(
-                "跳过 Quiddity {}[{}]：{error}",
-                record.family, record.index,
-            ));
-            continue;
+            return Err(format!("Quiddity {}[{}] Face evidence: {error}",record.family,record.index));
         }
         let (defining_faces, constituent_faces, host_faces, instance_face_groups) =
             if let Some(ids) = face_ids.as_deref() {
@@ -890,46 +892,19 @@ fn recognize_part(
                         let error = [a.err(), b.err(), c.err(), d.err()]
                             .into_iter().flatten().next()
                             .unwrap_or_else(|| "未知 Face 映射错误".into());
-                        result.diagnostics.push(format!(
-                            "跳过 Quiddity {}[{}]：源拓扑 Face 映射失败：{error}",
-                            record.family, record.index,
-                        ));
-                        continue;
+                        return Err(format!("Quiddity {}[{}] Face mapping: {error}",record.family,record.index));
                     }
                 }
             } else {
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new())
             };
-        let defining_edge_indices = match parse_edge_indices(&record.record) {
-            Ok(indices) => match validate_topology_indices(&indices, part.edges.len(), "Edge") {
-                Ok(()) => indices,
-                Err(error) => {
-                    result.diagnostics.push(format!(
-                        "Quiddity {}[{}] 的 Edge 来源无效：{error}；为避免错误高亮，本特征不关联任何 Edge。",
-                        record.family, record.index,
-                    ));
-                    Vec::new()
-                }
-            },
-            Err(error) => {
-                result.diagnostics.push(format!(
-                    "Quiddity {}[{}] 的 Edge 来源字段无效：{error}；为避免部分错误高亮，本特征不关联任何 Edge。",
-                    record.family, record.index,
-                ));
-                Vec::new()
-            }
-        };
+        let defining_edge_indices = parse_edge_indices(&record.record)
+            .and_then(|indices| {
+                validate_topology_indices(&indices, part.edges.len(), "Edge")?;
+                Ok(indices)
+            }).map_err(|error| format!("Quiddity {}[{}] Edge evidence: {error}", record.family, record.index))?;
         let defining_edges = if let Some(ids) = edge_ids.as_deref() {
-            match map_edge_indices(&defining_edge_indices, ids) {
-                Ok(edges) => edges,
-                Err(error) => {
-                    result.diagnostics.push(format!(
-                        "Quiddity {}[{}]：{error}；相关边高亮将被省略。",
-                        record.family, record.index,
-                    ));
-                    Vec::new()
-                }
-            }
+            map_edge_indices(&defining_edge_indices, ids)?
         } else {
             Vec::new()
         };
@@ -1000,11 +975,7 @@ fn recognize_part(
         ) {
             Ok(related) => related,
             Err(error) => {
-                result.diagnostics.push(format!(
-                    "拒绝发布 {} 的组合关系：{error}",
-                    result.features[result_index].family,
-                ));
-                continue;
+                return Err(format!("Quiddity {} member mapping: {error}",result.features[result_index].family));
             }
         };
         let family = result.features[result_index].family.clone();
@@ -1084,10 +1055,94 @@ fn recognize_part(
             ));
         }
     }
+    // Audit the entire original inventory, including supporting records. A
+    // locally dropped accepted record must never look like an engine success.
+    verify_evidence_inventory(&evidence, &result, source_brep)?;
     if result.features.is_empty() {
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
     }
     Ok(result)
+}
+
+/// Verifies the publication adapter, not the recognizer. All physical values
+/// stay in the original Quiddity record; only arena indices become source IDs.
+pub(crate) fn verify_evidence_inventory(
+    original: &quiddity::evidence_view::EvidenceDocument,
+    mapped: &BRepRecognition,
+    brep: Option<&BRepTopology>,
+) -> Result<(), String> {
+    let faces = brep.map(|b| b.faces.iter().map(|f| f.id).collect::<Vec<_>>());
+    let edges = brep.map(|b| b.edges.iter().map(|e| e.id).collect::<Vec<_>>());
+    let features = mapped.features.iter().map(|f| (f.evidence_index, f)).collect::<BTreeMap<_,_>>();
+    let supports = mapped.supporting_evidence.iter().map(|f| (f.evidence_index, f)).collect::<BTreeMap<_,_>>();
+    if features.len() != mapped.features.len() || supports.len() != mapped.supporting_evidence.len()
+        || original.candidates.len() != mapped.candidate_count
+        || original.rejected_candidates.len() != mapped.rejected_candidate_count {
+        return Err("Quiddity inventory duplicate or count mismatch".into());
+    }
+    validate_topology_indices(&original.rejected_candidates, original.candidates.len(), "candidate")?;
+    let mut expected_features = 0;
+    let mut expected_supports = 0;
+    for (i, record) in original.features.iter().enumerate() {
+        let mismatch = || format!("Quiddity {}[{}] (evidence {i}) lost or changed in Drafton mapping", record.family, record.index);
+        let check_ids = |indices: &[usize], ids: &[TopologyId]| -> Result<bool, String> {
+            Ok(match &faces {
+                Some(source) => map_face_indices(indices, source)?.as_slice() == ids,
+                None => ids.is_empty(),
+            })
+        };
+        let check_groups = |groups: &[Vec<TopologyId>]| -> Result<bool,String> {
+            Ok(match &faces {
+                Some(source) => map_face_groups(&record.instance_faces, source)?.as_slice() == groups,
+                None => groups.is_empty(),
+            })
+        };
+        match quiddity_record_role(record.family, &record.record) {
+            QuiddityRecordRole::Feature => {
+                expected_features += 1;
+                let f = features.get(&i).ok_or_else(|| mismatch())?;
+                let raw_edges = parse_edge_indices(&record.record)?;
+                let edge_ids_match = match &edges {
+                    Some(source) => map_edge_indices(&raw_edges, source)? == f.defining_edges,
+                    None => f.defining_edges.is_empty(),
+                };
+                if f.family != record.family || f.family_record_index != record.index
+                    || f.parameters != record.record
+                    || f.defining_face_indices != record.defining_faces
+                    || f.constituent_face_indices != record.constituent_faces
+                    || f.host_face_indices != record.host_faces
+                    || f.instance_face_group_indices != record.instance_faces
+                    || f.defining_edge_indices != raw_edges || !edge_ids_match
+                    || !check_ids(&record.defining_faces, &f.defining_faces)?
+                    || !check_ids(&record.constituent_faces, &f.constituent_faces)?
+                    || !check_ids(&record.host_faces, &f.host_faces)?
+                    || !check_groups(&f.instance_face_groups)? {
+                    return Err(mismatch());
+                }
+            }
+            QuiddityRecordRole::SupportingEvidence => {
+                expected_supports += 1;
+                let f = supports.get(&i).ok_or_else(|| mismatch())?;
+                if f.family != record.family || f.family_record_index != record.index
+                    || f.record != record.record || f.defining_face_indices != record.defining_faces
+                    || f.constituent_face_indices != record.constituent_faces
+                    || f.host_face_indices != record.host_faces
+                    || f.instance_face_group_indices != record.instance_faces
+                    || !check_ids(&record.defining_faces, &f.defining_faces)?
+                    || !check_ids(&record.constituent_faces, &f.constituent_faces)?
+                    || !check_ids(&record.host_faces, &f.host_faces)?
+                    || !check_groups(&f.instance_face_groups)? {
+                    return Err(mismatch());
+                }
+            }
+            QuiddityRecordRole::Refusal => {}
+            QuiddityRecordRole::Unknown => return Err(mismatch()),
+        }
+    }
+    if expected_features != features.len() || expected_supports != supports.len() {
+        return Err("Drafton published extra Quiddity records".into());
+    }
+    Ok(())
 }
 
 fn parse_edge_indices(record: &Value) -> Result<Vec<usize>, String> {

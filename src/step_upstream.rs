@@ -151,10 +151,21 @@ fn xyz(v:&Value)->Option<[f64;3]>{
 }
 fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,String>{
     if part.faces.len()!=brep.faces.len()||part.edges.len()!=brep.edges.len(){return Err("STEP topology counts differ".into());}
-    if (0..part.faces.len()).any(|i|part.face_source(i).is_none()) ||
-        (0..part.edges.len()).any(|i|part.edge_source(i).is_none()){
-        return Err("original STEP source entities missing".into());
-    }
+    // Original STEP identity is unique inside a placed instance. A repeated
+    // source entity with a different instance is legitimate, but never a
+    // repeated (entity, instance) pair within one arena.
+    let verify_sources = |sources: Vec<Option<quiddity::kernel::brep::Source>>, kind: &str| {
+        let mut seen = BTreeSet::new();
+        for source in sources {
+            let source = source.ok_or_else(|| format!("original STEP {kind} source missing"))?;
+            if !seen.insert((source.entity, source.instance)) {
+                return Err(format!("duplicate original STEP {kind} source ({}, {})",source.entity,source.instance));
+            }
+        }
+        Ok::<(),String>(())
+    };
+    verify_sources((0..part.faces.len()).map(|i|part.face_source(i)).collect(),"Face")?;
+    verify_sources((0..part.edges.len()).map(|i|part.edge_source(i)).collect(),"Edge")?;
     let graph=BrepAag::build(brep)?;
     let rows=reference["faces"].as_array().ok_or("missing independent face witnesses")?;
     let witnesses=reference["edges"].as_array().ok_or("missing independent edge witnesses")?;
@@ -234,7 +245,7 @@ mod tests {
     use super::*;
     use cadrum::{DVec3,Solid};
     use crate::machining::legacy_quiddity::ProjectionView;
-    fn exercise(solid:Solid){
+    fn exercise(solid:Solid, expected_family:Option<&str>){
         let mut bytes=Vec::new();
         Solid::write_step([&solid],&mut bytes,cadrum::Step::default()).expect("write original STEP fixture");
         // Take the independent OCCT snapshot from the very STEP file the upstream reader consumes.
@@ -250,15 +261,37 @@ mod tests {
         let recognition=crate::machining::legacy_quiddity::recognize_mapped_part(
             &mapped.brep,&mapped.graph,&mapped.part,1.0,vec![]).unwrap();
         assert_eq!(recognition.recognizer_failure_count,0,"{:?}",recognition.diagnostics);
+        // Independent direct call to the original recognizer, no Drafton adapter.
+        let direct=quiddity::evidence_with(&mapped.part,false,&quiddity::RecognitionOptions::default()).unwrap();
+        crate::machining::legacy_quiddity::verify_evidence_inventory(&direct,&recognition,Some(&mapped.brep)).unwrap();
+        if let Some(family)=expected_family {
+            assert!(direct.features.iter().any(|f|f.family==family),"original Quiddity missed {family}");
+            assert!(recognition.features.iter().any(|f|f.family==family),"Drafton dropped {family}");
+        }
+        if !recognition.features.is_empty(){
+            let mut missing=recognition.clone();missing.features.pop();
+            assert!(crate::machining::legacy_quiddity::verify_evidence_inventory(&direct,&missing,Some(&mapped.brep)).is_err());
+            let mut changed=recognition.clone();changed.features[0].parameters=json!({"corrupt":true});
+            assert!(crate::machining::legacy_quiddity::verify_evidence_inventory(&direct,&changed,Some(&mapped.brep)).is_err());
+            let mut wrong_face=recognition.clone();wrong_face.features[0].defining_faces.push(TopologyId(u64::MAX));
+            assert!(crate::machining::legacy_quiddity::verify_evidence_inventory(&direct,&wrong_face,Some(&mapped.brep)).is_err());
+        }
         let mut bad=reference(&snapshot);bad["edges"][0][1]=json!([]);
         assert!(engine.map(&shuffled,&bad).is_err());
     }
     #[test]
     fn step_cube_original_reader_to_recognition_and_hlr(){
-        exercise(Solid::cube(DVec3::ZERO,DVec3::new(3.,5.,8.)));
+        exercise(Solid::cube(DVec3::ZERO,DVec3::new(3.,5.,8.)),None);
     }
     #[test]
     fn step_cylinder_original_reader_with_periodic_seam(){
-        exercise(Solid::cylinder(4.,DVec3::new(0.,0.,12.)));
+        exercise(Solid::cylinder(4.,DVec3::new(0.,0.,12.)),None);
+    }
+    #[test]
+    fn step_through_hole_preserves_original_recognition_and_face_ids(){
+        let block=Solid::cube(DVec3::ZERO,DVec3::new(30.,24.,10.));
+        let tool=Solid::cylinder(3.,DVec3::Z*14.).translate(DVec3::new(15.,12.,-2.));
+        let drilled:Solid=(&block-&tool).build().expect("construct exact through hole");
+        exercise(drilled,Some("holes"));
     }
 }
