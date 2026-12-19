@@ -70,6 +70,7 @@ fn compatible(a:&Stage,e:usize,b:&Stage,f:usize,shoulder:bool)->bool{
         a.terminal[e]!=Terminal::Unknown||b.terminal[f]!=Terminal::Unknown{return false;}
     let (Some(x),Some(y))=(axis(a),axis(b))else{return false;};
     let t=a.tolerance.max(b.tolerance)*4.0;
+    if !positive(t)||t>=a.radii[e].min(b.radii[f])*0.02{return false;}
     let x=x.map(|v|if e==0{-v}else{v});let y=y.map(|v|if f==0{-v}else{v});
     if norm(sub(a.ends[e],b.ends[f]))>t||dot(x,y)>-1.0+1.0e-8{return false;}
     if shoulder{(a.radii[e]-b.radii[f]).abs()>t}
