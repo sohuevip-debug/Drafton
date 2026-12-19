@@ -149,7 +149,7 @@ fn contact_edges(b:&BRepTopology,g:&BrepAag,a:Wall,c:Wall,kind:EdgeAdjacencyKind
 // along the axis dependent.
 fn transverse_stations(a:Wall,b:Wall)->Option<(f64,f64,f64,f64)>{
     let n=cross(a.axis,b.axis);let sin=norm(n);
-    if !sin.is_finite()||sin<=1e-4{return None;}
+    if !sin.is_finite()||sin<=1e-4||(norm(a.axis)-1.0).abs()>1e-8||(norm(b.axis)-1.0).abs()>1e-8{return None;}
     let d=sub(b.center,a.center);
     let cos=dot(a.axis,b.axis);
     let aa=dot(d,a.axis);let bb=dot(d,b.axis);
