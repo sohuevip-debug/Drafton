@@ -409,6 +409,7 @@ pub struct BRepRecognition {
     pub supporting_evidence: Vec<SupportingEvidenceRecord>,
     pub topology: GeometryTopologySummary,
     pub diagnostics: Vec<String>,
+    #[allow(dead_code)] // Retained recognition diagnostic.
     pub face_count: usize,
     pub candidate_count: usize,
     pub rejected_candidate_count: usize,
