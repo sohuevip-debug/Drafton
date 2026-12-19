@@ -1623,6 +1623,7 @@ pub fn folded_candidates_with_records(b:&BRepTopology,g:&BrepAag,fold:&crate::to
 fn keyseat(b:&BRepTopology,g:&BrepAag,c:&RecessFloorCandidate)->Option<(TopologyId,[TopologyId;2],f64,f64)>{
     use EdgeAdjacencyKind::{Concave,Convex};
     if !c.width.is_finite()||!c.common_length.is_finite()||c.width<=0.||c.common_length<=0.{return None;}
+    if c.walls[0]==c.walls[1]||c.walls.contains(&c.floor)||c.rims[0]==c.rims[1]{return None;}
     let f=plane(g,c.floor)?;let a=plane(g,c.walls[0])?;let d=plane(g,c.walls[1])?;
     if !parallel(a.normal,d.normal)||dot(a.normal,f.normal).abs()>1e-6{return None;}
     let x=a.normal;let y=unit(cross(f.normal,x))?;
