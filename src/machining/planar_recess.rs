@@ -880,7 +880,7 @@ fn folded_contact_pair(b:&BRepTopology,g:&BrepAag,fold:&crate::topology::aag_fol
             // Only a single independently verified native group is joined.
             if bridges.len()!=1{return None;}
             let br=&bridges[0];
-            if br.suppressed.is_empty()||br.host_contacts.len()!=2*br.suppressed.len(){return None;}
+            if br.suppressed.is_empty()||br.suppressed.iter().copied().collect::<BTreeSet<_>>().len()!=br.suppressed.len()||br.host_contacts.len()!=2*br.suppressed.len(){return None;}
             if br.kind==TransitionKind::Chamfer&&br.host_contacts.iter().flat_map(|c|&c.edges)
                 .any(|e|g.dihedrals().get(e)!=Some(&sharp)){return None;}
             let mut rows=Vec::new();
