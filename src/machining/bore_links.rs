@@ -46,6 +46,7 @@ fn wall(g:&BrepAag,v:&Instance,scale:f64)->Option<Wall>{
             !g.edges().get(&rims[0]).is_some_and(|e|e.topology==EdgeTopology::Manifold&&e.closed&&e.analytic_valid)||
             g.dihedrals().get(&rims[0])!=Some(&EdgeAdjacencyKind::Concave){return None;}
     }
+    if !node.tolerance.is_finite()||node.tolerance<0.0{return None;}
     let p=&v.parameters;
     let tol=(number(p,"tolerance_mm")?/scale).max(node.tolerance).max(1e-8);
     let diameter=number(p,if partial{"carrier_diameter_mm"}else{"diameter_mm"})?/scale;
