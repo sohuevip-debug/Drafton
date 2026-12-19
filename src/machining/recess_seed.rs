@@ -68,7 +68,8 @@ fn rim_span(brep:&BRepTopology,g:&BrepAag,id:TopologyId,floor:Plane,wall:Plane,
     direction:[f64;3],tol:f64)->Option<[f64;2]>{
     let edge=g.edge(brep,id)?;
     if edge.is_closed||edge.vertices.len()!=2||edge.vertices[0]==edge.vertices[1]||
-        !edge.tolerance.is_finite()||edge.tolerance<0.0||edge.tolerance>tol{return None;}
+        !edge.tolerance.is_finite()||edge.tolerance<0.0||edge.tolerance>tol||
+        !edge.range.start.is_finite()||!edge.range.end.is_finite()||edge.range.end<=edge.range.start{return None;}
     let CurveGeometry::Line{origin,direction:line}=&edge.curve else{return None;};
     let axis=unit(line.0)?;
     if origin.0.iter().any(|v|!v.is_finite())||norm(cross(axis,direction))>1.0e-6{return None;}
@@ -112,6 +113,8 @@ fn verify_recess_floor(brep:&BRepTopology,g:&BrepAag,id:TopologyId,walls:[Topolo
     let first=rim_span(brep,g,rims[0],f,a,direction,tol)?;
     let second=rim_span(brep,g,rims[1],f,b,direction,tol)?;
     let common_length=matching_span(first,second,tol)?;
+    // Reject poorly resolved seeds before they enter downstream slot/pocket rules.
+    if tol>=width.min(common_length)*0.005{return None;}
     Some(RecessFloorCandidate{floor:id,walls,rims,width,common_length})
 }
 
