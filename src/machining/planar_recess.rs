@@ -492,6 +492,7 @@ fn island_pocket_records(b:&BRepTopology,g:&BrepAag,polygons:&[SupportingEvidenc
             if count==0||count!=bosses.len()||parts.contains(&floor)||parts.contains(&host){return None;}
             let owned:BTreeSet<_>=std::iter::once(floor).chain(parts.iter().copied()).collect();
             if !complete_island_region(b,g,floor,&owned,host,&entrance,count){return None;}
+            if !scale.is_finite()||scale<=0.0||!area.is_finite()||!island_area.is_finite()||area-island_area<=200.0*t*t{return None;}
             let net=(area-island_area)*scale*scale;let depth=depth*scale;
             if !net.is_finite()||net<=0.||!depth.is_finite()||depth<=0.{return None;}
             let parts:Vec<_>=parts.into_iter().collect();
