@@ -419,6 +419,15 @@ fn chart_area(p:&[[f64;2]])->f64{
     let o=p[0];
     (0..p.len()).map(|i|{let a=p[i];let b=p[(i+1)%p.len()];(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0])}).sum::<f64>().abs()*0.5
 }
+#[cfg(test)]
+#[test]
+fn pocket_chart_area_is_translation_invariant(){
+    let p=[[0.0,0.0],[4.0,0.0],[4.0,3.0],[0.0,3.0]];
+    let q=p.map(|v|[v[0]+1.0e12,v[1]-1.0e12]);
+    assert_eq!(chart_area(&p),12.0);
+    assert_eq!(chart_area(&q),12.0);
+    assert!(inside_chart([1.0e12+2.0,-1.0e12+1.0],&q));
+}
 fn inside_chart(p:[f64;2],poly:&[[f64;2]])->bool{
     let mut inside=false;
     for i in 0..poly.len(){
