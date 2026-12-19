@@ -58,7 +58,7 @@ fn rim_matches(brep:&BRepTopology,g:&BrepAag,id:TopologyId,s:&Stage,end:usize)->
     let CurveGeometry::Circle{center,axis:normal,radius, ..}=&edge.curve else{return false;};
     let Some(a)=axis(s)else{return false;};let Some(b)=unit(normal.0)else{return false;};
     let t=s.tolerance.max(edge.tolerance)*4.0;
-    if !positive(t)||end>1||!positive(s.radii[end]){return false;}
+    if !positive(t)||end>1||!positive(s.radii[end])||center.0.iter().any(|v|!v.is_finite()){return false;}
     g.edges().get(&id).is_some_and(|e|e.topology==EdgeTopology::Manifold&&e.analytic_valid)&&
         edge.is_closed&&edge.tolerance.is_finite()&&edge.tolerance>=0.0&&t<s.radii[end]*0.02&&
         radius.is_finite()&&(*radius-s.radii[end]).abs()<=t&&
