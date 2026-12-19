@@ -1189,7 +1189,15 @@ fn cylinder_carrier_matches(
     let offset=std::array::from_fn::<_,3,_>(|i|native.center[i]-origin[i]);
     let axial=dot(offset,unit);
     let radial=std::array::from_fn::<_,3,_>(|i|offset[i]-axial*unit[i]);
-    dot(radial,radial).sqrt() <= tol*4.0
+    if norm(radial) > tol*4.0 { return false; }
+    // A center-only check accepts tilted cylinders whose axes intersect at
+    // the midpoint. Verify both ends against the source carrier as well.
+    (0..2).all(|end| {
+        let delta=sub(endpoint(native,end),origin);
+        let axial=dot(delta,unit);
+        let radial=std::array::from_fn(|i|delta[i]-axial*unit[i]);
+        norm(radial)<=tol*4.0
+    })
 }
 
 #[cfg(test)]
