@@ -34,6 +34,7 @@ impl NodeRule{
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum LinkRule{
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     Adjacent,
     /// Every shared edge must carry this native OCCT classification.
     AllDihedral(EdgeAdjacencyKind),
