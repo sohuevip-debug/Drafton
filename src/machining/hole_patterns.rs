@@ -108,6 +108,14 @@ fn evenly_spaced(mut values:Vec<f64>,tol:f64)->Option<f64>{
     if !pitch.is_finite()||pitch<=tol*100.0{return None;}
     values.iter().enumerate().all(|(i,v)|(*v-values[0]-pitch*i as f64).abs()<=tol).then_some(pitch)
 }
+#[cfg(test)]
+#[test]
+fn array_pitch_rejects_missing_station_and_invalid_coordinates(){
+    assert_eq!(evenly_spaced(vec![0.,2.,4.,6.],1e-7),Some(2.));
+    assert!(evenly_spaced(vec![0.,2.,6.],1e-7).is_none());
+    assert!(evenly_spaced(vec![0.,f64::NAN,4.],1e-7).is_none());
+    assert!(coordinates(&[0.,2.,f64::INFINITY],1e-7).is_none());
+}
 fn coordinates(values:&[f64],tol:f64)->Option<(Vec<usize>,usize,f64)>{
     if !tol.is_finite()||tol<=0.0||values.iter().any(|v|!v.is_finite()){return None;}
     let mut ordered=values.to_vec();ordered.sort_by(f64::total_cmp);
