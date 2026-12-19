@@ -1154,6 +1154,18 @@ fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),To
                 order.reverse(); for item in &mut order {item.1=1-item.1;}
                 shoulders.reverse();
             }
+            let origin=endpoint(&bores[order[0].0].segment,order[0].1);
+            let axis=bores[order[0].0].segment.axis.map(|v|if order[0].1==0{v}else{-v});
+            let mut prior=0.0_f64;let mut prior_tol=0.0_f64;
+            if !order.iter().all(|&(i,e)|{
+                let b=&bores[i];let t=4.0*b.tolerance;
+                let a=sub(endpoint(&b.segment,e),origin);let c=sub(endpoint(&b.segment,1-e),origin);
+                let za=dot(a,axis);let zc=dot(c,axis);
+                let radial=|v:[f64;3],z:f64|norm(std::array::from_fn(|k|v[k]-z*axis[k]));
+                let ok=t.is_finite()&&t<b.segment.radius*0.02&&za.is_finite()&&zc.is_finite()&&zc-za>t&&
+                    (za-prior).abs()<=t.max(prior_tol)&&radial(a,za)<=t&&radial(c,zc)<=t;
+                prior=zc;prior_tol=t;ok
+            }){continue;}
             // An enlarged cylindrical entry is counterbore-like geometry, not
             // proof of a particular machining operation or screw standard.
             let counterbore=order.len()==2 && bores[order[0].0].segment.radius >
