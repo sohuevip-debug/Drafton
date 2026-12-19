@@ -253,7 +253,9 @@ pub struct RecognizedFeature {
     pub parameters: Value,
     pub defining_face_indices: Vec<usize>,
     pub constituent_face_indices: Vec<usize>,
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub host_face_indices: Vec<usize>,
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub instance_face_group_indices: Vec<Vec<usize>>,
     pub defining_faces: Vec<TopologyId>,
     pub constituent_faces: Vec<TopologyId>,
@@ -262,6 +264,7 @@ pub struct RecognizedFeature {
     /// Each group is one repeated physical instance, preserving Quiddity's group boundaries.
     pub instance_face_groups: Vec<Vec<TopologyId>>,
     /// Edge indices in the exact Haecceity/Quiddity edge order, when published by a record.
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub defining_edge_indices: Vec<usize>,
     pub defining_edges: Vec<TopologyId>,
     /// Local source tolerance used when comparing this feature's measured geometry.
@@ -418,6 +421,7 @@ pub struct BRepRecognition {
 /// Geometry/topology-only pass for B-Reps whose length unit is unknown.
 /// It deliberately does not run dimensional machining recognisers.
 use crate::topology::brep_aag::{BrepAag,EdgeTopology};
+#[allow(dead_code)] // Retained compatibility or diagnostic interface.
 pub fn analyze_topology_only(brep: &BRepTopology) -> GeometryTopologySummary {
     summarize_raw_cad_ir_topology(brep)
 }
@@ -426,6 +430,7 @@ pub use crate::topology::EdgeAdjacencyKind;
 
 /// Per-edge dihedral classification from Quiddity's exact B-rep kernel.
 /// Edge indices are mapped back through the unchanged CAD-IR edge order.
+#[allow(dead_code)] // Retained compatibility or diagnostic interface.
 pub fn classify_brep_adjacencies(
     brep: &BRepTopology,
     unit_scale_to_mm: f64,
@@ -573,6 +578,7 @@ pub fn recognize_brep_with_aag(brep:&BRepTopology,graph:&BrepAag,unit_scale_to_m
 
 /// Direct STEP fallback for the application's native STEP-open route. Haecceity
 /// reads exact STEP B-Rep and normalises its declared length unit to millimetres.
+#[allow(dead_code)] // Retained compatibility or diagnostic interface.
 pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
     let part = quiddity::kernel::read_step_file(path)
         .map_err(|error| format!("STEP B-Rep 读取失败：{error}"))?;
@@ -1329,7 +1335,9 @@ impl DrawingAnnotationKind {
 
 #[derive(Clone, Debug)]
 pub struct DrawingAnnotationCandidate {
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub feature_index: Option<usize>,
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub feature_family: String,
     pub view: ProjectionView,
     pub kind: DrawingAnnotationKind,
@@ -1817,6 +1825,7 @@ pub fn summarize_aag_topology(brep:&BRepTopology,graph:&BrepAag)->GeometryTopolo
     summary
 }
 
+#[allow(dead_code)] // Retained compatibility or diagnostic interface.
 fn summarize_part_topology(part: &Part) -> GeometryTopologySummary {
     let mut vertices = BTreeSet::new();
     for edge in &part.edges {
@@ -1861,6 +1870,7 @@ fn summarize_part_topology(part: &Part) -> GeometryTopologySummary {
     summary
 }
 
+#[allow(dead_code)] // Retained compatibility or diagnostic interface.
 fn summarize_part_adjacency(part: &Part, summary: &mut GeometryTopologySummary) {
     let mut adjacency = BTreeMap::<usize, BTreeSet<usize>>::new();
     let mut pairs = BTreeSet::new();
@@ -1901,6 +1911,7 @@ fn summarize_part_adjacency(part: &Part, summary: &mut GeometryTopologySummary) 
     }
 }
 
+#[allow(dead_code)] // Retained compatibility or diagnostic interface.
 fn summarize_adjacency(part: &Part, summary: &mut GeometryTopologySummary) {
     summary.convex_adjacencies = 0;
     summary.concave_adjacencies = 0;
@@ -1959,6 +1970,7 @@ pub enum ProjectionView {
 }
 
 impl ProjectionView {
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub const ORTHOGRAPHIC: [Self; 3] = [Self::Front, Self::Top, Self::Right];
     pub const ALL: [Self; 4] = [Self::Front, Self::Top, Self::Right, Self::Isometric];
 
@@ -2004,6 +2016,7 @@ pub enum ProjectionCurveClass {
 
 #[derive(Clone, Debug)]
 pub struct BRepProjectedCurve {
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub id: ProjectionCurveId,
     pub source: ProjectionSource,
     /// Deterministic segment ordinal within one source entity and camera.
