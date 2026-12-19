@@ -51,7 +51,7 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
     b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     let tol=tolerance(b,options)?;
     let (analytic_uv, spline_uv)=verify_source_uv_geometry(b,frames,tol)?;
-    let certified_uv=certify_affine_support_curves(b,frames,tol)?;
+    let certified_uv=certify_affine_support_curves(b,frames,tol)?+certify_analytic_conic_supports(b,frames,tol)?;
     let groups=step_brep::regions(b)?;
     let sheet_ids:BTreeSet<_>=b.bodies.iter().flat_map(|body|body.shells.iter().copied()).collect();
     if groups.is_empty()&&sheet_ids.is_empty(){return Err("no explicitly owned volume or sheet".into());}
@@ -623,6 +623,45 @@ fn certify_affine_support_curves(b:&BRepTopology,frames:&BRepParameterFrames,tol
     Ok(count)
 }
 
+/// A conic and its lifted UV branch both have C+A cos(t)+B sin(t)
+/// when the support is planar, or a fixed latitude of a revolution surface.
+/// Prove a uniform spatial residual bound by comparing these coefficients;
+/// this is not a fit to chart samples or a rational reparameterization.
+fn certify_analytic_conic_supports(b:&BRepTopology,frames:&BRepParameterFrames,tol:f64)->R<usize>{
+    let mut count=0;
+    for face in &b.faces{
+        for uv in &face.edge_curves{
+            let edge=b.edges.iter().find(|e|e.id==uv.edge).ok_or("conic UV edge missing")?;
+            let (center,major,minor)=match &edge.curve{
+                CurveGeometry::Circle{center,radius,..}=>(center.0,*radius,*radius),
+                CurveGeometry::Ellipse{center,major_radius,minor_radius,..}=>(center.0,*major_radius,*minor_radius),
+                _=>continue,
+            };
+            let harmonic=match (&face.surface,&uv.curve){
+                (SurfaceGeometry::Plane{..},Curve2D::Circle{..}|Curve2D::Ellipse{..})=>true,
+                (SurfaceGeometry::Cylinder{..}|SurfaceGeometry::Cone{..}|SurfaceGeometry::Sphere{..}|SurfaceGeometry::Torus{..},
+                    Curve2D::Line{direction,..})=>direction.0[0].abs()==1. && direction.0[1]==0.,
+                _=>false,
+            };
+            if !harmonic{continue;}
+            let frame=frames.curves.get(&edge.id).ok_or("conic lacks angular frame")?;
+            let x=DVec3::from_array(frame.x.0);
+            let y=DVec3::from_array(frame.z.0).cross(x);
+            let lift=|t|analytic_support_point(face,frames,uv.curve.point_at_parameter(t).ok_or("invalid harmonic UV")?);
+            // The matched structural form guarantees a harmonic function at
+            // every t, including outside the trim. Extract its coefficients.
+            let p=lift(0.)?;let q=lift(std::f64::consts::PI)?;let r=lift(std::f64::consts::FRAC_PI_2)?;
+            let c=(p+q)*0.5;let a=p-c;let d=r-c;
+            let bound=(c-DVec3::from_array(center)).length()+(a-x*major).length()+(d-y*minor).length();
+            if !bound.is_finite()||bound>tol{
+                return Err(format!("edge {} face {} harmonic UV/3D residual bound {bound} exceeds {tol}",edge.id.0,face.id.0));
+            }
+            count+=1;
+        }
+    }
+    Ok(count)
+}
+
 fn curve_samples(b:&BRepTopology,frames:&BRepParameterFrames,e:&BRepEdge,tol:f64)->R<Vec<DVec3>>{
     let mut samples=Vec::new();
     let count=17;
@@ -745,7 +784,29 @@ fn verify_surface(f:&BRepFace,frames:&BRepParameterFrames,face:&Face,tol:f64)->R
 /// polynomial functions are represented exactly by their Greville coefficients.
 /// A different knot insertion/degree elevation is conservatively rejected
 /// until a common-basis conversion is available.
+fn uv_conic_coefficients(curve:&Curve2D)->Option<[f64;6]>{
+    match curve{
+        Curve2D::Circle{center,radius}=>Some([center.0[0],center.0[1],*radius,0.,0.,*radius]),
+        Curve2D::Ellipse{center,major_radius,minor_radius}=>Some([center.0[0],center.0[1],*major_radius,0.,0.,*minor_radius]),
+        _=>None,
+    }
+}
+fn verify_native_uv_conic(expected:[f64;6],actual:&[f64])->R<()>{
+    if actual.len()!=6||actual.iter().chain(expected.iter()).any(|x|!x.is_finite()){
+        return Err("missing native analytic UV conic law".into());
+    }
+    // A uniform residual bound follows directly from harmonic coefficients.
+    let bound=(0..3).map(|i|(actual[2*i]-expected[2*i]).hypot(actual[2*i+1]-expected[2*i+1])).sum::<f64>();
+    if bound>1e-7{return Err(format!("native UV conic coefficient residual {bound}"));}
+    Ok(())
+}
 fn verify_pcurve_basis(source:&EdgeOnFace,actual:&cadrum::PCurveData)->R<()>{
+    if let Some(expected)=uv_conic_coefficients(&source.curve){
+        if !same(actual.first,source.range.start,1e-8)||!same(actual.last,source.range.end,1e-8){
+            return Err("native UV conic angular domain changed".into());
+        }
+        return verify_native_uv_conic(expected,&actual.conic_coefficients);
+    }
     if !actual.nurbs_found || actual.periodic || actual.control_points.is_empty()
         || !same(actual.first,source.range.start,1e-8)||!same(actual.last,source.range.end,1e-8) {
         return Err("missing exact UV basis or changed edge parameter domain".into());
@@ -854,6 +915,42 @@ fn verify_pcurves(source:&BRepFace,face:&Face,map:&HashMap<TopologyId,u64>)->R<(
 #[cfg(test)]
 mod curve_tests{
     use super::*;
+    #[test]
+    fn native_uv_conic_certificate_rejects_phase_reversal_and_locus_only(){
+        let c=Curve2D::Ellipse{center:Point2([2.,3.]),major_radius:5.,minor_radius:2.};
+        let expected=uv_conic_coefficients(&c).unwrap();
+        assert!(verify_native_uv_conic(expected,&expected).is_ok());
+        assert!(verify_native_uv_conic(expected,&[2.,3.,5.,0.,0.,-2.]).is_err());
+        assert!(verify_native_uv_conic(expected,&[2.,3.,-5.,0.,0.,-2.]).is_err());
+        assert!(verify_native_uv_conic(expected,&[]).is_err());
+    }
+
+    #[test]
+    fn harmonic_certificate_checks_independent_plane_and_cylinder_branches(){
+        let eid=TopologyId(3);let pid=TopologyId(1);let cid=TopologyId(2);
+        let range=ParameterRange2D{start:0.3,end:2.1};
+        let plane=BRepFace{id:pid,wires:vec![],wire_roles:vec![],
+            edge_curves:vec![EdgeOnFace{edge:eid,curve:Curve2D::Circle{center:Point2([0.,0.]),radius:2.},range,orientation:Orientation::Forward}],
+            uv_bounds:None,u_periodic:false,v_periodic:false,
+            surface:SurfaceGeometry::Plane{origin:Point3([0.,0.,5.]),normal:Direction3([0.,0.,1.])},
+            orientation:Orientation::Forward,tolerance:1e-7,material_index:None};
+        let cylinder=BRepFace{id:cid,wires:vec![],wire_roles:vec![],
+            edge_curves:vec![EdgeOnFace{edge:eid,curve:Curve2D::Line{origin:Point2([std::f64::consts::TAU,5.]),direction:Point2([1.,0.])},range,orientation:Orientation::Forward}],
+            uv_bounds:None,u_periodic:true,v_periodic:false,
+            surface:SurfaceGeometry::Cylinder{origin:Point3([0.,0.,0.]),axis:Direction3([0.,0.,1.]),radius:2.},
+            orientation:Orientation::Forward,tolerance:1e-7,material_index:None};
+        let edge=BRepEdge{id:eid,vertices:vec![],
+            curve:CurveGeometry::Circle{center:Point3([0.,0.,5.]),axis:Direction3([0.,0.,1.]),radius:2.,ref_dir:Some(Direction3([1.,0.,0.]))},
+            range:ParameterRange{start:range.start,end:range.end},orientation:Orientation::Forward,tolerance:1e-7,is_closed:false};
+        let mut b=BRepTopology{vertices:vec![],edges:vec![edge],faces:vec![plane,cylinder],wires:vec![],loops:vec![],coedges:vec![],
+            shells:vec![],solids:vec![],regions:vec![],bodies:vec![],compounds:vec![]};
+        let mut frames=BRepParameterFrames::default();
+        let frame=ParameterFrame3{x:Direction3([1.,0.,0.]),z:Direction3([0.,0.,1.])};
+        frames.curves.insert(eid,frame);frames.surfaces.insert(pid,frame);frames.surfaces.insert(cid,frame);
+        assert_eq!(certify_analytic_conic_supports(&b,&frames,1e-7).unwrap(),2);
+        if let Curve2D::Line{origin,..}=&mut b.faces[1].edge_curves[0].curve{origin.0[0]+=0.002;}
+        assert!(certify_analytic_conic_supports(&b,&frames,1e-7).is_err());
+    }
     #[test]
     fn source_uv_lift_checks_both_cylindrical_seam_branches(){
         let face=BRepFace{
