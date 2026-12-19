@@ -404,6 +404,7 @@ pub use super::evidence::SupportingEvidenceRecord;
 
 #[derive(Clone, Debug, Default)]
 pub struct BRepRecognition {
+    pub topo_features: Vec<crate::topology::topology_features::TopoGeomFeature>,
     pub features: Vec<RecognizedFeature>,
     /// Evidence-only records (levels, risers, radial profiles) kept separate from features.
     pub supporting_evidence: Vec<SupportingEvidenceRecord>,
@@ -481,6 +482,88 @@ fn classify_brep_adjacencies_from_part(
     result
 }
 
+/// Map kernel classifications to the source IDs established by build_haecceity_part.
+/// No geometric relationship is inferred by this presentation layer.
+fn map_part_topology(brep: &BRepTopology, graph: &BrepAag, part: &Part,
+    adjacency: &BTreeMap<TopologyId, EdgeAdjacencyKind>,
+) -> Result<Vec<crate::topology::topology_features::TopoGeomFeature>, String> {
+    use crate::topology::topology_features::{TopoGeomFeature, TopoGeomFeatureKind as K};
+    if part.faces.len() != brep.faces.len() || part.edges.len() != brep.edges.len() {
+        return Err("Haecceity source identity count mismatch".into());
+    }
+    let mut out = Vec::new();
+    let mut add = |kind: K, entity_id: TopologyId, entity_kind: &'static str, related_entity_ids: Vec<TopologyId>, detail: &str| {
+        out.push(TopoGeomFeature { kind, entity_id, entity_kind, related_entity_ids, detail: detail.into() });
+    };
+    // These are explicit source records, not inferred geometric features.
+    let mut vertex_faces = BTreeMap::<TopologyId,BTreeSet<TopologyId>>::new();
+    for edge in &brep.edges {
+        for vertex in &edge.vertices {
+            vertex_faces.entry(*vertex).or_default().extend(graph.edge_faces(edge.id).iter().copied());
+        }
+    }
+    for vertex in &brep.vertices {
+        let faces = vertex_faces.remove(&vertex.id).unwrap_or_default();
+        add(K::Vertex, vertex.id, "Vertex", faces.into_iter().collect(), "CAD-IR source vertex");
+    }
+    for shell in &brep.shells { add(K::Shell, shell.id, "Shell", shell.faces.clone(), "CAD-IR source shell"); }
+    for solid in &brep.solids {
+        let faces = brep.shells.iter().filter(|shell|solid.shells.contains(&shell.id))
+            .flat_map(|shell|shell.faces.iter().copied()).collect::<BTreeSet<_>>();
+        add(K::Solid, solid.id, "Solid", faces.into_iter().collect(), "CAD-IR source solid");
+    }
+    for boundary in &brep.loops {
+        let kind = if !boundary.is_closed { K::OpenLoop } else {
+            match boundary.role {
+                cad_ir::topology::WireRole::Outer => K::OuterLoop,
+                cad_ir::topology::WireRole::Inner => K::InnerLoop,
+                cad_ir::topology::WireRole::Unknown => continue,
+            }
+        };
+        add(kind, boundary.id, "Loop", vec![boundary.face], "CAD-IR explicit loop role");
+    }
+    for wire in &brep.wires {
+        let faces = brep.faces.iter().filter(|face|face.wires.contains(&wire.id))
+            .map(|face|face.id).collect();
+        add(if wire.is_closed {K::ClosedWire} else {K::OpenWire},wire.id,"Wire",faces,"CAD-IR explicit wire");
+    }
+    for (source, face) in brep.faces.iter().zip(&part.faces) {
+        let kind = match &face.surface {
+            Surface::Plane {..} => K::PlaneFace, Surface::Cylinder {..} => K::CylinderFace,
+            Surface::Cone {..} => K::ConeFace, Surface::Sphere {..} => K::SphereFace,
+            Surface::Torus {..} => K::TorusFace, Surface::Freeform {..} => K::BSplineFace,
+            _ => K::OtherSurfaceFace,
+        };
+        add(kind, source.id, "Face", vec![], "Haecceity surface carrier");
+    }
+    for (source, edge) in brep.edges.iter().zip(&part.edges) {
+        let kind = match &edge.curve {
+            Curve::Line {..} => K::LineEdge, Curve::Circle {..} => K::CircleEdge,
+            Curve::Ellipse {..} => K::EllipseEdge, Curve::Nurbs(_) => K::BSplineEdge,
+            _ => K::OtherCurveEdge,
+        };
+        add(kind, source.id, "Edge", vec![], "Haecceity curve carrier");
+        if let Some(incident) = graph.edges().get(&source.id) {
+            let kind = match incident.topology {
+                EdgeTopology::Boundary => Some(K::BoundaryEdge), EdgeTopology::Seam => Some(K::SeamEdge),
+                EdgeTopology::Manifold => Some(K::ManifoldEdge), EdgeTopology::NonManifold => Some(K::NonManifoldEdge),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                add(kind, source.id, "Edge", incident.faces.clone(), "Source B-Rep incidence");
+            }
+        }
+        if let Some(class) = adjacency.get(&source.id) {
+            let kind = match class {
+                EdgeAdjacencyKind::Convex => K::ConvexEdge, EdgeAdjacencyKind::Concave => K::ConcaveEdge,
+                EdgeAdjacencyKind::Smooth => K::SmoothEdge, EdgeAdjacencyKind::Unknown => K::UnknownDihedralEdge,
+            };
+            add(kind, source.id, "Edge", vec![], "Haecceity arc classification");
+        }
+    }
+    Ok(out)
+}
+
 /// Update face-pair statistics from independently classified source edges.
 pub fn apply_native_adjacencies(
     brep: &BRepTopology,
@@ -532,11 +615,12 @@ pub fn recognize_brep_with_aag(brep:&BRepTopology,graph:&BrepAag,unit_scale_to_m
         return Err("源长度单位未知或无效，拒绝按猜测单位执行 B-Rep 特征识别".into());
     }
     let mut topology = summarize_aag_topology(brep,graph);
-    if let Some(edges) = native { apply_aag_adjacencies(graph,&mut topology,edges); }
+    let _ = native; // Compatibility argument; only Haecceity classes are authoritative.
     let built = match build_haecceity_part(brep, unit_scale_to_mm) {
         Ok(built) => built,
         Err(error) => {
             return Ok(BRepRecognition {
+                topo_features: Vec::new(),
                 features: Vec::new(),
                 supporting_evidence: Vec::new(),
                 topology,
@@ -547,19 +631,18 @@ pub fn recognize_brep_with_aag(brep:&BRepTopology,graph:&BrepAag,unit_scale_to_m
                 candidate_count: 0,
                 rejected_candidate_count: 0,
                 recognizer_failure_count: 1,
-                edge_adjacencies: native.cloned().unwrap_or_default(),
+                edge_adjacencies: BTreeMap::new(),
             });
         }
     };
-    let edge_adjacencies = match native {
-        Some(edges) => edges.clone(),
-        None => classify_brep_adjacencies_from_part(graph, &built.part),
-    };
+    let edge_adjacencies = classify_brep_adjacencies_from_part(graph, &built.part);
+    let topo_features = map_part_topology(brep, graph, &built.part, &edge_adjacencies)?;
     apply_aag_adjacencies(graph,&mut topology,&edge_adjacencies);
     if built.part.solids.is_empty() {
         let mut diagnostics = built.diagnostics;
         diagnostics.push("该 B-Rep 没有闭合实体，仅完成几何/拓扑分析；本阶段暂不对开放 Shell/Sheet Body 执行加工特征识别。".into());
         return Ok(BRepRecognition {
+            topo_features,
             features: Vec::new(),
             supporting_evidence: Vec::new(),
             topology,
@@ -571,7 +654,12 @@ pub fn recognize_brep_with_aag(brep:&BRepTopology,graph:&BrepAag,unit_scale_to_m
             edge_adjacencies,
         });
     }
-    let mut result = recognize_part(&built.part, Some(brep), Some(graph), unit_scale_to_mm, built.diagnostics)?;
+    let mut result = match recognize_part(&built.part, Some(brep), Some(graph), unit_scale_to_mm, built.diagnostics) {
+        Ok(result) => result,
+        Err(error) => BRepRecognition { recognizer_failure_count: 1, diagnostics: vec![error], face_count: brep.faces.len(), ..Default::default() },
+    };
+    result.topo_features = topo_features;
+    crate::topology::topology_features::append_verified_transitions(&mut result.topo_features, &result.features);
     result.topology = topology;
     result.edge_adjacencies = edge_adjacencies;
     Ok(result)
@@ -586,6 +674,7 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
     let topology = summarize_part_topology(&part);
     if part.solids.is_empty() {
         return Ok(BRepRecognition {
+            topo_features: Vec::new(),
             features: Vec::new(),
             supporting_evidence: Vec::new(),
             topology,
@@ -662,6 +751,7 @@ fn recognize_part(
     }
     let face_ids = source_brep.map(|brep| brep.faces.iter().map(|face| face.id).collect::<Vec<_>>());
     let mut result = BRepRecognition {
+        topo_features: Vec::new(),
         features: Vec::new(),
         supporting_evidence: Vec::new(),
         topology: GeometryTopologySummary::default(),
@@ -935,7 +1025,7 @@ fn recognize_part(
             });
         }
     }
-    derive_cross_face_relations(&mut result.features);
+    // Do not infer additional feature relationships beyond Quiddity member records.
 
     if !evidence.rejected_candidates.is_empty() {
         result.diagnostics.push(format!(
@@ -1233,80 +1323,6 @@ fn json_vec3(value: Option<&Value>) -> Option<[f64; 3]> {
         values.get(2)?.as_f64()?,
     ];
     point.iter().all(|value| value.is_finite()).then_some(point)
-}
-
-fn hole_axis_line(feature: &RecognizedFeature) -> Option<([f64; 3], [f64; 3])> {
-    let mut direction = vector_unit(json_vec3(feature.parameters.get("axis"))?)?;
-    let location = json_vec3(feature.parameters.get("location"))?;
-    if let Some(component) = direction.iter().find(|component| component.abs() > 1.0e-9) {
-        if *component < 0.0 { direction = direction.map(|value| -value); }
-    }
-    Some((location, direction))
-}
-
-fn same_axis_line(
-    a: ([f64; 3], [f64; 3]),
-    b: ([f64; 3], [f64; 3]),
-    linear_tolerance_mm: f64,
-) -> bool {
-    let angular_error = vector_dot(vector_cross(a.1, b.1), vector_cross(a.1, b.1)).sqrt();
-    angular_error <= 1.0e-6
-        && vector_dot(vector_cross(vector_sub(b.0, a.0), a.1),
-            vector_cross(vector_sub(b.0, a.0), a.1)).sqrt() <= linear_tolerance_mm
-}
-
-fn derive_cross_face_relations(features: &mut [RecognizedFeature]) {
-    // Coaxial holes are grouped by their complete axis line, not by parallel direction alone.
-    let holes: Vec<_> = features.iter().enumerate()
-        .filter(|(_, feature)| feature.family == "holes")
-        .filter_map(|(index, feature)| hole_axis_line(feature).map(|line| (index, line)))
-        .collect();
-    let mut ungrouped: BTreeSet<_> = holes.iter().map(|(index, _)| *index).collect();
-    while let Some(first) = ungrouped.pop_first() {
-        let Some((_, first_line)) = holes.iter().find(|(index, _)| *index == first) else { continue };
-        let members = holes.iter().filter_map(|(index, line)| {
-            (*index == first || (ungrouped.contains(index) && same_axis_line(
-                *first_line,
-                *line,
-                features[first].geometry_tolerance_mm.max(features[*index].geometry_tolerance_mm),
-            )))
-                .then_some(*index)
-        }).collect::<Vec<_>>();
-        if members.len() < 2 { continue; }
-        for index in &members { ungrouped.remove(index); }
-        for index in &members {
-            let related = members.iter().filter(|other| *other != index).copied().collect();
-            features[*index].relations.push(FeatureRelation {
-                kind: FeatureRelationKind::CoaxialHoleAxis,
-                related_feature_indices: related,
-                detail: format!(
-                    "{} 个已接受孔特征的轴线重合；局部线距容差 {:.4} mm，方向夹角容差 1e-6 rad。",
-                    members.len(),
-                    members.iter().map(|member| features[*member].geometry_tolerance_mm)
-                        .fold(1.0e-3_f64, f64::max),
-                ),
-            });
-        }
-    }
-
-    // A turned profile key is Quiddity's proof that the axial steps belong to one profile.
-    let mut profiles = HashMap::<String, Vec<usize>>::new();
-    for (index, feature) in features.iter().enumerate() {
-        if feature.family != "turned_steps" { continue; }
-        let Some(profile) = feature.parameters.get("profile").filter(|value| !value.is_null()) else { continue };
-        if let Ok(key) = serde_json::to_string(profile) {
-            profiles.entry(key).or_default().push(index);
-        }
-    }
-    for members in profiles.into_values().filter(|members| members.len() > 1) {
-        for index in &members {
-            features[*index].relations.push(FeatureRelation {
-                kind: FeatureRelationKind::TurnedStepProfile,
-                related_feature_indices: members.iter().filter(|other| *other != index).copied().collect(),
-                detail: format!("{} 个阶梯段共享 Quiddity 的同一回转轮廓证据。", members.len()),
-            });
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2340,7 +2356,8 @@ fn convert_face_loops(
     coedges: &HashMap<TopologyId, &BRepCoedge>,
     wires: &HashMap<TopologyId, &BRepWire>,
 ) -> Result<Vec<Loop>, String> {
-    let explicit: Vec<&BRepLoop> = brep.loops.iter().filter(|item| item.face == face.id).collect();
+    let mut explicit: Vec<&BRepLoop> = brep.loops.iter().filter(|item| item.face == face.id).collect();
+    explicit.sort_by_key(|boundary| boundary.role != cad_ir::topology::WireRole::Outer);
     let mut result = Vec::new();
 
     if !explicit.is_empty() {
@@ -2772,31 +2789,7 @@ mod tests {
         assert_eq!(callout.source, ProjectionSource::Face(TopologyId(601)));
     }
 
-    #[test]
-    fn coaxial_holes_group_by_axis_line_not_parallel_direction() {
-        let mut features = vec![
-            empty_recognized_feature("holes", serde_json::json!({
-                "axis": [0.0, 0.0, 1.0], "location": {"value": [10.0, 20.0, 0.0], "frame": null}
-            })),
-            empty_recognized_feature("holes", serde_json::json!({
-                "axis": [0.0, 0.0, -1.0], "location": {"value": [10.0, 20.0, 40.0], "frame": null}
-            })),
-            empty_recognized_feature("holes", serde_json::json!({
-                "axis": [0.0, 0.0, 1.0], "location": {"value": [10.01, 20.0, 0.0], "frame": null}
-            })),
-        ];
-        derive_cross_face_relations(&mut features);
-        assert!(features[0].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
-        assert!(features[1].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
-        assert!(!features[2].relations.iter().any(|r| r.kind == FeatureRelationKind::CoaxialHoleAxis));
-    }
 
-    #[test]
-    fn coaxial_grouping_rejects_small_but_real_axis_angle_differences() {
-        let a = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
-        let b = ([0.0, 0.0, 0.0], vector_unit([5.0e-4, 0.0, 1.0]).unwrap());
-        assert!(!same_axis_line(a, b, 1.0e-3));
-    }
 
     #[test]
     fn edge_index_parsing_is_atomic_and_rejects_invalid_members() {
@@ -2817,23 +2810,6 @@ mod tests {
         assert!(map_face_indices(&[2], &ids).is_err());
     }
 
-    #[test]
-    fn turned_steps_group_only_when_the_profile_proof_matches() {
-        let shared_profile = serde_json::json!({
-            "axis": "z", "axis_origin": [0.0, 0.0, 0.0], "profile_id": "main"
-        });
-        let mut features = vec![
-            empty_recognized_feature("turned_steps", serde_json::json!({"profile": shared_profile.clone()})),
-            empty_recognized_feature("turned_steps", serde_json::json!({"profile": shared_profile})),
-            empty_recognized_feature("turned_steps", serde_json::json!({
-                "profile": {"axis": "z", "axis_origin": [1.0, 0.0, 0.0], "profile_id": "other"}
-            })),
-        ];
-        derive_cross_face_relations(&mut features);
-        assert!(features[0].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
-        assert!(features[1].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
-        assert!(!features[2].relations.iter().any(|r| r.kind == FeatureRelationKind::TurnedStepProfile));
-    }
 
     fn two_edge_transition_brep(second_direction: [f64; 3]) -> BRepTopology {
         use cad_ir::topology::{
@@ -3157,8 +3133,25 @@ mod tests {
         let report = recognize_brep(&empty, 1.0).unwrap();
         assert_eq!(report.topology.face_count, 0);
         assert!(report.features.is_empty());
+        assert!(report.topo_features.is_empty());
         assert_eq!(report.recognizer_failure_count, 1);
         assert!(!report.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn upstream_cube_topology_preserves_source_face_and_edge_ids() {
+        use crate::topology::topology_features::TopoGeomFeatureKind as K;
+        let solid = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::new(2.,3.,4.));
+        let snapshot = crate::step_snapshot::extract(&solid).expect("native snapshot");
+        let brep = &snapshot.brep;
+        let graph = BrepAag::build(brep).expect("source incidence");
+        let built = build_haecceity_part(brep,1.0).expect("Haecceity input");
+        let adjacency = classify_brep_adjacencies_from_part(&graph,&built.part);
+        let mapped = map_part_topology(brep,&graph,&built.part,&adjacency).expect("source mapping");
+        assert_eq!(mapped.iter().filter(|f|f.kind==K::PlaneFace).map(|f|f.entity_id).collect::<BTreeSet<_>>(),
+            brep.faces.iter().map(|f|f.id).collect::<BTreeSet<_>>());
+        assert_eq!(mapped.iter().filter(|f|f.kind==K::LineEdge).map(|f|f.entity_id).collect::<BTreeSet<_>>(),
+            brep.edges.iter().map(|e|e.id).collect::<BTreeSet<_>>());
     }
 
     #[test]

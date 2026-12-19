@@ -1,13 +1,13 @@
 //! Headless AAG acceptance for STEP/XDE and the native CAD-IR adapters.
 //! Never infer labels from ordinals or count incomplete recognition as accuracy.
-use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Write, path::Path, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::Write, path::Path, };
 use cad_ir::{Document, GeometryData, GeometryId, UnitSystem};
 use cad_ir::topology::{BRepParameterFrames, BRepTopology, TopologyId};
 use cadrum::Solid;
 use serde_json::{json, Value};
-use crate::{NativeHlrInput, native_feature_pipeline, verify_recovered_native_identity};
+use crate::{NativeHlrInput, upstream_evaluation_export, verify_recovered_native_identity};
 use crate::drawing_engine::classify_occt_adjacencies;
-use crate::machining::feature_instances;
+use crate::machining::legacy_quiddity;
 use crate::topology::{brep_aag::{BrepAag, DihedralSource, EdgeTopology}, topology_features, EdgeAdjacencyKind};
 
 fn audit_graph(brep: &BRepTopology, graph: &BrepAag) -> Result<(), String> {
@@ -76,7 +76,7 @@ fn geometry(
     };
     if !isolation_report.is_empty() {
         let errors=brep.validate_incidence().err().unwrap_or_default();
-        let topology=topology_features::recognize_with_aag(brep,&graph);
+        let topology: Vec<topology_features::TopoGeomFeature> = Vec::new();
         let mut counts=BTreeMap::<String,usize>::new();
         let features:Vec<_>=topology.iter().map(|feature|{
             let class=format!("{:?}",feature.kind);
@@ -96,7 +96,7 @@ fn geometry(
             "connected_components":graph.components().values().copied().collect::<BTreeSet<_>>().len(),
             "structural_errors":errors.iter().map(|error|format!("{error:?}")).collect::<Vec<_>>(),
             "isolation_diagnostics":isolation_report,
-            "topology_recognition":{"status":"partial_valid_components","feature_count":features.len(),
+            "topology_recognition":{"status":"skipped_incomplete_source","feature_count":features.len(),
                 "class_counts":counts,"features":features,
                 "metrics":{"precision":null,"recall":null,"f1":null,"face_iou":null}},
             "machining_recognition":{"status":"skipped_incomplete_topology","feature_count":0,
@@ -132,7 +132,14 @@ fn geometry(
         }
     }
 
-    let topology = topology_features::recognize_with_aag(brep, &graph);
+    let recognition = scale.filter(|v| v.is_finite() && *v > 0.0).and_then(|scale| {
+        match legacy_quiddity::recognize_brep_with_aag(brep,&graph,scale,None) {
+            Ok(result) => { diagnostics.extend(result.diagnostics.iter().cloned()); Some(result) },
+            Err(error) => { diagnostics.push(error); None }
+        }
+    });
+    let machining = recognition.as_ref().map(|result|upstream_evaluation_export(result,id)).unwrap_or(Value::Null);
+    let topology = recognition.map(|result|result.topo_features).unwrap_or_default();
     let mut topology_counts = BTreeMap::<String, usize>::new();
     let topology_features: Vec<_> = topology.iter().map(|feature| {
         let class = format!("{:?}", feature.kind);
@@ -141,17 +148,6 @@ fn geometry(
             "related_ids": feature.related_entity_ids.iter().map(|id| id.0).collect::<Vec<_>>(),
             "detail": feature.detail})
     }).collect();
-    let graph = Arc::new(graph);
-    let machining = if native_complete {
-        if let (Some(native), Some(scale)) = (native.as_ref(), scale.filter(|v| v.is_finite() && *v > 0.0)) {
-            let (inventory, _, _, _, _, _) = native_feature_pipeline(
-                brep, &graph, id, scale, Some(native), true, &mut diagnostics);
-            feature_instances::evaluation_export(&graph, &inventory, Some(id.0))
-        } else {
-            diagnostics.push("manufacturing recognition requires verified native identities and known units".into());
-            Value::Null
-        }
-    } else { Value::Null };
     let mut edge_counts = BTreeMap::<String, usize>::new();
     for attribute in graph.edges().values() {
         *edge_counts.entry(format!("{:?}", attribute.topology)).or_default() += 1;
@@ -191,9 +187,9 @@ fn geometry(
         "uv": {"coedge_uses":coverage.coedge_uses,"evaluable":coverage.evaluable,"missing":coverage.missing,
             "unavailable":coverage.unavailable,"invalid":coverage.invalid,"faces_without_explicit_loops":coverage.faces_without_explicit_loops,
             "strict_validation_findings":strict_findings},
-        "topology_recognition": {"status":"complete","feature_count":topology_features.len(),"class_counts":topology_counts,"features":topology_features,
+        "topology_recognition": {"status":if topology_features.is_empty() {"unavailable"} else {"mapped_upstream"},"feature_count":topology_features.len(),"class_counts":topology_counts,"features":topology_features,
             "metrics":{"precision":null,"recall":null,"f1":null,"face_iou":null}},
-        "machining_recognition": {"status":if machining.is_null() {"skipped_missing_native_evidence"} else {"complete"},
+        "machining_recognition": {"status":if machining.is_null() {"skipped_or_failed_upstream"} else if machining["complete"].as_bool()==Some(true) {"complete"} else {"incomplete_upstream"},
             "feature_count":machining.get("features").and_then(Value::as_array).map_or(0,|items|items.len()),
             "result":machining,"metrics":{"precision":null,"recall":null,"f1":null,"face_iou":null}},
         "diagnostics": diagnostics,

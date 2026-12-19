@@ -18,8 +18,8 @@ mod step_ir_import;
 mod face_alignment;
 mod aag_audit;
 
-use topology::{brep_aag, aag_fold, aag_rules, topology_features};
-use machining::{legacy_quiddity, native_machining, feature_instances, hole_patterns, planar_recess, recess_seed};
+use topology::{brep_aag, topology_features};
+use machining::legacy_quiddity;
 use legacy_quiddity::{
     BRepProjectedCurve, DrawingAnnotationCandidate, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
 };
@@ -245,87 +245,33 @@ fn show_startup_error(message: &str) {
     }
 }
 
-// Both viewport and headless evaluation use exactly this native producer chain.
-fn native_feature_pipeline(
-    brep:&cad_ir::topology::BRepTopology,graph:&Arc<brep_aag::BrepAag>,
-    geometry_id:cad_ir::GeometryId,unit_scale:f64,native_hlr:Option<&NativeHlrInput>,
-    native_adjacency:bool,diagnostics:&mut Vec<String>,
-)->(feature_instances::Inventory,Vec<machining::evidence::SupportingEvidenceRecord>,
-    Vec<topology_features::TopoGeomFeature>,Option<Vec<topology_features::TopoGeomFeature>>,
-    Option<Arc<aag_fold::FoldedAag>>,Vec<topology_features::TopoGeomFeature>){
-    let mut producers_complete=native_adjacency&&native_hlr.is_some();
-    let recess_records=match recess_seed::recess_floor_candidates(brep,&graph,
-        aag_rules::SearchLimits{work:2_000_000,matches:20_000}){
-        Ok(candidates)=>candidates,
-        Err(error)=>{
-            producers_complete=false;
-            diagnostics.push(format!("Geometry {}：AAG 凹区搜索未完整完成（{error:?}），不发布部分候选。",geometry_id.0));
-            Vec::new()
-        }
-    };
-    let recess_candidates=recess_records.iter().filter_map(|c|{
-            let width=c.width*unit_scale;let length=c.common_length*unit_scale;
-            if !width.is_finite()||!length.is_finite()||width<=0.0||length<=0.0{return None;}
-            Some(topology_features::TopoGeomFeature{
-                kind:topology_features::TopoGeomFeatureKind::ParallelWallRecessCandidate,
-                entity_id:c.floor,entity_kind:"Face",related_entity_ids:c.walls.to_vec(),
-                detail:format!("AAG 凹区候选：双侧凹边、平行壁、同一实体及等长边界已复核；间距 {:.6} mm，连续长度 {:.6} mm；尚未判断开口、深度及槽/型腔归属",width,length),
-            })
-        }).collect::<Vec<_>>();
-    let mut native_evidence = match native_hlr {
-        Some(native) => match native_machining::cylindrical_evidence_with_aag(
-            brep, &graph, &native.solids, &native.occt_face_ids, unit_scale) {
-            Ok(records) => records,
-            Err(error) => {
-                producers_complete=false;
-                diagnostics.push(format!("Geometry {}：OCCT 圆柱段识别失败：{error}", geometry_id.0));
-                Vec::new()
-            }
-        },
-        // STEP-free paths have no OCCT clearance sampling. Publish only the
-        // analytic carrier provable from the neutral B-Rep, explicitly marked
-        // as unresolved so callers never confuse it with native evidence.
-        None => match native_machining::neutral_cylindrical_evidence(brep, &graph, unit_scale) {
-            Ok(records) => records,
-            Err(error) => {
-                diagnostics.push(format!("Geometry {}：中性圆柱证据识别失败：{error}", geometry_id.0));
-                Vec::new()
-            }
-        },
-    };
-    let mut planar_records=planar_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
-    planar_recess::reconcile_keyseat_hosts(&graph,&mut planar_records,&native_evidence,native_evidence.len());
-    native_evidence.extend(planar_records);
-    let perforated=planar_recess::perforated_pocket_records(brep,&graph,&native_evidence,unit_scale,native_evidence.len());
-    native_evidence.extend(perforated);
-    let rounded_records=machining::rounded_recess::records(brep,&graph,&recess_records,unit_scale,native_evidence.len());
-    native_evidence.extend(rounded_records);
-    // Build native folds once before the instance inventory.
-    let native_topo=if native_adjacency&&graph.source()==brep_aag::DihedralSource::Occt{
-        Some(topology_features::recognize_with_aag(brep,&graph))
-    }else{None};
-    let folded_aag=native_topo.as_ref().map(|features|
-        Arc::new(aag_fold::FoldedAag::from_native_with_junctions(brep,graph.clone(),features)));
-    let (folded_features,folded_records)=folded_aag.as_ref().map(|fold|
-        planar_recess::folded_candidates_with_records(brep,&graph,fold,unit_scale,native_evidence.len()))
-        .unwrap_or_default();
-    native_evidence.extend(folded_records);
-    let mut inventory=feature_instances::build(&graph,&native_evidence,&recess_records,unit_scale,500_000);
-    if let Some(links)=machining::bore_links::recognize(brep,&graph,&inventory,unit_scale,500_000){
-        inventory.bore_links=links;inventory.bore_links_complete=true;
-    }else{
-        diagnostics.push(format!("Geometry {}：孔壁联合证据搜索未完成，不发布部分结果。",geometry_id.0));
-    }
-    if let Some(groups)=machining::bore_links::groups(&graph,&inventory,unit_scale,500_000){
-        inventory.bore_groups=groups;inventory.bore_groups_complete=true;
-    }
-    if let Some(contacts)=machining::bore_links::recess_contacts(brep,&graph,&inventory,unit_scale,500_000){
-        inventory.bore_recess_contacts=contacts;inventory.bore_recess_contacts_complete=true;
-    }
-    inventory.producers_complete=producers_complete;
-    inventory.resolution=Some(feature_instances::resolve(&inventory,500_000));
+// Evaluation uses the same upstream result as the interactive viewport.
+pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepRecognition,
+    geometry_id: cad_ir::GeometryId) -> serde_json::Value {
+    let features: Vec<_> = recognition.features.iter().map(|f| serde_json::json!({
+        "family": f.family, "evidence_index": f.evidence_index,
+        "defining_faces": f.defining_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
+        "constituent_faces": f.constituent_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
+        "host_faces": f.host_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
+        "instance_face_groups": f.instance_face_groups.iter().map(|g|g.iter().map(|id|id.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        "parameters": f.parameters,
+    })).collect();
+    serde_json::json!({"schema":"drafton.quiddity-inventory.v1","engine":"quiddity",
+        "geometry_id":geometry_id.0,"complete":recognition.recognizer_failure_count==0,
+        "features":features,"candidate_count":recognition.candidate_count,
+        "rejected_candidate_count":recognition.rejected_candidate_count,
+        "recognizer_failure_count":recognition.recognizer_failure_count,
+        "topology_feature_count": recognition.topo_features.len(),"diagnostics":recognition.diagnostics})
+}
 
-    (inventory,native_evidence,recess_candidates,native_topo,folded_aag,folded_features)
+fn attach_upstream_annotations(views: &mut [ModelProjectionView], features: &[RecognizedFeature]) {
+    let ids = views.iter().map(|p|p.view).collect::<Vec<_>>();
+    let inputs = views.iter().map(|p|(p.view,p.curves.as_slice())).collect::<Vec<_>>();
+    let mut annotations = legacy_quiddity::build_drawing_annotation_candidates(features,&ids);
+    annotations.extend(legacy_quiddity::build_overall_dimension_candidates(&inputs));
+    for projection in views {
+        projection.annotations = annotations.iter().filter(|a|a.view==projection.view).cloned().collect();
+    }
 }
 
 // The manifest reports every input, including import/identity failures.
@@ -427,8 +373,8 @@ fn evaluate_ir_document(
     // mirroring the single-solid boundary of the STEP path.
     breps.sort_by_key(|(gid,_)|gid.0);
     let (gid,brep)=breps[0];
-    let (mut graph,isolation)=brep_aag::BrepAag::build_isolated_components(brep)?;
-    let mut diagnostics:Vec<String>=isolation.into_iter()
+    let (graph,isolation)=brep_aag::BrepAag::build_isolated_components(brep)?;
+    let diagnostics:Vec<String>=isolation.into_iter()
         .map(|detail|format!("AAG 隔离诊断：{detail}")).collect();
     if !diagnostics.is_empty(){
         let detail=diagnostics.join("；");
@@ -437,35 +383,17 @@ fn evaluate_ir_document(
     }
     // Classify convex/concave/tangent dihedrals from the neutral B-Rep via the
     // legacy Quiddity bridge (DihedralSource::Legacy), never fabricating OCCT IDs.
-    match legacy_quiddity::recognize_brep_with_aag(brep,&graph,scale,None) {
-        Ok(recognition) => {
-            graph.set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);
-            diagnostics.extend(recognition.diagnostics.iter().cloned());
-        }
-        Err(error) => diagnostics.push(format!("Quiddity 邻接分类不可用：{error}")),
-    }
-    let graph=Arc::new(graph);
-    let (inventory,_native_evidence,recess_candidates,_native_topo,_folded,_folded_features)=
-        native_feature_pipeline(brep,&graph,gid,scale,None,false,&mut diagnostics);
-    let mut export=feature_instances::evaluation_export(&graph,&inventory,Some(gid.0));
-    // On the IR path producers_complete is intentionally false (no OCCT native
-    // evidence exists at all). Completeness here means every search finished and
-    // produced a deterministic result; OCCT evidence provenance is reported
-    // separately via evidence_tier, never folded into this flag.
-    let ir_complete=inventory.relations_complete&&inventory.contacts_complete&&
-        inventory.bore_links_complete&&inventory.bore_groups_complete&&
-        inventory.bore_recess_contacts_complete&&
-        inventory.resolution.as_ref().is_some_and(|r|r.complete);
-    export["complete"]=serde_json::json!(ir_complete);
+    let recognition=legacy_quiddity::recognize_brep_with_aag(brep,&graph,scale,None)?;
+    let mut export=upstream_evaluation_export(&recognition,gid);
     export["case_id"]=serde_json::json!(id);
     export["source_native_face_bijection"]=serde_json::json!(false);
     export["source_native_edge_bijection"]=serde_json::json!(false);
-    export["evidence_tier"]=serde_json::json!("ir-topology");
+    export["evidence_tier"]=serde_json::json!("haecceity-quiddity");
     export["source_format"]=serde_json::json!(format!("{:?}",document.source.format));
+    export["topology_feature_count"]=serde_json::json!(recognition.topo_features.len());
     export["geometry_count"]=serde_json::json!(breps.len());
-    export["topology_feature_count"]=serde_json::json!(recess_candidates.len());
     export["dataset_face_alignment_verified"]=serde_json::json!(false);
-    export["diagnostics"]=serde_json::json!(diagnostics);
+    export["diagnostics"]=serde_json::json!(recognition.diagnostics);
     Ok(export)
 }
 
@@ -515,30 +443,22 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             // against the same native entity, without cloning or tessellation.
             let scale=1.;
             let brep=&snapshot.brep;
-            let mut graph=brep_aag::BrepAag::build(brep)?;
+            let graph=brep_aag::BrepAag::build(brep)?;
             verify_native_identity(graph.nodes().keys().copied(),&snapshot.faces,
                 solid.iter_face().map(|face|face.id()))?;
             verify_native_identity(graph.edges().keys().copied(),&snapshot.edges,
                 solid.iter_edge().map(|edge|edge.id()))?;
-            let native=NativeHlrInput{solids:vec![solid],shells:Vec::new(),
-                occt_face_ids:snapshot.faces,occt_edge_ids:snapshot.edges};
-            let adjacency=drawing_engine::classify_occt_adjacencies(&native.solids,&native.shells,&native.occt_edge_ids)?;
-            if graph.edges().keys().any(|id|!adjacency.contains_key(id)){
-                return Err("native edge classification incomplete".into());
-            }
-            graph.set_dihedrals(&adjacency,brep_aag::DihedralSource::Occt);
-            let graph=Arc::new(graph);let mut diagnostics=Vec::new();
-            let (inventory,_,_,_,_,_)=native_feature_pipeline(brep,&graph,gid,scale,Some(&native),true,&mut diagnostics);
-            let mut export=feature_instances::evaluation_export(&graph,&inventory,Some(gid.0));
+            let recognition=legacy_quiddity::recognize_brep_with_aag(brep,&graph,scale,None)?;
+            let mut export=upstream_evaluation_export(&recognition,gid);
             export["case_id"]=serde_json::json!(id);
             export["source_native_face_bijection"]=serde_json::json!(true);
             export["source_native_edge_bijection"]=serde_json::json!(true);
-            export["evidence_tier"]=serde_json::json!("occt-native");
+            export["evidence_tier"]=serde_json::json!("haecceity-quiddity");
             export["source_format"]=serde_json::json!("Step");
             export["geometry_count"]=serde_json::json!(1);
             export["step_face_signatures"]=serde_json::json!(snapshot.signatures);
             export["dataset_face_alignment_verified"]=serde_json::json!(false);
-            export["diagnostics"]=serde_json::json!(diagnostics);
+            export["diagnostics"]=serde_json::json!(recognition.diagnostics);
             Ok(export)
         })();
         match result{
@@ -906,9 +826,6 @@ struct ModelGeometryTopology {
     geometry_id: Option<cad_ir::GeometryId>,
     summary: legacy_quiddity::GeometryTopologySummary,
     aag: Option<Arc<brep_aag::BrepAag>>,
-    folded_aag: Option<Arc<aag_fold::FoldedAag>>,
-    native_instances: Option<Arc<feature_instances::Inventory>>,
-    hole_patterns: Option<Arc<hole_patterns::Patterns>>,
     topo_features: Vec<topology_features::TopoGeomFeature>,
     supporting_evidence: Arc<Vec<legacy_quiddity::SupportingEvidenceRecord>>,
     projection_views: Arc<Vec<ModelProjectionView>>,
@@ -2808,7 +2725,7 @@ impl MyCadApp {
                         diagnostics.push(format!("Geometry {}：{}",geometry_id.0,detail));
                     }
                     if topology_incomplete{
-                        let topo_features=topology_features::recognize_with_aag(brep,&graph);
+                        let topo_features=Vec::new();
                         let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
                         diagnostics.push(format!(
                             "Geometry {}：部分 B-Rep 拓扑分析完成；有效 Face={}，有效 Edge={}，几何拓扑特征={}；加工特征识别=跳过（源拓扑不完整，禁止不完整输入进入加工识别）。",
@@ -2817,11 +2734,10 @@ impl MyCadApp {
                         for model_index in model_indices{
                             topology_results.push(ModelGeometryTopology{
                                 model_index,geometry_id:Some(geometry_id),aag:Some(graph.clone()),
-                                folded_aag:None,native_instances:None,hole_patterns:None,
                                 summary:summary.clone(),topo_features:topo_features.clone(),
                                 supporting_evidence:Arc::new(Vec::new()),candidate_count:0,
                                 rejected_candidate_count:0,projection_views:Arc::new(Vec::new()),
-                                recognizer_failure_count:0,
+                                recognizer_failure_count:1,
                             });
                         }
                         continue;
@@ -2842,26 +2758,23 @@ impl MyCadApp {
                             Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
                         }
                         let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
-                        let topo_features=topology_features::recognize_with_aag(brep,&graph);
+                        let topo_features=Vec::new();
                         for model_index in model_indices {
                             topology_results.push(ModelGeometryTopology {
                                 model_index,
                                 geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
-                                    folded_aag: None,
-                                    native_instances: None,
-                                    hole_patterns: None,
                                 summary: summary.clone(),
                                 topo_features: topo_features.clone(),
                                 supporting_evidence: Arc::new(Vec::new()),
                                 candidate_count: 0,
                                 rejected_candidate_count: 0,
                                 projection_views: Arc::new(Vec::new()),
-                                recognizer_failure_count: 0,
+                                recognizer_failure_count: 1,
                             });
                         }
                         diagnostics.push(format!(
-                            "Geometry {}：长度单位未知；已完成拓扑图和解析几何关系分析；凸/凹/相切及加工尺寸判定需要可信单位与公差，已保留为未定。",
+                            "Geometry {}：长度单位未知；仅保留拓扑结构统计；凸/凹/相切及加工尺寸判定需要可信单位与公差，已保留为未定。",
                             geometry_id.0
                         ));
                         continue;
@@ -2870,7 +2783,7 @@ impl MyCadApp {
                         match verify_recovered_native_identity(brep, native) {
                             Ok(()) => Some(native),
                             Err(error) => {
-                                diagnostics.push(format!("Geometry {}：OCCT 原始 Face/Edge 身份核验失败：{error}；仅保留 CAD-IR 拓扑分析", geometry_id.0));
+                                diagnostics.push(format!("Geometry {}：OCCT 原始 Face/Edge 身份核验失败：{error}；不生成 OCCT 投影，继续独立识别", geometry_id.0));
                                 None
                             }
                         }
@@ -2879,89 +2792,16 @@ impl MyCadApp {
                         if graph.source() == brep_aag::DihedralSource::Occt {
                             Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
                         }
-                        diagnostics.push(format!("Geometry {}：无完整核验的 OCCT Face/Edge 映射；原生凸凹、相切及加工识别证据不可用", geometry_id.0));
+                        diagnostics.push(format!("Geometry {}：无完整核验的 OCCT Face/Edge 映射；OCCT 工程投影与原生 ID 高亮不可用；继续尝试 Haecceity 识别", geometry_id.0));
                     }
                     let projection_views = project_geometry_views(
                         brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,
                     );
-                    let native_adjacency = if graph.source()==brep_aag::DihedralSource::Occt && native_hlr.is_some()
-                        && graph.edges().iter().filter(|(_,edge)|edge.topology==brep_aag::EdgeTopology::Manifold)
-                            .all(|(id,_)|graph.dihedrals().contains_key(id)) {
-                        Some(graph.dihedrals().clone())
-                    }else{native_hlr.and_then(|native| {
-                        match drawing_engine::classify_occt_adjacencies(&native.solids, &native.shells, &native.occt_edge_ids) {
-                            Ok(value) if value.len() == graph.edges().len()
-                                && graph.edges().keys().all(|id| value.contains_key(id)) => Some(value),
-                            Ok(_) => {
-                                diagnostics.push(format!("Geometry {}：OCCT 逐边邻接覆盖不完整；拒绝原生二面角证据", geometry_id.0));
-                                None
-                            }
-                            Err(error) => {
-                                diagnostics.push(format!("Geometry {}：OCCT 逐边邻接失败：{error}", geometry_id.0));
-                                None
-                            }
-                        }
-                    })};
-                    if let Some(edges)=native_adjacency.as_ref(){
-                        Arc::make_mut(&mut graph).set_dihedrals(edges,brep_aag::DihedralSource::Occt);
-                        use crate::topology::EdgeAdjacencyKind;
-                        let counts = |kind| graph.dihedrals().values().filter(|value| **value == kind).count();
-                        diagnostics.push(format!("Geometry {}：OCCT 流形边二面角；凸={} 凹={} 相切={} 未定={}",
-                            geometry_id.0, counts(EdgeAdjacencyKind::Convex), counts(EdgeAdjacencyKind::Concave),
-                            counts(EdgeAdjacencyKind::Smooth), counts(EdgeAdjacencyKind::Unknown)));
-                    } else if graph.source()==brep_aag::DihedralSource::Occt {
-                        Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
-                    }
-                    // A valid incidence graph alone is not manufacturing evidence.
-                    // Keep geometry recognition independent of the native machining gate.
-                    if native_hlr.is_none() || native_adjacency.is_none() {
-                        Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
-                        let topo_features=topology_features::recognize_with_aag(brep,&graph);
-                        let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
-                        let projection_views=Arc::new(projection_views);
-                        diagnostics.push(format!("Geometry {}：几何拓扑特征={}；加工识别未执行（缺少完整核验的原生拓扑或逐边证据），不计为零候选成功。",geometry_id.0,topo_features.len()));
-                        for model_index in model_indices {
-                            topology_results.push(ModelGeometryTopology{
-                                model_index,geometry_id:Some(geometry_id),aag:Some(graph.clone()),
-                                folded_aag:None,native_instances:None,hole_patterns:None,
-                                summary:summary.clone(),topo_features:topo_features.clone(),
-                                supporting_evidence:Arc::new(Vec::new()),projection_views:projection_views.clone(),
-                                candidate_count:0,rejected_candidate_count:0,recognizer_failure_count:0,
-                            });
-                        }
-                        continue;
-                    }
-                    let (inventory,native_evidence,recess_candidates,native_topo,folded_aag,folded_features)=
-                        native_feature_pipeline(brep,&graph,geometry_id,unit_scale,native_hlr,native_adjacency.is_some(),&mut diagnostics);
-                    let native_instances=Arc::new(inventory);
-                    let hole_patterns=Arc::new(hole_patterns::recognize(brep,&graph,&native_instances,unit_scale));
-                    if !hole_patterns.complete{
-                        diagnostics.push(format!("Geometry {}：孔阵列搜索未完整完成，不发布部分阵列。",geometry_id.0));
-                    }
-                    if !native_instances.relations_complete{
-                        diagnostics.push(format!("Geometry {}：原生实例关系搜索超限；未发布部分关系，不可用于自动标注。",geometry_id.0));
-                    }
-                    if !native_instances.contacts_complete{
-                        diagnostics.push(format!("Geometry {}：原生实例边界接触搜索未完整完成；不发布部分接触证据。",geometry_id.0));
-                    }
-                    match legacy_quiddity::recognize_brep_with_aag(brep,&graph,unit_scale,native_adjacency.as_ref()) {
-                        Ok(mut recognition) => {
-                            let native_faces = native_evidence.iter().flat_map(|record| record.defining_faces.iter().copied())
-                                .collect::<std::collections::BTreeSet<_>>();
-                            if !native_faces.is_empty() {
-                                let covered = recognition.features.iter().flat_map(|feature| feature.defining_faces.iter()
-                                    .chain(feature.constituent_faces.iter()).copied())
-                                    .filter(|id| native_faces.contains(id)).collect::<std::collections::BTreeSet<_>>();
-                                diagnostics.push(format!("Geometry {}：原生识别定义面 {} 项，旧识别已接受特征覆盖其中 {} 个 Face；仅比较源面覆盖，不代表识别准确率。",
-                                    geometry_id.0, native_faces.len(), covered.len()));
-                            }
-                            let offset = recognition.features.iter().map(|f|f.evidence_index)
-                                .chain(recognition.supporting_evidence.iter().map(|r|r.evidence_index))
-                                .max().map_or(0, |index|index.saturating_add(1));
-                            recognition.supporting_evidence.extend(native_evidence.iter().cloned().enumerate().map(|(i,mut record)| {
-                                record.evidence_index = offset.saturating_add(i);
-                                record
-                            }));
+                    // Haecceity consumes the source B-Rep independently of OCCT recovery.
+                    // OCCT is retained only for exact projection and picking.
+                    Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
+                    match legacy_quiddity::recognize_brep_with_aag(brep,&graph,unit_scale,None) {
+                        Ok(recognition) => {
                             let projection_view_ids = projection_views.iter()
                                 .map(|projection| projection.view)
                                 .collect::<Vec<_>>();
@@ -2981,15 +2821,9 @@ impl MyCadApp {
                                     .cloned().collect();
                             }
                             let projection_views = Arc::new(projection_views);
-                            if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);}
-                            let mut topo_features=native_topo.clone().unwrap_or_else(||topology_features::recognize_with_aag(brep,&graph));
+                            Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);
+                            let topo_features=recognition.topo_features;
                             let geometry_topology_feature_count=topo_features.len();
-                            if let Some(fold)=folded_aag.as_ref(){
-                                topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
-                                topo_features.extend(folded_features.iter().cloned());
-                            }
-                            topo_features.extend(recess_candidates.iter().cloned());
-                            topology_features::append_verified_transitions(&mut topo_features, &recognition.features);
                             diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
                                 format!("Geometry {}：{message}", geometry_id.0)
                             }));
@@ -3005,9 +2839,6 @@ impl MyCadApp {
                                     model_index,
                                     geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
-                                    folded_aag: folded_aag.clone(),
-                                    native_instances: Some(native_instances.clone()),
-                                    hole_patterns: Some(hole_patterns.clone()),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
                                     supporting_evidence: supporting_evidence.clone(),
@@ -3035,33 +2866,16 @@ impl MyCadApp {
                         Err(error) => {
                             let projection_views = Arc::new(projection_views);
                             diagnostics.push(format!("Geometry {}：{error}", geometry_id.0));
-                            let adjacency = match native_adjacency.clone().map(Ok).unwrap_or_else(|| legacy_quiddity::classify_brep_adjacencies_with_aag(brep,&graph,unit_scale)) {
-                                Ok(value) => value,
-                                Err(adjacency_error) => {
-                                    diagnostics.push(format!("Geometry {}：逐边二面角判定未完成：{adjacency_error}", geometry_id.0));
-                                    std::collections::BTreeMap::new()
-                                }
-                            };
-                            if native_adjacency.is_none(){Arc::make_mut(&mut graph).set_dihedrals(&adjacency,brep_aag::DihedralSource::Legacy);}
-                            let mut topo_features=native_topo.clone().unwrap_or_else(||topology_features::recognize_with_aag(brep,&graph));
-                            if let Some(fold)=folded_aag.as_ref(){
-                                topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
-                                topo_features.extend(folded_features.iter().cloned());
-                            }
-                            topo_features.extend(recess_candidates.iter().cloned());
+                            let topo_features = Vec::new();
                             let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
-                            let native_evidence = Arc::new(native_evidence);
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {
                                     model_index,
                                     geometry_id: Some(geometry_id),
                                     aag: Some(graph.clone()),
-                                    folded_aag: folded_aag.clone(),
-                                    native_instances: Some(native_instances.clone()),
-                                    hole_patterns: Some(hole_patterns.clone()),
                                     summary: summary.clone(),
                                     topo_features: topo_features.clone(),
-                                    supporting_evidence: native_evidence.clone(),
+                                    supporting_evidence: Arc::new(Vec::new()),
                                     projection_views: projection_views.clone(),
                                     candidate_count: 0,
                                     rejected_candidate_count: 0,
@@ -3171,63 +2985,32 @@ impl MyCadApp {
                         occt_face_ids: snapshot.faces,
                         occt_edge_ids: snapshot.edges,
                     };
-                    let adjacency = drawing_engine::classify_occt_adjacencies(
-                        &native.solids, &native.shells, &native.occt_edge_ids,
-                    ).map_err(|error| format!("OCCT 原生边邻接分类失败：{error}"))?;
-                    if graph.edges().keys().any(|id| !adjacency.contains_key(id)) {
-                        return Err("OCCT 原生边邻接分类不完整；拒绝继续发布拓扑结果".into());
-                    }
-                    graph.set_dihedrals(&adjacency, brep_aag::DihedralSource::Occt);
-                    let graph = Arc::new(graph);
-                    let mut pipeline_diagnostics = Vec::new();
-                    let (inventory, native_evidence, recess_candidates, native_topo, folded_aag, folded_features) =
-                        native_feature_pipeline(
-                            brep, &graph, geometry_id, 1.0, Some(&native), true,
-                            &mut pipeline_diagnostics,
-                        );
-                    diagnostics.extend(pipeline_diagnostics);
-
-                    let hole_patterns = Arc::new(hole_patterns::recognize(
-                        brep, &graph, &Arc::new(inventory.clone()), 1.0,
-                    ));
-                    if !hole_patterns.complete {
-                        diagnostics.push("孔阵列搜索未完整完成；未发布部分阵列。".into());
-                    }
-                    if !inventory.relations_complete {
-                        diagnostics.push("原生实例关系搜索未完整完成；未发布部分关系。".into());
-                    }
-
-                    let mut topo_features = native_topo.unwrap_or_else(|| {
-                        topology_features::recognize_with_aag(brep, &graph)
-                    });
-                    if let Some(fold) = folded_aag.as_ref() {
-                        topo_features.extend(fold.junctions().iter().map(aag_fold::JunctionEvidence::feature));
-                    }
-                    topo_features.extend(folded_features);
-                    topo_features.extend(recess_candidates);
-                    let summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
-                    let projection_views = Arc::new(project_geometry_views(
+                    let mut topo_features = Vec::new();
+                    let mut summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
+                    let mut projection_views = project_geometry_views(
                         brep, 1.0, geometry_id, Some(&native), &mut diagnostics,
-                    ));
-
-                    let recognition = legacy_quiddity::recognize_brep_with_aag(
-                        brep, &graph, 1.0, Some(&adjacency),
                     );
+                    let recognition = legacy_quiddity::recognize_brep_with_aag(
+                        brep, &graph, 1.0, None,
+                    );
+                    if let Ok(recognition) = &recognition {
+                        attach_upstream_annotations(&mut projection_views, &recognition.features);
+                    }
+                    let projection_views = Arc::new(projection_views);
                     let (supporting_evidence, candidate_count, rejected_count, failure_count) =
                         match recognition {
                             Ok(mut recognition) => {
-                                topology_features::append_verified_transitions(
-                                    &mut topo_features, &recognition.features,
-                                );
-                                let offset = recognition.supporting_evidence.iter()
-                                    .map(|item| item.evidence_index).max()
-                                    .map_or(0, |value| value.saturating_add(1));
-                                recognition.supporting_evidence.extend(
-                                    native_evidence.into_iter().enumerate().map(|(index, mut item)| {
-                                        item.evidence_index = offset.saturating_add(index);
-                                        item
-                                    })
-                                );
+                                topo_features = recognition.topo_features;
+                                summary = recognition.topology;
+                                graph.set_dihedrals(&recognition.edge_adjacencies, brep_aag::DihedralSource::Legacy);
+                                for feature in &mut recognition.features {
+                                    for relation in &mut feature.relations {
+                                        for related in &mut relation.related_feature_indices {
+                                            *related += results.len();
+                                        }
+                                    }
+                                }
+                                diagnostics.extend(recognition.diagnostics.iter().cloned());
                                 for feature in recognition.features {
                                     results.push(ModelRecognizedFeature {
                                         model_index: 0,
@@ -3244,17 +3027,14 @@ impl MyCadApp {
                             }
                             Err(error) => {
                                 diagnostics.push(format!("加工特征识别未完成（不影响已完成的原生拓扑分析）：{error}"));
-                                (Arc::new(native_evidence), 0, 0, 1)
+                                (Arc::new(Vec::new()), 0, 0, 1)
                             }
                         };
 
                     topology_results.push(ModelGeometryTopology {
                         model_index: 0,
                         geometry_id: Some(geometry_id),
-                        aag: Some(graph),
-                        folded_aag,
-                        native_instances: Some(Arc::new(inventory)),
-                        hole_patterns: Some(hole_patterns),
+                        aag: Some(Arc::new(graph)),
                         summary,
                         topo_features,
                         supporting_evidence,
@@ -3329,15 +3109,8 @@ impl MyCadApp {
                         analysed_components, topo_feature_count, feature_count, component_count, elapsed.as_secs_f32()
                     )
                 };
-                let native_candidate_count:usize=self.geometry_topology_results.iter()
-                    .filter_map(|item|item.native_instances.as_ref())
-                    .map(|inventory|inventory.instances.len()).sum();
-                let native_incomplete_components=self.geometry_topology_results.iter()
-                    .filter_map(|item|item.native_instances.as_ref())
-                    .filter(|inventory|!inventory.producers_complete||!inventory.relations_complete||
-                        !inventory.resolution.as_ref().is_some_and(|resolution|resolution.complete)).count();
-                self.feature_status.push_str(&format!(" 原生候选实例 {} 项（非已验证加工特征），原生识别不完整构件 {} 个。",
-                    native_candidate_count,native_incomplete_components));
+                let failed = self.geometry_topology_results.iter().filter(|item|item.recognizer_failure_count>0).count();
+                self.feature_status.push_str(&format!(" Quiddity 识别失败构件 {} 个。",failed));
                 self.status = self.feature_status.clone();
                 self.log(self.feature_status.clone());
                 let diagnostics_to_log: Vec<String> =
@@ -3911,267 +3684,12 @@ impl MyCadApp {
                                 if let Some(graph)=&topology.aag{
                                     let source=match graph.source(){
                                         brep_aag::DihedralSource::Occt=>"OCCT 原生",
-                                        brep_aag::DihedralSource::Legacy=>"旧识别适配",
+                                        brep_aag::DihedralSource::Legacy=>"Haecceity",
                                         brep_aag::DihedralSource::Unclassified=>"未分类",
                                     };
                                     ui.label(format!("共享 AAG：{} 个节点 / {} 条面间连接；二面角来源：{}",graph.nodes().len(),graph.pairs().len(),source));
                                 }
-                                if let Some(view)=&topology.folded_aag{
-                                    ui.collapsing(format!("AAG 虚拟折叠：{} 面隐藏 / {} 节点保留 / {} 推导连接",
-                                        view.hidden().len(),view.visible_count(),view.bridges().len()),|ui|{
-                                        ui.label(egui::RichText::new("仅识别图视图；原始 B-Rep、真实邻接、投影与尺寸均未修改。推导连接无凸凹结论。").small().weak());
-                                        ui.label(format!("因歧义、冲突或证据不足拒绝 {} 组",view.rejected()));
-                                        for records in view.bridges().values().flatten().take(64){
-                                            let label=match records.kind{
-                                                aag_fold::TransitionKind::Fillet=>"圆角",
-                                                aag_fold::TransitionKind::Chamfer=>"倒角",
-                                            };
-                                            ui.collapsing(format!("{label}虚拟连接 Face {} ↔ {}（{} 面）",
-                                                records.hosts[0].0,records.hosts[1].0,records.suppressed.len()),|ui|{
-                                                ui.horizontal_wrapped(|ui|{
-                                                    ui.label("支撑面：");
-                                                    for face in records.hosts{
-                                                        if ui.small_button(format!("Face {}",face.0)).clicked(){
-                                                            selected_projection_source=Some((topology_index,ProjectionSource::Face(face)));
-                                                        }
-                                                    }
-                                                });
-                                                ui.horizontal_wrapped(|ui|{
-                                                    ui.label("虚拟隐藏面：");
-                                                    for &face in records.suppressed.iter().take(64){
-                                                        if ui.small_button(format!("Face {}",face.0)).clicked(){
-                                                            selected_projection_source=Some((topology_index,ProjectionSource::Face(face)));
-                                                        }
-                                                    }
-                                                    if records.suppressed.len()>64{ui.label("…");}
-                                                });
-                                                for contact in records.host_contacts.iter().chain(records.internal_seams.iter()).chain(records.terminal_contacts.iter()).take(128){
-                                                    ui.horizontal_wrapped(|ui|{
-                                                        ui.label(format!("原接触 {} ↔ {}：",contact.transition.0,contact.neighbor.0));
-                                                        for &edge in contact.edges.iter().take(16){
-                                                            if ui.small_button(format!("Edge {}",edge.0)).clicked(){
-                                                                selected_projection_source=Some((topology_index,ProjectionSource::Edge(edge)));
-                                                            }
-                                                        }
-                                                    });
-                                                }
-                                                ui.label(format!("端部接触 {} 组；保留来源，不自动建立额外推导边。",records.terminal_contacts.len()));
-                                            });
-                                        }
-                                        if view.bridges().values().map(Vec::len).sum::<usize>()>64{
-                                            ui.label("仅显示前 64 组，完整记录保留在图视图中。");
-                                        }
-                                    });
-                                }
-                                if let Some(patterns)=&topology.hole_patterns{
-                                    ui.collapsing(format!("原生孔阵列候选：{} 组 / {} 未定",patterns.groups.len(),patterns.skipped),|ui|{
-                                        ui.label("仅完整等距几何布局；不推断 CAD 参数化阵列历史或缺失成员。");
-                                        if !patterns.complete{ui.label("搜索超限或实例关系未完成；未发布部分结果。");}
-                                        for pattern in patterns.groups.iter().take(128){
-                                            ui.collapsing(format!("{} · {} 孔",pattern.layout.label(),pattern.members.len()),|ui|{
-                                                ui.label(format!("孔径 ⌀{:.4} mm / 轴向长度 {:.4} mm",pattern.diameter,pattern.depth));
-                                                match &pattern.layout{
-                                                    hole_patterns::Layout::Linear{pitch}=>{ui.label(format!("间距 {pitch:.4} mm"));}
-                                                    hole_patterns::Layout::Rectangular{rows,columns,pitch}=>{
-                                                        ui.label(format!("{} × {}，列/行间距 {:.4} / {:.4} mm",columns,rows,pitch[0],pitch[1]));
-                                                    }
-                                                    hole_patterns::Layout::Circular{center,pitch_circle_diameter,angle_deg}=>{
-                                                        ui.label(format!("节圆 ⌀{pitch_circle_diameter:.4} mm，角间距 {angle_deg:.4}°"));
-                                                        ui.label(format!("局部圆心 ({:.4}, {:.4}, {:.4}) mm",center[0],center[1],center[2]));
-                                                    }
-                                                }
-                                                if ui.small_button(format!("入口支撑 Face {}",pattern.host.0)).clicked(){
-                                                    selected_projection_source=Some((topology_index,ProjectionSource::Face(pattern.host)));
-                                                }
-                                                ui.horizontal_wrapped(|ui|{
-                                                    for &face in &pattern.faces{
-                                                        if ui.small_button(format!("Face {}",face.0)).clicked(){
-                                                            selected_projection_source=Some((topology_index,ProjectionSource::Face(face)));
-                                                        }
-                                                    }
-                                                });
-                                            });
-                                        }
-                                        if patterns.groups.len()>128{ui.label("仅显示前 128 组；完整结果保留在内存。");}
-                                    });
-                                }
-                                if let Some(inventory)=&topology.native_instances{
-                                    ui.collapsing(format!("原生特征实例：{} 项 / {} 重复证据 / {} 拒绝",
-                                        inventory.instances.len(),inventory.duplicates,inventory.rejected),|ui|{
-                                        ui.label("独立原生实例清单：不替代旧识别，不参与自动标注；共享面不等于冲突或加工顺序。");
-                                        if !inventory.relations_complete{
-                                            ui.label(egui::RichText::new("关系搜索超限：关系清单未完成").color(egui::Color32::YELLOW));
-                                        }
-                                        let mut counts=std::collections::BTreeMap::new();
-                                        for v in &inventory.instances{*counts.entry(v.key.family).or_insert(0usize)+=1;}
-                                        ui.horizontal_wrapped(|ui|{
-                                            for (family,count) in counts{ui.label(format!("{}：{}",family.label(),count));}
-                                        });
-                                        if let Some(graph)=&topology.aag{
-                                            if ui.button("导出原生特征评估 JSON").clicked(){
-                                                if let Some(path)=rfd::FileDialog::new().add_filter("JSON",&["json"])
-                                                    .set_file_name("drafton-feature-inventory.json").save_file(){
-                                                    let export=feature_instances::evaluation_export(graph,inventory,topology.geometry_id.map(|id|id.0));
-                                                    self.status=match serde_json::to_vec_pretty(&export){
-                                                        Ok(bytes)=>match std::fs::write(&path,bytes){
-                                                            Ok(())=>format!("原生特征评估已导出：{}",path.display()),
-                                                            Err(e)=>format!("写入评估文件失败：{e}"),
-                                                        },
-                                                        Err(e)=>format!("序列化评估文件失败：{e}"),
-                                                    };
-                                                }
-                                            }
-                                        }
-                                        let grades=feature_instances::evidence_grades(inventory);
-                                        for (index,v) in inventory.instances.iter().enumerate().take(128){
-                                            ui.collapsing(format!("#{} {} · Solid {}{}",index+1,v.key.family.label(),v.key.solid.0,
-                                                if v.inconsistent_duplicate{" · 参数冲突"}else{""}),|ui|{
-                                                ui.label(format!("证据分级：{}（不代表加工意图或自动标注许可）",grades[index].label()));
-                                                if let Some(res)=&inventory.resolution{
-                                                    if let Some(d)=res.dispositions.get(index){
-                                                        ui.label(format!("归属状态：{}",d.label()));
-                                                    }
-                                                    if let Some(ps)=res.parents.get(index){
-                                                        if !ps.is_empty(){ui.label(format!("包含父实例：{:?}",ps.iter().map(|i|i+1).collect::<Vec<_>>()));}
-                                                    }
-                                                }
-                                                for (label,faces) in [("定义面",&v.key.defining),("组成面",&v.key.constituent),
-                                                    ("支撑面",&v.key.hosts),("底面证据",&v.key.bottom)]{
-                                                    ui.horizontal_wrapped(|ui|{
-                                                        ui.label(label);
-                                                        if faces.is_empty(){ui.label("—");}
-                                                        for &id in faces.iter().take(64){
-                                                            if ui.small_button(format!("Face {}",id.0)).clicked(){
-                                                                selected_projection_source=Some((topology_index,ProjectionSource::Face(id)));
-                                                            }
-                                                        }
-                                                        if faces.len()>64{ui.label("…");}
-                                                    });
-                                                }
-                                                if v.inconsistent_duplicate{ui.label("重复记录参数不一致，禁止自动采用。");}
-                                                if !v.evidence.is_empty(){ui.label(format!("原生证据序号：{:?}",v.evidence));}
-                                            });
-                                        }
-                                        if inventory.instances.len()>128{ui.label("仅显示前 128 项；完整实例保留在内存。");}
-                                        if let Some(res)=&inventory.resolution{
-                                            ui.collapsing(format!("冲突分组：{} 组",res.conflicts.len()),|ui|{
-                                                if !res.complete{ui.label("归属搜索未完整，禁止采用部分消解结果。");}
-                                                for group in res.conflicts.iter().take(128){
-                                                    ui.label(format!("成员 {:?}{}",group.members.iter().map(|i|i+1).collect::<Vec<_>>(),
-                                                        if group.duplicate_parameters{" · 参数冲突"}else{""}));
-                                                    ui.horizontal_wrapped(|ui|{
-                                                        for &id in group.shared_faces.iter().take(32){
-                                                            if ui.small_button(format!("Face {}",id.0)).clicked(){
-                                                                selected_projection_source=Some((topology_index,ProjectionSource::Face(id)));
-                                                            }
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                        }
-                                        ui.collapsing(format!("实例关系：{} 项",inventory.relations.len()),|ui|{
-                                            for relation in inventory.relations.iter().take(128){
-                                                let label=match relation.kind{
-                                                    feature_instances::RelationKind::Contains=>"组成包含",
-                                                    feature_instances::RelationKind::UnresolvedOverlap=>"重叠未消解",
-                                                    feature_instances::RelationKind::SharedSupport=>"共享支撑",
-                                                };
-                                                ui.horizontal_wrapped(|ui|{
-                                                    ui.label(format!("#{} → #{}：{label}",relation.a+1,relation.b+1));
-                                                    for &id in relation.shared.iter().take(16){
-                                                        if ui.small_button(format!("Face {}",id.0)).clicked(){
-                                                            selected_projection_source=Some((topology_index,ProjectionSource::Face(id)));
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                            if inventory.relations.len()>128{ui.label("仅显示前 128 项。");}
-                                        });
-                                        ui.collapsing(format!("原生实例边界接触：{} 组",inventory.contacts.len()),|ui|{
-                                            ui.label("仅真实流形边接触；不代表加工体积相交或加工顺序。");
-                                            if !inventory.contacts_complete{ui.label("接触搜索未完整完成。");}
-                                            for contact in inventory.contacts.iter().take(128){
-                                                ui.label(format!("#{} ↔ #{}：{} 条源边",contact.a+1,contact.b+1,contact.edges.len()));
-                                                ui.horizontal_wrapped(|ui|{
-                                                    for edge in contact.edges.iter().take(16){
-                                                        let kind=match edge.kind{
-                                                            topology::EdgeAdjacencyKind::Concave=>"凹",
-                                                            topology::EdgeAdjacencyKind::Convex=>"凸",
-                                                            topology::EdgeAdjacencyKind::Smooth=>"相切",
-                                                            topology::EdgeAdjacencyKind::Unknown=>"未知",
-                                                        };
-                                                        if ui.small_button(format!("Edge {} ({kind}) · Face {} / {}",edge.edge.0,edge.faces[0].0,edge.faces[1].0)).clicked(){
-                                                            selected_projection_source=Some((topology_index,ProjectionSource::Edge(edge.edge)));
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                            if inventory.contacts.len()>128{ui.label("仅显示前 128 组。");}
-                                        });
-                                        ui.collapsing(format!("孔壁联合证据：{} 组",inventory.bore_links.len()),|ui|{
-                                            ui.label("仅候选关系，不合并实例、不补造孔壁、不判断贯通或盲孔。");
-                                            if !inventory.bore_links_complete{ui.label("联合搜索未完成。");}
-                                            for link in inventory.bore_links.iter().take(128){
-                                                use machining::bore_links::BoreLinkKind;
-                                                let label=match link.kind{
-                                                    BoreLinkKind::SmoothContinuation=>"同轴相切延续",
-                                                    BoreLinkKind::TransverseContact=>"横向交界",
-                                                    BoreLinkKind::InterruptedContinuation=>"共同截断面延续候选",
-                                                };
-                                                ui.horizontal_wrapped(|ui|{
-                                                    ui.label(format!("#{} ↔ #{}：{label}",link.a+1,link.b+1));
-                                                    if let Some(i)=link.through{ui.label(format!("截断壁 #{}",i+1));}
-                                                    for &id in link.edges.iter().take(16){
-                                                        if ui.small_button(format!("Edge {}",id.0)).clicked(){
-                                                            selected_projection_source=Some((topology_index,ProjectionSource::Edge(id)));
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                            if inventory.bore_links.len()>128{ui.label("仅显示前 128 组。");}
-                                        });
-                                        ui.collapsing(format!("同轴壁联合区域：{} 组",inventory.bore_groups.len()),|ui|{
-                                            ui.label("轴向包络并集与间断区间，仅候选，不是孔深或完整覆盖。");
-                                            if !inventory.bore_groups_complete{ui.label("联合区域搜索未完成。");}
-                                            for group in inventory.bore_groups.iter().take(128){
-                                                ui.label(format!("成员 {:?}，截断证据 {:?}，载体直径 {:.6} mm",group.members,group.witnesses,group.diameter_mm));
-                                                ui.label(format!("局部轴向包络 {:?} mm；间断 {:?} mm",group.bounds_mm,group.gaps_mm));
-                                                ui.horizontal_wrapped(|ui|{
-                                                    for &id in group.source_edges.iter().take(16){
-                                                        if ui.small_button(format!("Edge {}",id.0)).clicked(){
-                                                            selected_projection_source=Some((topology_index,ProjectionSource::Edge(id)));
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                        });
-                                        ui.collapsing(format!("孔槽/型腔开口证据：{} 组",inventory.bore_recess_contacts.len()),|ui|{
-                                            if !inventory.bore_recess_contacts_complete{ui.label("开口搜索未完成。");}
-                                            for r in inventory.bore_recess_contacts.iter().take(128){
-                                                let label=match r.kind{
-                                                    machining::bore_links::BoreRecessKind::FloorMouth=>"槽底圆形开口",
-                                                    machining::bore_links::BoreRecessKind::SideOpening=>"侧壁轴向交界",
-                                                };
-                                                ui.horizontal_wrapped(|ui|{
-                                                    ui.label(format!("孔 #{} ↔ 凹区 #{}：{label}",r.bore+1,r.recess+1));
-                                                    if ui.small_button(format!("Face {}",r.face.0)).clicked(){
-                                                        selected_projection_source=Some((topology_index,ProjectionSource::Face(r.face)));
-                                                    }
-                                                    for &id in r.edges.iter().take(16){
-                                                        if ui.small_button(format!("Edge {}",id.0)).clicked(){
-                                                            selected_projection_source=Some((topology_index,ProjectionSource::Edge(id)));
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                        });
-                                    });
-                                }
-                                if topology.summary.face_count > 2048 {
-                                    ui.label(egui::RichText::new(
-                                        "大模型性能保护：全局几何关系搜索已收敛为共享边邻接面搜索；未邻接的同轴/平行关系不在本轮枚举。",
-                                    ).small().weak());
-                                }
+                                ui.label("识别来源：Haecceity / Quiddity 原版；未由原版报告的关系不推断。");
                                 if !topology.projection_views.is_empty() {
                                     ui.separator();
                                     ui.collapsing(format!("OCCT 原生 HLR · Drawing Engine · {} 个视图", topology.projection_views.len()), |ui| {
@@ -4305,107 +3823,11 @@ impl MyCadApp {
                                 }
                                 if !topology.supporting_evidence.is_empty() {
                                     ui.separator();
-                                    let native_count = topology.supporting_evidence.iter()
-                                        .filter(|e| e.family.starts_with("native_")).count();
-                                    if native_count > 0 {
-                                        ui.collapsing(format!("OCCT 原生加工识别对照：{} 项（独立证据）", native_count), |ui| {
-                                            for evidence in topology.supporting_evidence.iter()
-                                                .filter(|e| e.family.starts_with("native_")).take(128) {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.label(format!("{} #{}", legacy_quiddity::family_label(&evidence.family), evidence.family_record_index + 1));
-                                                    for face in evidence.defining_faces.iter().chain(evidence.constituent_faces.iter()) {
-                                                        if ui.small_button(format!("Face #{}",face.0)).clicked() {
-                                                            selected_projection_source = Some((topology_index, ProjectionSource::Face(*face)));
-                                                        }
-                                                    }
-                                                });
-                                                if let (Some(w),Some(l),Some(d))=(evidence.record.get("width_mm").and_then(|v|v.as_f64()),
-                                                    evidence.record.get("axial_span_mm").and_then(|v|v.as_f64()),evidence.record.get("depth_mm").and_then(|v|v.as_f64())){
-                                                    if let Some(radius)=evidence.record.get("end_radius_mm").and_then(|v|v.as_f64()){
-                                                        ui.label(format!("宽 {w:.4} × 直段长 {l:.4} × 深 {d:.4} mm；圆端 R{radius:.4}（方向待复核）"));
-                                                    }else{ui.label(format!("宽 {w:.4} × 长 {l:.4} × 深 {d:.4} mm"));}
-                                                    if let Some(n)=evidence.record.get("open_end_count").and_then(|v|v.as_u64()){ui.label(format!("开放端：{n}"));}
-                                                }
-                                                if let (Some(d), Some(l)) = (evidence.record.get("diameter_mm").and_then(|v| v.as_f64()),
-                                                    evidence.record.get("axial_span_mm").and_then(|v| v.as_f64())) {
-                                                    let kind = match evidence.record.get("bore_kind").and_then(|v|v.as_str()) {
-                                                        Some("through") => "简单通孔证据",
-                                                        Some("flat_blind") => "平底盲孔证据",
-                                                        Some("stepped_through") => "阶梯通孔证据",
-                                                        Some("stepped_blind") => "阶梯盲孔证据",
-                                                        Some("stepped_shaft") => "阶梯轴外轮廓证据",
-                                                        Some("mixed_external_profile") => "混合外回转轮廓证据",
-                                                        Some("mixed_internal_profile") => "混合内回转轮廓证据",
-                                                        Some("open_straight_slot") => "两端开放直槽",
-                                                        Some("blind_end_slot") => "单端开放直槽",
-                                                        Some("rectangular_pocket") => "封闭矩形型腔",
-                                                        Some("annular_recess") => "矩形环形凹槽证据",
-                                                        Some("external_taper") => "外圆锥过渡证据（用途未定）",
-                                                        Some("v_annular_recess") => "V 形环槽几何证据",
-                                                        Some("round_annular_recess") => "外圆底环槽几何证据",
-                                                        Some("internal_round_recess") => "内圆底环槽几何证据",
-                                                        Some("conical_blind") => "锥底盲孔证据",
-                                                        Some("countersink") => "锥形扩口证据（沉头/倒角用途未定）",
-                                                        Some("countersunk_drill_blind") => "锥形扩口及锥底盲孔证据",
-                                                        _ => "端部未定/轴壁",
-                                                    };
-                                                    ui.label(format!("⌀{d:.4} mm，轴向长度 {l:.4} mm（{kind}）"));
-                                                    if let (Some(depth),Some(angle),Some(mouth))=(evidence.record.get("cone_depth_mm").and_then(|v|v.as_f64()),
-                                                        evidence.record.get("included_angle_deg").and_then(|v|v.as_f64()),
-                                                        evidence.record.get("mouth_diameter_mm").and_then(|v|v.as_f64())) {
-                                                        ui.label(format!("锥段深度 {depth:.4} mm，夹角 {angle:.3}°，入口 ⌀{mouth:.4} mm"));
-                                                    }
-                                                    if let (Some(depth),Some(angle))=(evidence.record.get("bottom_depth_mm").and_then(|v|v.as_f64()),
-                                                        evidence.record.get("bottom_angle_deg").and_then(|v|v.as_f64())) {
-                                                        ui.label(format!("锥底深度 {depth:.4} mm，锥底夹角 {angle:.3}°"));
-                                                    }
-                                                    if let (Some(depth),Some(flank))=(evidence.record.get("radial_depth_mm").and_then(|v|v.as_f64()),
-                                                        evidence.record.get("flank_diameter_mm").and_then(|v|v.as_f64())) {
-                                                        let flank_label=if evidence.record.get("material_side").and_then(|v|v.as_str())==Some("internal") {"两侧内径"}else{"两侧外径"};
-                                                        ui.label(format!("径向槽深 {depth:.4} mm，{flank_label} ⌀{flank:.4} mm"));
-                                                    }
-                                                    if let (Some(small),Some(ratio),Some(angle))=(evidence.record.get("small_diameter_mm").and_then(|v|v.as_f64()),
-                                                        evidence.record.get("taper_ratio").and_then(|v|v.as_f64()),
-                                                        evidence.record.get("taper_angle_deg").and_then(|v|v.as_f64())) {
-                                                        ui.label(format!("小径 ⌀{small:.4} mm，锥度 {ratio:.6}，锥角 {angle:.3}°"));
-                                                    }
-                                                    if let Some(radius)=evidence.record.get("groove_radius_mm").and_then(|v|v.as_f64()) {
-                                                        ui.label(format!("槽底圆弧半径 R{radius:.4} mm"));
-                                                    }
-                                                    if let Some(angle)=evidence.record.get("groove_angle_deg").and_then(|v|v.as_f64()) {
-                                                        ui.label(format!("槽夹角 {angle:.3}°"));
-                                                    }
-                                                    if let Some(stages)=evidence.record.get("stages").and_then(|v|v.as_array()) {
-                                                        for (index,stage) in stages.iter().enumerate() {
-                                                            if let (Some(d),Some(l))=(stage.get("diameter_mm").and_then(|v|v.as_f64()),stage.get("length_mm").and_then(|v|v.as_f64())) {
-                                                                let kind=stage.get("kind").and_then(|v|v.as_str());
-                                                                match kind{
-                                                                    Some("cone")=>{
-                                                                        let end=stage.get("exit_diameter_mm").and_then(|v|v.as_f64()).unwrap_or(d);
-                                                                        ui.label(format!("第 {} 段：圆锥 ⌀{d:.4} → ⌀{end:.4} × {l:.4} mm",index+1));
-                                                                    }
-                                                                    Some("round_recess")=>{
-                                                                        let root=stage.get("root_diameter_mm").and_then(|v|v.as_f64());
-                                                                        let radius=stage.get("groove_radius_mm").and_then(|v|v.as_f64());
-                                                                        if let (Some(root),Some(radius))=(root,radius){
-                                                                            ui.label(format!("第 {} 段：圆底槽 ⌀{d:.4} / 槽底 ⌀{root:.4} / R{radius:.4} × {l:.4} mm",index+1));
-                                                                        }
-                                                                    }
-                                                                    _=>{ui.label(format!("第 {} 段：⌀{d:.4} × {l:.4} mm",index+1));}
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            if native_count > 128 { ui.label(format!("另有 {} 项原生证据未展开。",native_count-128)); }
-                                        });
-                                    }
-                                    let legacy_count = topology.supporting_evidence.len() - native_count;
+                                    let legacy_count = topology.supporting_evidence.len();
                                     ui.collapsing(
-                                        format!("旧识别辅助证据（不计入加工特征）：{} 项", legacy_count),
+                                        format!("Quiddity 辅助证据（不计入加工特征）：{} 项", legacy_count),
                                         |ui| {
-                                            for evidence in topology.supporting_evidence.iter().filter(|e| !e.family.starts_with("native_")).take(32) {
+                                            for evidence in topology.supporting_evidence.iter().take(32) {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(format!(
                                                         "{} #{}",
