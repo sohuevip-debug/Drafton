@@ -844,7 +844,7 @@ fn ordered_contact(mut p:ContactEnds,origin:[f64;3],axis:[f64;3],t:f64)->Option<
 }
 fn joined_contacts(rows:&mut [(TopologyId,ContactEnds,ContactEnds)],origin:[f64;3],axis:[f64;3],t:f64)
     ->Option<(ContactEnds,ContactEnds)>{
-    if rows.is_empty(){return None;}
+    if rows.is_empty()||rows.iter().map(|r|r.0).collect::<BTreeSet<_>>().len()!=rows.len(){return None;}
     for (_,p,q) in rows.iter_mut(){
         *p=ordered_contact(*p,origin,axis,t)?;
         *q=ordered_contact(*q,origin,axis,t)?;
