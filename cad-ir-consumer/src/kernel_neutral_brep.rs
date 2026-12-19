@@ -51,6 +51,7 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
     b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     let tol=tolerance(b,options)?;
     let (analytic_uv, spline_uv)=verify_source_uv_geometry(b,frames,tol)?;
+    let certified_uv=certify_affine_support_curves(b,frames,tol)?;
     let groups=step_brep::regions(b)?;
     let sheet_ids:BTreeSet<_>=b.bodies.iter().flat_map(|body|body.shells.iter().copied()).collect();
     if groups.is_empty()&&sheet_ids.is_empty(){return Err("no explicitly owned volume or sheet".into());}
@@ -92,7 +93,7 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
             covered_faces.len(),b.faces.len(),covered_edges.len(),b.edges.len(),covered_vertices.len(),b.vertices.len()));
     }
     result.recovered_faces=covered_faces.len();
-    result.diagnostics.push(format!("Source UV/3D spatial check: {analytic_uv} analytic and {spline_uv} NURBS support branch(es) sampled"));
+    result.diagnostics.push(format!("Source UV/3D spatial check: {analytic_uv} analytic and {spline_uv} NURBS support branch(es) sampled; {certified_uv} branch(es) also satisfy a full-domain coefficient bound"));
     result.diagnostics.push(format!("OCCT recovery: {} verified volume(s), {} open sheet(s), {} face, {} edge, {} vertex identity pairs",
         result.solids.len(),result.shells.len(),result.face_ids.len(),result.edge_ids.len(),result.vertex_ids.len()));
     Ok(result)
@@ -540,6 +541,88 @@ fn nurbs_support_point(s:&BSplineSurface,uv:Point2)->R<DVec3>{
     Ok(point)
 }
 
+/// A sufficient full-domain certificate for affine UV restrictions of a
+/// NURBS surface. Equal positive rational bases give a convex combination of
+/// pole errors and thus bound the error over the entire common basis domain.
+/// Arbitrary surface/curve compositions still require a different proof.
+struct IsoBasis {degree:u8,knots:Vec<f64>,mult:Vec<u32>,poles:Vec<DVec3>,weights:Vec<f64>}
+fn affine_iso_basis(s:&BSplineSurface,uv:&EdgeOnFace)->R<Option<IsoBasis>>{
+    let Curve2D::Line{origin,direction}=&uv.curve else{return Ok(None);};
+    let [du,dv]=direction.0;
+    let (vary_u,offset,scale,fixed)=if dv==0.&&du!=0.{(true,origin.0[0],du,origin.0[1])}
+        else if du==0.&&dv!=0.{(false,origin.0[1],dv,origin.0[0])}else{return Ok(None);};
+    if !scale.is_finite()||!offset.is_finite()||s.u_periodic||s.v_periodic{return Ok(None);}
+    let rows=s.control_points.len();let cols=s.control_points.first().map_or(0,Vec::len);
+    let (degree,mut knots,mut mult,count,start,basis)=if vary_u{
+        let (i,b)=support_axis_basis(&s.v_knots,&s.v_multiplicities,cols,s.v_degree,fixed)?;
+        (s.u_degree,s.u_knots.clone(),s.u_multiplicities.clone(),rows,i,b)
+    }else{
+        let (i,b)=support_axis_basis(&s.u_knots,&s.u_multiplicities,rows,s.u_degree,fixed)?;
+        (s.v_degree,s.v_knots.clone(),s.v_multiplicities.clone(),cols,i,b)
+    };
+    let mut poles=Vec::with_capacity(count);let mut weights=Vec::with_capacity(count);
+    for j in 0..count{
+        let mut numerator=DVec3::ZERO;let mut weight=0.;
+        for (k,coefficient) in basis.iter().enumerate(){
+            let (u,v)=if vary_u{(j,start+k)}else{(start+k,j)};
+            let p=DVec3::from_array(s.control_points.get(u).and_then(|r|r.get(v)).ok_or("invalid iso control grid")?.0);
+            let w=if s.rational{*s.weights.get(u).and_then(|r|r.get(v)).ok_or("invalid iso weight grid")?}else{1.};
+            if !p.is_finite()||!w.is_finite()||w<=0.{return Err("invalid iso pole weight".into());}
+            let a=*coefficient*w;
+            numerator+=p*a;weight+=a;
+        }
+        if !weight.is_finite()||weight<=0.{return Err("invalid iso denominator".into());}
+        poles.push(numerator/weight);weights.push(weight);
+    }
+    for knot in &mut knots{*knot=(*knot-offset)/scale;}
+    if scale<0.{knots.reverse();mult.reverse();poles.reverse();weights.reverse();}
+    if knots.iter().any(|k|!k.is_finite())||knots.windows(2).any(|w|w[0]>=w[1]){return Ok(None);}
+    Ok(Some(IsoBasis{degree,knots,mult,poles,weights}))
+}
+
+fn certify_iso_basis(iso:&IsoBasis,e:&BRepEdge,tol:f64)->R<bool>{
+    match &e.curve{
+        CurveGeometry::BSpline(c)=>{
+            if c.periodic||iso.degree!=c.degree||iso.knots!=c.knots||iso.mult!=c.multiplicities||iso.poles.len()!=c.control_points.len(){return Ok(false);}
+            let weights=if c.rational{c.weights.clone()}else{vec![1.;c.control_points.len()]};
+            if weights.len()!=iso.weights.len()||weights.is_empty(){return Ok(false);}
+            // Exact proportionality in the represented floating coefficients.
+            // Do not promote near-equal knot/weight sequences to a certificate.
+            if weights.iter().zip(&iso.weights).any(|(a,b)|*a/weights[0]!=*b/iso.weights[0]){return Ok(false);}
+            Ok(iso.poles.iter().zip(&c.control_points).all(|(a,b)|near(*a,DVec3::from_array(b.0),tol)))
+        },
+        CurveGeometry::Line{origin,direction}=>{
+            if iso.weights.iter().any(|w|*w!=iso.weights[0]){return Ok(false);}
+            let p=usize::from(iso.degree);
+            let k:Vec<_>=iso.knots.iter().zip(&iso.mult).flat_map(|(k,m)|std::iter::repeat_n(*k,*m as usize)).collect();
+            if p==0||k.len()!=iso.poles.len()+p+1{return Ok(false);}
+            let origin=DVec3::from_array(origin.0);let direction=DVec3::from_array(direction.0);
+            Ok(iso.poles.iter().enumerate().all(|(i,pole)|{
+                let t=k[i+1..i+p+1].iter().sum::<f64>()/p as f64;
+                near(*pole,origin+direction*t,tol)
+            }))
+        },
+        _=>Ok(false),
+    }
+}
+
+fn certify_affine_support_curves(b:&BRepTopology,frames:&BRepParameterFrames,tol:f64)->R<usize>{
+    let mut count=0;
+    for face in &b.faces{
+        if face.edge_curves.is_empty(){continue;}
+        let SurfaceGeometry::BSpline(source)=&face.surface else{continue;};
+        let expanded=step_brep::expanded_surface(face,frames,source)?;
+        let surface=expanded.as_ref().unwrap_or(source);
+        for uv in &face.edge_curves{
+            let edge=b.edges.iter().find(|e|e.id==uv.edge).ok_or("iso branch has no source edge")?;
+            if let Some(iso)=affine_iso_basis(surface,uv)?{
+                if certify_iso_basis(&iso,edge,tol)?{count+=1;}
+            }
+        }
+    }
+    Ok(count)
+}
+
 fn curve_samples(b:&BRepTopology,frames:&BRepParameterFrames,e:&BRepEdge,tol:f64)->R<Vec<DVec3>>{
     let mut samples=Vec::new();
     let count=17;
@@ -876,8 +959,27 @@ mod curve_tests{
             wires:vec![],loops:vec![],coedges:vec![],shells:vec![],solids:vec![],regions:vec![],bodies:vec![],compounds:vec![]};
         let frames=BRepParameterFrames::default();
         assert_eq!(verify_source_uv_geometry(&b,&frames,1e-7).unwrap(),(0,2));
+        assert_eq!(certify_affine_support_curves(&b,&frames,1e-7).unwrap(),2);
         b.faces[1].edge_curves[0].curve=Curve2D::Line{origin:Point2([0.,0.]),direction:Point2([1.,0.])};
+        assert_eq!(certify_affine_support_curves(&b,&frames,1e-7).unwrap(),1);
         assert!(verify_source_uv_geometry(&b,&frames,1e-7).unwrap_err().contains("face 2 edge 3 UV branch 0"));
+    }
+
+    #[test]
+    fn rational_iso_curve_matches_full_common_basis_with_reversed_uv(){
+        let mut s=bilinear_support();
+        s.rational=true;s.weights=vec![vec![1.,1.],vec![2.,2.]];
+        let uv=EdgeOnFace{edge:TopologyId(3),
+            curve:Curve2D::Line{origin:Point2([1.,0.]),direction:Point2([-1.,0.])},
+            range:ParameterRange2D{start:0.,end:1.},orientation:Orientation::Forward};
+        let iso=affine_iso_basis(&s,&uv).unwrap().unwrap();
+        let mut edge=BRepEdge{id:TopologyId(3),vertices:vec![],
+            curve:CurveGeometry::BSpline(BSplineCurve{degree:1,control_points:vec![Point3([1.,0.,0.]),Point3([0.,0.,0.])],
+                knots:vec![0.,1.],multiplicities:vec![2,2],weights:vec![4.,2.],periodic:false,rational:true}),
+            range:ParameterRange{start:0.,end:1.},orientation:Orientation::Forward,tolerance:1e-7,is_closed:false};
+        assert!(certify_iso_basis(&iso,&edge,1e-7).unwrap());
+        if let CurveGeometry::BSpline(c)=&mut edge.curve{c.control_points[1].0[1]=0.1;}
+        assert!(!certify_iso_basis(&iso,&edge,1e-7).unwrap());
     }
 
     #[test]
