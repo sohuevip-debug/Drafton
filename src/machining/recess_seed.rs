@@ -90,7 +90,8 @@ fn rim_span(brep:&BRepTopology,g:&BrepAag,id:TopologyId,floor:Plane,wall:Plane,
     Some([a.min(b),a.max(b)])
 }
 fn matching_span(a:[f64;2],b:[f64;2],tol:f64)->Option<f64>{
-    if (a[0]-b[0]).abs()>tol||(a[1]-b[1]).abs()>tol{return None;}
+    if !tol.is_finite()||tol<=0.0||a.iter().chain(b.iter()).any(|v|!v.is_finite())||a[0]>=a[1]||b[0]>=b[1]||
+        (a[0]-b[0]).abs()>tol||(a[1]-b[1]).abs()>tol{return None;}
     let length=a[1].min(b[1])-a[0].max(b[0]);
     (length.is_finite()&&length>tol*100.0).then_some(length)
 }
