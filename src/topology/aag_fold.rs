@@ -360,7 +360,9 @@ fn valid_patch_trim(b:&BRepTopology,g:&BrepAag,id:TopologyId,edges:&BTreeSet<Top
 // the transition patch. Unsupported carriers are not treated as evidence.
 fn host_accepts_trim(g:&BrepAag,host:TopologyId,e:TrimEdge)->bool{
     let Some(node)=g.nodes().get(&host)else{return false;};
+    if !node.tolerance.is_finite()||node.tolerance<0.0||!e.tol.is_finite()||e.tol<=0.0{return false;}
     let t=e.tol.max(4.*node.tolerance);
+    if !t.is_finite(){return false;}
     match node.analytic{
         Some(AnalyticSurface::Plane{origin,normal})=>{
             e.p.iter().all(|p|dot(sub(*p,origin),normal).abs()<=t)&&
