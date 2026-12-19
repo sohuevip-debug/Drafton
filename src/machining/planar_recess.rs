@@ -43,6 +43,7 @@ pub(super) fn clean(g:&BrepAag,id:TopologyId,anchor:TopologyId)->bool{
         g.face_edges(id).iter().all(|e|g.edges()[e].topology==EdgeTopology::Manifold)
 }
 pub(super) fn edge_points(b:&BRepTopology,g:&BrepAag,id:TopologyId,t:f64)->Option<[(TopologyId,[f64;3]);2]>{
+    if !t.is_finite()||t<=0.0{return None;}
     let e=g.edge(b,id)?;
     let CurveGeometry::Line{origin,direction}=&e.curve else{return None;};
     if e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]||
