@@ -225,6 +225,12 @@ mod tests{
         assert!(assemble_links(&s,&l).is_empty());
     }
     #[test]
+    fn rejects_unresolved_radial_joint(){
+        let (mut s,l)=fixture();
+        s[2].radii=[2.01;2];
+        assert!(assemble_links(&s,&l).is_empty());
+    }
+    #[test]
     fn rejects_mixed_material_side(){
         let (mut s,l)=fixture();
         s[2].side=Side::Internal;
