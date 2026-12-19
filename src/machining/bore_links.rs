@@ -77,7 +77,8 @@ fn on_wall(w:Wall,p:[f64;3],t:f64)->bool{
 }
 fn interval(w:Wall,anchor:Wall)->[f64;2]{
     let z=dot(sub(w.center,anchor.origin),anchor.axis);
-    [z-w.span*0.5,z+w.span*0.5]
+    let half=w.span*0.5*dot(w.axis,anchor.axis).abs();
+    [z-half,z+half]
 }
 // Source curve endpoints are independently checked on both carriers.
 // For a nonanalytic intersection curve, the OCCT native dihedral is
