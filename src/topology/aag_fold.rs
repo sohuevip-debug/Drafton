@@ -283,14 +283,14 @@ pub(crate) fn segment_clear(a:[f64;2],b:[f64;2],c:[f64;2],d:[f64;2],t:f64)->bool
 
 pub(crate) fn simple_polygon(p:&[[f64;2]],t:f64)->bool{
     if p.len()<3||p.len()>512||!t.is_finite()||t<=0.{return false;}
-    let n=p.len();let mut area=0.;
+    let n=p.len();let mut area=0.;let origin=p[0];
     for i in 0..n{
         let a=p[i];let b=p[(i+1)%n];let c=p[(i+2)%n];
         let v=[b[0]-a[0],b[1]-a[1]];let w=[c[0]-b[0],c[1]-b[1]];
         let len=v[0].hypot(v[1]);let next=w[0].hypot(w[1]);
         if !len.is_finite()||!next.is_finite()||len<=100.*t||next<=100.*t{return false;}
         if (v[0]*w[1]-v[1]*w[0]).abs()<=t*len.max(next)&&v[0]*w[0]+v[1]*w[1]<0.{return false;}
-        area+=a[0]*b[1]-a[1]*b[0];
+        area+=(a[0]-origin[0])*(b[1]-origin[1])-(a[1]-origin[1])*(b[0]-origin[0]);
         for j in i+1..n{
             if j==i+1||i==0&&j==n-1{continue;}
             if !segment_clear(a,b,p[j],p[(j+1)%n],t){return false;}
