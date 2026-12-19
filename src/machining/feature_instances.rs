@@ -769,7 +769,7 @@ fn insert(map:&mut BTreeMap<InstanceKey,Instance>,v:Instance,duplicates:&mut usi
 fn contains(parent:&Instance,child:&Instance,p:&BTreeSet<TopologyId>,c:&BTreeSet<TopologyId>)->bool{
     use Family::*;
     let refined=matches!(parent.key.family,OpenStraightSlot|BlindEndSlot|RectangularPocket|RoundedPocketCandidate|RoundedBlindEndSlotCandidate|ConvexPolygonPocket|NonconvexPolygonPocket|IslandPocketCandidate|PerforatedPocketCandidate|NestedPocketCandidate|MixedPocketCandidate|AxialKeyseatCandidate|FoldedRectangularPocketCandidate)&&child.key.family==ParallelWallRecess&&parent.key.defining==child.key.defining;
-    if parent.key.solid!=child.key.solid||parent.inconsistent_duplicate||child.inconsistent_duplicate||(!refined&&p.len()<=c.len())||
+    if c.is_empty()||p.is_empty()||parent.key.solid!=child.key.solid||parent.inconsistent_duplicate||child.inconsistent_duplicate||(!refined&&p.len()<=c.len())||
         !c.is_subset(p)||!child.key.hosts.iter().all(|id|p.contains(id)||parent.key.hosts.contains(id)){return false;}
     refined||matches!((parent.key.family,child.key.family),
         (IslandPocketCandidate,PolygonBossCandidate)|
