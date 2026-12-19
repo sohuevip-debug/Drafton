@@ -428,6 +428,18 @@ fn pocket_chart_area_is_translation_invariant(){
     assert_eq!(chart_area(&q),12.0);
     assert!(inside_chart([1.0e12+2.0,-1.0e12+1.0],&q));
 }
+#[cfg(test)]
+#[test]
+fn pocket_chart_boundary_clearance_rejects_touching_loops(){
+    let a=[[0.,0.],[4.,0.],[4.,4.],[0.,4.]];
+    let b=[[1.,1.],[2.,1.],[2.,2.],[1.,2.]];
+    let c=[[0.,1.],[2.,1.],[2.,2.],[0.,2.]];
+    assert!(charts_disjoint(&a,&b,1e-7));
+    assert!(!charts_disjoint(&a,&c,1e-7));
+    let mut reversed=b;reversed.reverse();
+    assert!(charts_disjoint(&a,&reversed,1e-7));
+    assert_eq!(chart_area(&b),chart_area(&reversed));
+}
 fn inside_chart(p:[f64;2],poly:&[[f64;2]])->bool{
     let mut inside=false;
     for i in 0..poly.len(){
