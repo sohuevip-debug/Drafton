@@ -221,7 +221,9 @@ pub fn resolve(inv:&Inventory,limit:usize)->Resolution{
                 blocked.insert(r.a);blocked.insert(r.b);
                 shared.insert((r.a.min(r.b),r.a.max(r.b)),actual);
             }
-            RelationKind::SharedSupport=>{}
+            RelationKind::SharedSupport=>{
+                if !owned[r.a].is_disjoint(&owned[r.b]){return incomplete();}
+            }
         }
     }
     // Strict containment (including the special equal-sized seed
