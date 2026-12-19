@@ -7,6 +7,7 @@ use crate::machining::evidence::SupportingEvidenceRecord;
 use crate::topology::brep_aag::{BrepAag,EdgeTopology};
 use crate::machining::revolved_profile::{self,Stage,Shape,Side,Terminal,Joint};
 
+#[allow(dead_code)] // Retained compatibility or diagnostic interface.
 pub fn cylindrical_evidence(
     brep: &BRepTopology,
     solids: &[cadrum::Solid],
