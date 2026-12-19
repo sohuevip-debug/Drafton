@@ -43,6 +43,7 @@ pub struct DrawingCurve {
 
 #[derive(Clone, Debug, Default)]
 pub struct DrawingDiagnostics {
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub input_curves: usize,
     pub output_curves: usize,
     pub removed_duplicates: usize,
@@ -58,6 +59,7 @@ pub struct DrawingDiagnostics {
 pub struct DrawingView {
     pub view: Option<ProjectionView>,
     pub curves: Vec<DrawingCurve>,
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub closed_loops: Vec<Vec<usize>>,
     pub diagnostics: DrawingDiagnostics,
 }
