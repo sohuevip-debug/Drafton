@@ -28,7 +28,9 @@ fn four_edges(b:&BRepTopology,g:&BrepAag,id:TopologyId)->Option<Vec<TopologyId>>
     Some(w.edges.clone())
 }
 fn half_circle(b:&BRepTopology,g:&BrepAag,id:TopologyId,axis:[f64;3],t:f64)->Option<ArcRim>{
+    if !t.is_finite()||t<=0.0{return None;}
     let e=g.edge(b,id)?;
+    if !g.edges().get(&id).is_some_and(|e|e.analytic_valid){return None;}
     let CurveGeometry::Circle{center,axis:a,radius, ..}=&e.curve else{return None;};
     let a=unit(a.0)?;
     if !parallel(a,axis)||e.is_closed||e.vertices.len()!=2||e.vertices[0]==e.vertices[1]||
