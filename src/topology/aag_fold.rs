@@ -319,7 +319,9 @@ fn ordered_trim(b:&BRepTopology,g:&BrepAag,edges:&BTreeSet<TopologyId>)->Option<
 fn valid_patch_trim(b:&BRepTopology,g:&BrepAag,id:TopologyId,edges:&BTreeSet<TopologyId>)->bool{
     let Some(rows)=ordered_trim(b,g,edges)else{return false;};
     let Some(node)=g.nodes().get(&id)else{return false;};
+    if !node.tolerance.is_finite()||node.tolerance<0.0||rows.iter().any(|e|!e.tol.is_finite()||e.tol<=0.0){return false;}
     let t=rows.iter().map(|e|e.tol).fold(4.*node.tolerance,f64::max);
+    if !t.is_finite()||t<=0.0{return false;}
     match node.analytic{
         Some(AnalyticSurface::Plane{origin,normal})=>{
             if rows.iter().any(|e|e.arc.is_some()||e.p.iter().any(|v|dot(sub(*v,origin),normal).abs()>t)){return false;}
