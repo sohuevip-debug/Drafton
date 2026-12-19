@@ -150,7 +150,7 @@ pub fn evidence_grades(inv:&Inventory)->Vec<EvidenceGrade>{
         inv.bore_groups_complete&&inv.bore_recess_contacts_complete;
     let mut grades:Vec<_>=inv.instances.iter().map(|v|{
         if v.inconsistent_duplicate{EvidenceGrade::Conflict}
-        else if !complete{EvidenceGrade::SearchIncomplete}
+        else if !complete||inv.resolution.as_ref().is_none_or(|r|!r.complete||r.dispositions.len()!=inv.instances.len()){EvidenceGrade::SearchIncomplete}
         else if matches!(v.key.family,Family::PartialBoreWallCandidate|Family::ParallelWallRecess)||
             v.key.family==Family::BoreWall&&v.parameters.get("bore_kind").and_then(|v|v.as_str()).is_none_or(|s|s=="unresolved"){
             EvidenceGrade::Partial
