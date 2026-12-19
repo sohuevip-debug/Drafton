@@ -169,8 +169,8 @@ pub fn evidence_grades(inv:&Inventory)->Vec<EvidenceGrade>{
     }
     grades
 }
-// This view never deletes hypotheses. Only an explicit, conflict-free
-// containment edge may demote a component from the primary inventory.
+// This view never deletes hypotheses. Verified containment keeps a
+// component subordinate even if its containing candidate is blocked.
 // Conflicts propagate to containing parents, not to unrelated siblings.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Disposition{PrimaryCandidate,ContainedComponent,UnresolvedConflict,SearchIncomplete}
