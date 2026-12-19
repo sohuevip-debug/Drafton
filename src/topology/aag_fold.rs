@@ -301,6 +301,9 @@ pub(crate) fn simple_polygon(p:&[[f64;2]],t:f64)->bool{
 
 fn ordered_trim(b:&BRepTopology,g:&BrepAag,edges:&BTreeSet<TopologyId>)->Option<Vec<TrimEdge>>{
     let mut rows:Vec<_>=edges.iter().map(|id|trim_edge(b,g,*id)).collect::<Option<_>>()?;
+    let mut degree=BTreeMap::new();
+    for e in &rows{for id in e.ids{*degree.entry(id).or_insert(0usize)+=1;}}
+    if degree.len()!=rows.len()||degree.values().any(|&n|n!=2){return None;}
     let mut out=vec![rows.pop()?];
     while !rows.is_empty(){
         let end=out.last()?.ids[1];
