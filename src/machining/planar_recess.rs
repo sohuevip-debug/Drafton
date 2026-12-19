@@ -39,7 +39,7 @@ pub(super) fn plane(g:&BrepAag,id:TopologyId)->Option<Plane>{
 pub(super) fn clean(g:&BrepAag,id:TopologyId,anchor:TopologyId)->bool{
     let (Some(n),Some(a))=(g.nodes().get(&id),g.nodes().get(&anchor))else{return false;};
     n.closed_solid&&n.solids.len()==1&&n.shells.len()==1&&n.solids==a.solids&&n.shells==a.shells&&
-        n.tolerance.is_finite()&&n.tolerance>=0.0&&!g.face_edges(id).is_empty()&&
+        n.tolerance.is_finite()&&n.tolerance>=0.0&&!g.has_ambiguous_boundary(id)&&!g.face_edges(id).is_empty()&&
         g.face_edges(id).iter().all(|e|g.edges()[e].topology==EdgeTopology::Manifold)
 }
 pub(super) fn edge_points(b:&BRepTopology,g:&BrepAag,id:TopologyId,t:f64)->Option<[(TopologyId,[f64;3]);2]>{
