@@ -670,8 +670,9 @@ fn spline_point(c:&BSplineCurve,t:f64)->R<DVec3>{
     let k:Vec<_>=c.knots.iter().zip(&c.multiplicities).flat_map(|(k,m)|std::iter::repeat_n(*k,*m as usize)).collect();
     if n<=p||k.len()!=n+p+1||t<k[p]||t>k[n]{return Err("invalid spline evaluation range".into());}
     let span=if t==k[n]{n-1}else{(p..n).find(|i|k[*i]<=t&&t<k[*i+1]).ok_or("missing knot span")?};
+    if c.rational&&c.weights.len()!=n{return Err("invalid rational curve weights".into());}
     let mut work:Vec<_>=(0..=p).map(|j|{
-        let i=span-p+j;let w=c.weights.get(i).copied().unwrap_or(1.);
+        let i=span-p+j;let w=if c.rational{c.weights[i]}else{1.};
         (DVec3::from_array(c.control_points[i].0)*w,w)
     }).collect();
     for level in 1..=p{for j in (level..=p).rev(){
@@ -788,7 +789,7 @@ fn verify_pcurve_basis(source:&EdgeOnFace,actual:&cadrum::PCurveData)->R<()>{
                 ||!c.multiplicities.iter().zip(&actual.multiplicities).all(|(a,b)|i32::try_from(*a).ok()==Some(*b)){
                 return Err("UV spline differs in degree or knot basis (common-basis conversion required)".into());
             }
-            let expected=if c.weights.is_empty(){vec![1.;n]}else{c.weights.clone()};
+            let expected=if c.rational{c.weights.clone()}else{vec![1.;n]};
             if expected.len()!=n||expected.iter().any(|w|!w.is_finite()||*w<=0.){return Err("invalid source UV weights".into());}
             for j in 0..n{
                 let p=actual.control_points[j];let q=c.control_points[j];
