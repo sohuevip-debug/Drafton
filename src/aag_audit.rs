@@ -275,6 +275,12 @@ fn audit_case(path: &Path, compare_projection:bool) -> Result<Vec<Value>, String
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let xde = Solid::read_step_assembly_instances(&mut file).map_err(|e| format!("STEP/XDE: {e:?}"))?;
         let mut engine=crate::step_upstream::StepEngine::open(path,true)?;
+        let mut definition_placements=std::collections::HashMap::<usize,Vec<cadrum::DMat4>>::new();
+        for node in &xde.nodes {
+            if let Some(id)=node.definition_id {
+                definition_placements.entry(id).or_default().push(node.transform);
+            }
+        }
         let mut rows = Vec::new();
         let mut next_id = 1_u64;
         for definition in &xde.definitions {
@@ -282,7 +288,8 @@ fn audit_case(path: &Path, compare_projection:bool) -> Result<Vec<Value>, String
                 let id = GeometryId(next_id);
                 next_id += 1;
                 let mut row = match crate::step_snapshot::extract(solid) {
-                    Ok(snapshot) => match engine.map(&snapshot.brep,&crate::step_upstream::reference(&snapshot)){
+                    Ok(snapshot) => match engine.map(&snapshot.brep,&crate::step_upstream::definition_reference(&snapshot,definition.id,solid_index,definition.solids.len(),
+                        definition_placements.get(&definition.id).map(Vec::as_slice).unwrap_or_default())){
                         Ok(mapped)=>geometry(id, &snapshot.brep, Some(1.0), compare_projection, &snapshot.frames, Some(&mapped), || Ok(NativeHlrInput {
                             solids: vec![solid.shallow()], shells: vec![],
                             occt_face_ids: snapshot.faces.clone(), occt_edge_ids: snapshot.edges.clone(),
@@ -293,6 +300,7 @@ fn audit_case(path: &Path, compare_projection:bool) -> Result<Vec<Value>, String
                 };
                 row["step_definition_id"] = json!(definition.id);
                 row["step_solid_index"] = json!(solid_index);
+                row["step_occurrence_count"]=json!(definition_placements.get(&definition.id).map_or(0,Vec::len));
                 rows.push(row);
             }
         }
@@ -337,7 +345,10 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
     let (mut total, mut passed, mut native_verified, mut native_adjacency) = (0usize, 0usize, 0usize, 0usize);
     let mut failed_cases = 0usize;
     let mut hlr_compared=0usize;
+    let (mut recognized,mut recognized_topology,mut step_total,mut step_placement_verified,mut step_recognized)=(0usize,0usize,0usize,0usize,0usize);
+    let mut failed_recognition_cases=0usize;
     for (case_id, path) in jobs {
+        let is_step=path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("step")||s.eq_ignore_ascii_case("stp"));
         match audit_case(&path, compare_projection) {
             Ok(rows) if !rows.is_empty() => {
                 let structure_pass = rows.iter().all(|row| row["structure_pass"].as_bool() == Some(true));
@@ -347,14 +358,32 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
                 passed += rows.iter().filter(|row| row["structure_pass"].as_bool() == Some(true)).count();
                 native_verified += rows.iter().filter(|row| row["native_identity_verified"].as_bool() == Some(true)).count();
                 native_adjacency += rows.iter().filter(|row| row["native_adjacency_complete"].as_bool() == Some(true)).count();
-                reports.push(json!({"case_id":case_id,"path":path,"structure_pass":structure_pass,"geometries":rows}));
+                let machining_count=rows.iter().filter(|r|r["machining_recognition"]["status"]=="complete").count();
+                let topology_count=rows.iter().filter(|r|r["topology_recognition"]["status"]=="mapped_upstream").count();
+                recognized+=machining_count;
+                recognized_topology+=topology_count;
+                let mut placements_complete=true;
+                if is_step {
+                    step_total+=rows.len();
+                    let count=rows.iter().filter(|r|r["step_source_identity"]["definition_placements_verified"].as_bool()==Some(true)).count();
+                    step_placement_verified+=count;
+                    step_recognized+=machining_count;
+                    placements_complete=count==rows.len();
+                }
+                let recognition_complete=machining_count==rows.len()&&topology_count==rows.len()&&placements_complete;
+                if !recognition_complete{failed_recognition_cases+=1;}
+                reports.push(json!({"case_id":case_id,"path":path,"structure_pass":structure_pass,
+                    "recognition_complete":recognition_complete,"machining_complete_count":machining_count,
+                    "topology_mapped_count":topology_count,"geometries":rows}));
             }
             Ok(_) => {
                 failed_cases += 1;
+                failed_recognition_cases+=1;
                 reports.push(json!({"case_id":case_id,"path":path,"structure_pass":false,"error":"no geometry definitions"}));
             }
             Err(error) => {
                 failed_cases += 1;
+                failed_recognition_cases+=1;
                 reports.push(json!({"case_id":case_id,"path":path,"structure_pass":false,"error":error}));
             }
         }
@@ -362,6 +391,11 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
     let result = json!({"schema":"drafton.aag-audit.v1","geometry_total":total,"structure_passed":passed,
         "native_identity_verified":native_verified,"native_adjacency_complete":native_adjacency,
         "failed_cases":failed_cases,
+        "recognition_failed_cases":failed_recognition_cases,
+        "machining_complete":recognized,"topology_mapped":recognized_topology,
+        "step_geometry_total":step_total,"step_definition_placements_verified":step_placement_verified,
+        "step_machining_complete":step_recognized,
+        "all_recognition_complete":total>0&&failed_recognition_cases==0&&recognized==total&&recognized_topology==total,
         "hlr_comparison_requested":compare_projection,"hlr_and_section_available":hlr_compared,
         "all_hlr_available":compare_projection && total>0 && failed_cases==0 && hlr_compared==total,
         "failure_coverage":if total>0 {(total.saturating_sub(passed)) as f64/total as f64} else {1.0},
@@ -371,6 +405,6 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(&mut file, &result).map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
-    if failed_cases == 0 && passed == total && native_adjacency == total && total > 0 && (!compare_projection || hlr_compared==total) { Ok(()) }
-    else { Err("AAG structure, native evidence or requested HLR comparison incomplete; inspect audit JSON".into()) }
+    if failed_cases == 0 && failed_recognition_cases==0 && passed == total && native_adjacency == total && total > 0 && (!compare_projection || hlr_compared==total) { Ok(()) }
+    else { Err("AAG structure, recognition, native evidence or requested HLR comparison incomplete; inspect audit JSON".into()) }
 }

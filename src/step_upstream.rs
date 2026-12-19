@@ -13,6 +13,38 @@ pub(crate) fn reference(snapshot:&crate::step_snapshot::Snapshot)->Value {
     json!({"faces":snapshot.signatures,"edges":snapshot.edge_witnesses.iter()
         .map(|(id,points)|json!([id.0,points])).collect::<Vec<_>>()})
 }
+/// XDE supplies independent world matrices for each occurrence of this
+/// definition. The geometry snapshot remains in definition-local coordinates.
+pub(crate) fn definition_reference(snapshot:&crate::step_snapshot::Snapshot,definition_id:usize,solid_index:usize,solid_count:usize,placements:&[cadrum::DMat4])->Value {
+    let mut value=reference(snapshot);
+    value["xde_definition_id"]=json!(definition_id);
+    value["xde_solid_index"]=json!(solid_index);
+    value["xde_solid_count"]=json!(solid_count);
+    value["definition_placements"]=json!(placements.iter().map(|matrix|{
+        let c=matrix.to_cols_array();
+        [[c[0],c[4],c[8],c[12]],[c[1],c[5],c[9],c[13]],[c[2],c[6],c[10],c[14]]]
+    }).collect::<Vec<_>>());
+    value
+}
+
+// Compare an unordered multiset, not names or occurrence traversal order.
+// Each upstream occurrence consumes one XDE occurrence, including duplicates.
+fn placement_match(source:&[Placement],candidate:&[Placement])->bool {
+    if source.is_empty()||source.len()!=candidate.len(){return false;}
+    let mut used=vec![false;candidate.len()];
+    for matrix in source {
+        let found=candidate.iter().enumerate().position(|(i,other)|!used[i]&&
+            (0..3).all(|r|(0..4).all(|c|{
+                let a=matrix[r][c];let b=other[r][c];
+                let tolerance=if c==3 {1e-5} else {1e-9};
+                a.is_finite()&&b.is_finite()&&(a-b).abs()<=tolerance
+            })));
+        let Some(i)=found else{return false;};
+        used[i]=true;
+    }
+    true
+}
+
 pub(crate) fn store_reference(document:&mut Document,id:GeometryId,reference:Value) {
     use cad_ir::attributes::{AttributeOwner,AttributeExactness,NativeAttribute,NativeAttributeSet,NativeValue};
     document.native_attributes.push(NativeAttributeSet{owner:AttributeOwner::Geometry(id),
@@ -33,22 +65,29 @@ pub(crate) fn document_reference(document:&Document,id:GeometryId)->Result<Value
 #[derive(Clone,Copy)]
 enum Candidate {
     Local(usize),
-    Placed(usize,Option<Placement>),
+    Placed { definition:usize, instance:usize, local_from:Option<Placement> },
 }
 pub(crate) struct StepEngine {
     file:StepFile,
+    local:bool,
     candidates:Vec<Candidate>,
     cache:BTreeMap<usize,Result<Rc<Part>,String>>,
+    // A definition may hold multiple solids but must always resolve to the
+    // same original product; different XDE definitions cannot claim it.
+    definition_bindings:BTreeMap<u64,u64>,
+    body_bindings:BTreeMap<(u64,u64),usize>,
 }
 pub(crate) struct MappedStep {
     pub part:Rc<Part>,
     // Same source entities and IDs, only arena order follows the upstream Part.
     pub brep:BRepTopology,
     pub graph:BrepAag,
+    product_definition:Option<u64>,
+    placements_verified:bool,
 }
 impl MappedStep {
     pub(crate) fn source_map(&self)->Value{
-        json!({"faces":self.brep.faces.iter().enumerate().map(|(i,f)|{
+        json!({"product_definition":self.product_definition,"definition_placements_verified":self.placements_verified,"faces":self.brep.faces.iter().enumerate().map(|(i,f)|{
             let source=self.part.face_source(i);
             json!({"topology_id":f.id.0,"step_entity":source.map(|s|s.entity),"instance":source.map(|s|s.instance)})
         }).collect::<Vec<_>>(),"edges":self.brep.edges.iter().enumerate().map(|(i,e)|{
@@ -71,24 +110,24 @@ impl StepEngine {
                 if let Some(first)=def.placements.first(){
                     if first.instances.len()==1 {candidates.push(Candidate::Local(i));}
                     else {
-                        for &instance in &first.instances {candidates.push(Candidate::Placed(instance,Some(first.placement)));}
+                        for &instance in &first.instances {candidates.push(Candidate::Placed{definition:i,instance,local_from:Some(first.placement)});}
                     }
                 }
             }else{
                 for placement in &def.placements {for &instance in &placement.instances{
-                    if seen.insert(instance){candidates.push(Candidate::Placed(instance,None));}
+                    if seen.insert(instance){candidates.push(Candidate::Placed{definition:i,instance,local_from:None});}
                 }}
             }
         }
         if candidates.is_empty(){return Err("Haecceity STEP contains no selectable bodies".into());}
-        Ok(Self{file,candidates,cache:BTreeMap::new()})
+        Ok(Self{file,local,candidates,cache:BTreeMap::new(),definition_bindings:BTreeMap::new(),body_bindings:BTreeMap::new()})
     }
     fn load(&mut self,i:usize)->Result<Rc<Part>,String>{
         if let Some(result)=self.cache.get(&i){return result.clone();}
         let result=(||{
             let part=match self.candidates[i] {
                 Candidate::Local(index)=>self.file.part(index).map_err(|e|e.to_string())?,
-                Candidate::Placed(instance,placement)=>{
+                Candidate::Placed{instance,local_from:placement,..}=>{
                     let p=self.file.placed(&[instance]).map_err(|e|e.to_string())?;
                     if let Some(at)=placement{
                         // Inverse rigid placement; transformed() checks orthogonality
@@ -111,19 +150,66 @@ impl StepEngine {
         self.cache.insert(i,result.clone());result
     }
     pub(crate) fn map(&mut self,brep:&BRepTopology,reference:&Value)->Result<MappedStep,String>{
+        let placements=reference.get("definition_placements").map(|v|
+            serde_json::from_value::<Vec<Placement>>(v.clone()).map_err(|e|format!("invalid XDE placement witness: {e}"))
+        ).transpose()?;
+        let definition_id=reference.get("xde_definition_id").map(|v|
+            v.as_u64().ok_or("invalid XDE definition identity")).transpose()?;
+        let body_index=reference.get("xde_solid_index").map(|v|v.as_u64().ok_or("invalid XDE solid index")).transpose()?;
+        let body_count=reference.get("xde_solid_count").map(|v|v.as_u64().ok_or("invalid XDE solid count")).transpose()?;
+        if placements.is_some()!=definition_id.is_some()||definition_id.is_some()!=body_index.is_some()
+            ||body_index.is_some()!=body_count.is_some()||body_index.zip(body_count).is_some_and(|(i,n)|i>=n){
+            return Err("incomplete or invalid XDE definition/body witness".into());
+        }
+        if placements.is_some()&&!self.local{return Err("definition-local placement witness used with world-space STEP engine".into());}
+        if self.local&&placements.as_ref().is_some_and(Vec::is_empty){return Err("XDE definition has no occurrence placements".into());}
         let mut hits=Vec::new();let mut rejects=Vec::new();
+        let mut placement_hits=0;
         for i in 0..self.candidates.len(){
-            if let Candidate::Local(index)=self.candidates[i]{
-                let def=&self.file.parts[index];
-                if def.faces.len()!=brep.faces.len()||def.edges.len()!=brep.edges.len(){continue;}
+            let index=match self.candidates[i]{
+                Candidate::Local(index)=>index,
+                Candidate::Placed{definition,..}=>definition,
+            };
+            let def=&self.file.parts[index];
+            if let Some(expected)=&placements{
+                let actual=def.placements.iter().map(|p|p.placement).collect::<Vec<_>>();
+                if !placement_match(expected,&actual){continue;}
+                if let Some(n)=body_count{
+                    if def.placements.iter().any(|p|p.instances.len() as u64!=n){continue;}
+                }
+            }
+            placement_hits+=1;
+            if matches!(self.candidates[i],Candidate::Local(_))&&
+                (def.faces.len()!=brep.faces.len()||def.edges.len()!=brep.edges.len()){continue;}
+            let product_definition=def.product_definition;
+            if let Some(id)=definition_id{
+                if self.definition_bindings.get(&id).is_some_and(|bound|*bound!=product_definition)
+                    || self.definition_bindings.iter().any(|(other,bound)|*other!=id&&*bound==product_definition){
+                    continue;
+                }
+            }
+            if let Some(key)=definition_id.zip(body_index){
+                if self.body_bindings.get(&key).is_some_and(|bound|*bound!=i)
+                    ||self.body_bindings.iter().any(|(other,bound)|*other!=key&&*bound==i){continue;}
             }
             match self.load(i).and_then(|part|align(brep,reference,part)){
-                Ok(mapped)=>hits.push(mapped),
+                Ok(mut mapped)=>{
+                    mapped.product_definition=Some(product_definition);
+                    mapped.placements_verified=placements.is_some();
+                    hits.push((i,mapped));
+                },
                 Err(error)=>{if rejects.len()<4{rejects.push(error);}}
             }
             if hits.len()>1{return Err("multiple STEP bodies have the same identity evidence; refusing arbitrary assignment".into());}
         }
-        hits.pop().ok_or_else(||format!("no independently aligned Haecceity STEP body: {}",rejects.join("; ")))
+        let (candidate,mapped)=hits.pop().ok_or_else(||if placements.is_some()&&placement_hits==0{
+            "no Haecceity definition has the same XDE occurrence-placement multiset".into()
+        }else{format!("no independently aligned Haecceity STEP body: {}",rejects.join("; "))})?;
+        if let (Some(id),Some(product))=(definition_id,mapped.product_definition){
+            self.definition_bindings.insert(id,product);
+        }
+        if let Some(key)=definition_id.zip(body_index){self.body_bindings.insert(key,candidate);}
+        Ok(mapped)
     }
 }
 
@@ -237,7 +323,7 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
         let actual:BTreeSet<_>=part.edge_faces()[i].iter().map(|&j|ordered.faces[j].id).collect();
         if actual!=graph.edge_faces(e.id).iter().copied().collect(){return Err("STEP mapped incidence mismatch".into());}
     }
-    Ok(MappedStep{part,brep:ordered,graph})
+    Ok(MappedStep{part,brep:ordered,graph,product_definition:None,placements_verified:false})
 }
 
 #[cfg(test)]
@@ -246,8 +332,11 @@ mod tests {
     use cadrum::{DVec3,Solid};
     use crate::machining::legacy_quiddity::ProjectionView;
     fn exercise(solid:Solid, expected_family:Option<&str>){
+        exercise_with_unit(solid,expected_family,cadrum::Unit::Millimeter);
+    }
+    fn exercise_with_unit(solid:Solid, expected_family:Option<&str>,unit:cadrum::Unit){
         let mut bytes=Vec::new();
-        Solid::write_step([&solid],&mut bytes,cadrum::Step::default()).expect("write original STEP fixture");
+        Solid::write_step([&solid],&mut bytes,cadrum::Step{unit,..Default::default()}).expect("write original STEP fixture");
         // Take the independent OCCT snapshot from the very STEP file the upstream reader consumes.
         let assembly=Solid::read_step_assembly(&mut std::io::Cursor::new(&bytes)).expect("OCCT STEP");
         let snapshot=crate::step_snapshot::extract(&assembly.solids[0].1).expect("OCCT identity reference");
@@ -293,5 +382,61 @@ mod tests {
         let tool=Solid::cylinder(3.,DVec3::Z*14.).translate(DVec3::new(15.,12.,-2.));
         let drilled:Solid=(&block-&tool).build().expect("construct exact through hole");
         exercise(drilled,Some("holes"));
+    }
+    #[test]
+    fn step_inch_hole_keeps_original_mm_geometry(){
+        let block=Solid::cube(DVec3::ZERO,DVec3::new(3.,2.4,1.));
+        let tool=Solid::cylinder(0.3,DVec3::Z*1.4).translate(DVec3::new(1.5,1.2,-0.2));
+        let drilled:Solid=(&block-&tool).build().expect("construct inch through hole");
+        exercise_with_unit(drilled,Some("holes"),cadrum::Unit::Inch);
+    }
+    #[test]
+    fn occurrence_multiset_rejects_missing_duplicate_and_changed_placements(){
+        let a:Placement=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]];
+        let mut b=a;b[0][3]=20.;
+        assert!(placement_match(&[a,b],&[b,a]));
+        assert!(placement_match(&[a,a,b],&[b,a,a]));
+        assert!(!placement_match(&[a,b],&[a,a]));
+        assert!(!placement_match(&[a,b],&[a]));
+        let mut changed=b;changed[1][1]=0.999;
+        assert!(!placement_match(&[a,b],&[a,changed]));
+    }
+    #[test]
+    fn original_step_distinguishes_identical_definitions_and_repeated_occurrences(){
+        // Two independent solids with identical local geometry. Only their
+        // occurrence placements distinguish their definition ownership.
+        let first=Solid::cube(DVec3::ZERO,DVec3::new(3.,5.,8.));
+        let second=Solid::cube(DVec3::ZERO,DVec3::new(3.,5.,8.));
+        let bodies=[first.shallow().translate(DVec3::X*30.),
+            first.shallow().translate(DVec3::Y*40.),
+            second.shallow().translate(DVec3::Z*50.)];
+        let mut bytes=Vec::new();
+        Solid::write_step(&bodies,&mut bytes,cadrum::Step{assembly:cadrum::WriteAssembly::On,..Default::default()}).unwrap();
+        let xde=Solid::read_step_assembly_instances(&mut std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(xde.definitions.len(),2,"fixture must retain two distinct definitions");
+        let mut engine=StepEngine::from_bytes(&bytes,true).unwrap();
+        let mut products=BTreeSet::new();
+        let mut count=0;
+        for definition in &xde.definitions{
+            let placements=xde.nodes.iter().filter(|n|n.definition_id==Some(definition.id))
+                .map(|n|n.transform).collect::<Vec<_>>();
+            count+=placements.len();
+            let snapshot=crate::step_snapshot::extract(&definition.solids[0]).unwrap();
+            let witness=definition_reference(&snapshot,definition.id,0,definition.solids.len(),&placements);
+            let mapped=engine.map(&snapshot.brep,&witness).expect("map distinct definition by placement and topology");
+            assert!(mapped.placements_verified);
+            assert!(products.insert(mapped.product_definition.unwrap()));
+            let recognition=crate::machining::legacy_quiddity::recognize_mapped_part(
+                &mapped.brep,&mapped.graph,&mapped.part,1.,vec![]).unwrap();
+            assert_eq!(recognition.recognizer_failure_count,0,"{:?}",recognition.diagnostics);
+            let mut wrong_owner=witness.clone();
+            wrong_owner["xde_definition_id"]=json!(99999);
+            assert!(engine.map(&snapshot.brep,&wrong_owner).is_err());
+            let mut corrupt=witness;
+            corrupt["definition_placements"][0][0][3]=json!(99999.);
+            assert!(engine.map(&snapshot.brep,&corrupt).is_err());
+        }
+        assert_eq!(count,3);
+        assert_eq!(products.len(),2);
     }
 }

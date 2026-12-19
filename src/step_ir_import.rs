@@ -68,6 +68,16 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
     let mut mesh_count = 0usize;
     let mut mesh_triangles = 0usize;
 
+    // Preserve the independent occurrence placements before converting them
+    // to parent-local IR matrices. The original STEP engine uses these world
+    // placements to distinguish otherwise identical part definitions.
+    let mut definition_placements=HashMap::<usize,Vec<cadrum::DMat4>>::new();
+    for node in &xde.nodes {
+        if let Some(id)=node.definition_id {
+            definition_placements.entry(id).or_default().push(node.transform);
+        }
+    }
+
     // Convert each unique XDE part definition exactly once. Geometry and face
     // identities are definition-local; repeated occurrences share these IDs.
     for definition in &xde.definitions {
@@ -89,7 +99,8 @@ pub fn import_step(path: &Path) -> Result<Document, String> {
             snapshot_count += 1;
             match snapshot_result {
                 Ok(snapshot) => {
-                    let identity_reference=crate::step_upstream::reference(&snapshot);
+                    let identity_reference=crate::step_upstream::definition_reference(&snapshot,definition.id,solid_index,definition.solids.len(),
+                        definition_placements.get(&definition.id).map(Vec::as_slice).unwrap_or_default());
                     // Keep the exact CAD-IR topology and a display mesh together.
                     // Triangle face IDs are mapped through the verified native-face
                     // bijection from this same local Definition solid.

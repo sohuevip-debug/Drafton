@@ -2838,6 +2838,12 @@ impl MyCadApp {
                     }
                     let frames=match cad_ir::topology::BRepParameterFrames::from_document(&document,geometry_id) {
                         Ok(frames)=>frames,
+                        // Original STEP Part owns its UV frames; neutral
+                        // adapter metadata is not a prerequisite in this route.
+                        Err(error) if is_step=>{
+                            diagnostics.push(format!("Geometry {}: neutral parameter metadata unavailable ({error}); original STEP Part owns its parameters",geometry_id.0));
+                            cad_ir::topology::BRepParameterFrames::default()
+                        }
                         Err(error)=>{diagnostics.push(format!("Geometry {}: invalid source parameter metadata: {error}",geometry_id.0));continue;}
                     };
                     let mapped=if let Some(engine)=&mut step_engine{
@@ -2848,7 +2854,25 @@ impl MyCadApp {
                         };
                         match result{
                             Ok(mapped)=>Some(mapped),
-                            Err(error)=>{diagnostics.push(format!("Geometry {}：原版 STEP 身份核验失败：{error}",geometry_id.0));continue;}
+                            Err(error)=>{
+                                diagnostics.push(format!("Geometry {}：原版 STEP 身份核验失败：{error}",geometry_id.0));
+                                // A refused mapping is a failed recognition job, not
+                                // a zero-feature success or an omitted occurrence.
+                                if graph.source()!=brep_aag::DihedralSource::Unclassified{
+                                    Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
+                                }
+                                let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
+                                for model_index in model_indices{
+                                    topology_results.push(ModelGeometryTopology{
+                                        model_index,geometry_id:Some(geometry_id),aag:Some(graph.clone()),
+                                        summary:summary.clone(),topo_features:Vec::new(),
+                                        supporting_evidence:Arc::new(Vec::new()),candidate_count:0,
+                                        rejected_candidate_count:0,projection_views:Arc::new(Vec::new()),
+                                        recognizer_failure_count:1,
+                                    });
+                                }
+                                continue;
+                            }
                         }
                     }else{None};
                     let projection_views = project_geometry_views(

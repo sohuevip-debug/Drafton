@@ -11,7 +11,10 @@ drafton.exe --evaluate-batch tools/evaluation/manifests/smoke.json results/step-
 - `original_inventory_parity_verified` 只表示原版 Evidence 的加工特征和辅助记录、参数、面与边索引/ID 未丢失或改变；不代表给定真实模型的识别率达到 100%。
 - `step_source_identity` 为 Haecceity 原版索引顺序与 CAD-IR/OCCT TopologyId 对应表，源身份由 STEP 实体号及放置实例共同组成；inventory 保留原版索引、映射 IDs、拓扑列表及辅助记录。
 - 数据集准确率仍须独立标签映射和逐类 Precision/Recall/F1/面 IoU；拒绝、未映射或导入失败样本必须单列并计入覆盖率。不能将原版自身漏识别误认为接口问题，也不能通过放宽身份校验提高覆盖率。
-- 此阶段尚未验收多实体装配、复杂曲面退化边、周期 NURBS 及真实语料；未验证的输入必须报告失败原因而非猜测映射。
+- 装配适配：XDE 定义局部几何与 Haecceity 原版 product definition 通过无序实例放置矩阵集合、实体数量及独立 Face/Edge 证据共同校验。定义/实体绑定必须一对一；相同几何但不同放置可区分，完全重合且证据不足仍拒绝。旧 GUI 已加载的文档应重新打开 STEP 取得新证据。
+- 新增装配重复实例、独立同形零件、错误放置/所有者及 inch STEP 原版识别回归用例。尚未运行，不是验收成绩。
+- `drafton.exe --audit-aag batch.json fresh-audit.json` 遍历 STEP/XDE 全部定义及其中实体（区别于单体标签评测入口），独立输出 `step_definition_placements_verified`、`step_machining_complete`、`topology_mapped`、`recognition_failed_cases`。识别失败不会再因结构通过而返回成功。真实精度须另行标签比对。
+- 此阶段尚未验收复杂曲面退化边、周期 NURBS、真实多层装配及完整语料；未验证的输入必须报告失败原因而非猜测映射。
 
 --- 
 
