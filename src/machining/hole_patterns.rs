@@ -166,7 +166,7 @@ fn layout(points:&[[f64;3]],normal:[f64;3],diameter:f64,tol:f64)->Option<Layout>
     Some(Layout::Circular{center:add(origin,c),pitch_circle_diameter:2.0*radius,angle_deg:step.to_degrees()})
 }
 pub fn recognize(brep:&BRepTopology,g:&BrepAag,inv:&Inventory,scale:f64)->Patterns{
-    let complete=inv.producers_complete&&inv.relations_complete&&inv.resolution.as_ref().is_some_and(|r|r.complete&&r.dispositions.len()==inv.instances.len());
+    let complete=scale.is_finite()&&scale>0.0&&inv.producers_complete&&inv.relations_complete&&inv.resolution.as_ref().is_some_and(|r|r.complete&&r.dispositions.len()==inv.instances.len());
     if !complete{return Patterns::default();}
     let mut out=Patterns{complete:true,..Patterns::default()};
     let holes=holes(brep,g,inv,scale);
