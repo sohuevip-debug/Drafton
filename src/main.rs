@@ -662,6 +662,7 @@ struct ModelTreeNode {
 enum ModelTreeAction {
     SetVisibility(Vec<usize>, bool),
     Select(usize),
+    SelectGroup(Vec<usize>),
     Focus(usize),
 }
 
@@ -765,7 +766,10 @@ fn draw_model_tree_node(
                         ui.set_min_width(0.0);
                         draw_model_tree_node(ui, child, models, selected_model, filter, actions)
                     });
-                header.header_response.on_hover_text(&child.name);
+                if header.header_response.clicked() {
+                    actions.push(ModelTreeAction::SelectGroup(controllable_indices.clone()));
+                }
+                header.header_response.on_hover_text(format!("{}\n单击选择可见子构件并展开/折叠", child.name));
             });
         });
     }
@@ -869,6 +873,9 @@ struct ModelGeometryTopology {
     candidate_count: usize,
     rejected_candidate_count: usize,
     recognizer_failure_count: usize,
+    // Native direct STEP rendering retains the exact same OCCT solids used for tessellation.
+    native_face_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
+    native_edge_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
 }
 
 enum FeatureRecognitionMessage {
@@ -894,6 +901,7 @@ enum StepLoadMessage {
         volume_area: Vec<(f64, f64)>,
     },
     Completed {
+        solids: Vec<Solid>,
         brep: Vec<u8>,
         brep_serialize: Duration,
         mesh_and_staging: Duration,
@@ -1146,6 +1154,7 @@ struct VertexOut {
     @location(0) color: vec4<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) world_position: vec3<f32>,
+    @location(3) highlighted: f32,
 };
 
 struct Camera {
@@ -1169,6 +1178,7 @@ fn vs_main(
     out.position = camera.view_projection * world_position;
     out.color = color;
     out.normal = normal.xyz;
+    out.highlighted = normal.w;
     out.world_position = world_position.xyz;
     return out;
 }
@@ -1190,6 +1200,7 @@ fn vs_edge(
         out.color = vec4<f32>(select(vec3<f32>(0.52, 0.65, 0.78), vec3<f32>(0.045, 0.07, 0.11), camera.viewport.w == 3.0), color.a);
     }
     out.normal = vec3<f32>(0.0);
+    out.highlighted = 0.0;
     out.world_position = vec3<f32>(0.0);
     // Generated smooth-surface silhouette candidates carry two face normals.
     // Authored topology edges have zero flags and remain visible.
@@ -1370,7 +1381,7 @@ fn shade(in: VertexOut, ao: f32) -> vec4<f32> {
     // that tone while keeping a little of the authored hue so parts remain
     // distinguishable; the highlight above supplies the gloss.
     let cement = vec3<f32>(0.90, 0.905, 0.895);
-    let material = mix(base, cement, 0.78);
+    let material = mix(base, cement, select(0.78, 0.0, in.highlighted > 0.5));
     let lit = clamp(material * illumination + vec3<f32>(specular * select(0.65, 0.35, free)),
                     vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(encode_output(lit), in.color.a);
@@ -1879,10 +1890,10 @@ struct MyCadApp {
     feature_status: String,
     feature_running: bool,
     feature_receiver: Option<mpsc::Receiver<FeatureRecognitionMessage>>,
+    tree_highlight_models: std::collections::HashSet<usize>,
     feature_highlight_models: std::collections::HashSet<usize>,
-    /// Per-model OCCT TShape face IDs to highlight; populated only through
-    /// the consumer's unambiguous CAD-IR TopologyId mapping.
-    feature_highlight_face_ids: std::collections::HashMap<usize, std::collections::HashSet<u64>>,
+    /// Exact viewport triangle ordinals, scoped to each placed model.
+    feature_highlight_triangles: std::collections::HashMap<usize, std::collections::HashSet<usize>>,
     /// Exact OCCT TShape edge IDs highlighted as overlaid 3D polylines.
     feature_highlight_edge_ids: std::collections::HashMap<(usize, cad_ir::GeometryId), std::collections::HashSet<u64>>,
     active_feature_category: Option<FeatureCategory>,
@@ -1966,8 +1977,9 @@ impl MyCadApp {
             feature_status: "尚未执行 B-Rep 特征识别".into(),
             feature_running: false,
             feature_receiver: None,
+            tree_highlight_models: std::collections::HashSet::new(),
             feature_highlight_models: std::collections::HashSet::new(),
-            feature_highlight_face_ids: std::collections::HashMap::new(),
+            feature_highlight_triangles: std::collections::HashMap::new(),
             feature_highlight_edge_ids: std::collections::HashMap::new(),
             active_feature_category: None,
             selected_feature_result: None,
@@ -2027,6 +2039,33 @@ impl MyCadApp {
         self.dirty_models.fill(true);
         self.gpu_dirty_models.resize(self.meshes.len(), true);
         self.gpu_dirty_models.fill(true);
+    }
+
+    fn select_tree_models(&mut self, indices: &[usize]) {
+        let next: std::collections::HashSet<_> = indices.iter().copied()
+            .filter(|&index| self.models.get(index).is_some_and(|model| model.visible && !model.suppressed))
+            .collect();
+        if next.is_empty() { return; }
+        let mut changed = self.tree_highlight_models.clone();
+        changed.extend(self.feature_highlight_models.iter().copied());
+        changed.extend(self.feature_highlight_triangles.keys().copied());
+        changed.extend(self.feature_highlight_edge_ids.keys().map(|(index, _)| *index));
+        changed.extend(self.selected_model);
+        changed.extend(next.iter().copied());
+        self.tree_highlight_models = next;
+        self.feature_highlight_models.clear();
+        self.feature_highlight_triangles.clear();
+        self.feature_highlight_edge_ids.clear();
+        self.active_feature_category = None;
+        self.selected_feature_result = None;
+        self.selected_topology_entity = None;
+        self.selected_model = indices.iter().copied().find(|index| self.tree_highlight_models.contains(index));
+        self.selected_face = None;
+        self.selected_edge = None;
+        for index in changed { self.mark_model_dirty(index); }
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = format!("已选择并高亮 {} 个可见构件", self.tree_highlight_models.len());
     }
 
     fn log(&mut self, message: impl Into<String>) {
@@ -2367,6 +2406,7 @@ impl MyCadApp {
                         .map_err(|e| format!("中间 BREP 生成失败：{e:?}"))?;
                     let brep_serialize = phase_started.elapsed();
                     sender.send(StepLoadMessage::Completed {
+                        solids,
                         brep,
                         brep_serialize,
                         mesh_and_staging,
@@ -2636,8 +2676,9 @@ impl MyCadApp {
         self.feature_results.clear();
         self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
+        self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
         self.selected_feature_result = None;
@@ -2697,8 +2738,9 @@ impl MyCadApp {
         self.feature_results.clear();
         self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
+        self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
         self.selected_feature_result = None;
@@ -2815,6 +2857,8 @@ impl MyCadApp {
                                 rejected_candidate_count: 0,
                                 projection_views: Arc::new(Vec::new()),
                                 recognizer_failure_count: 1,
+                                native_face_ids: Default::default(),
+                                native_edge_ids: Default::default(),
                             });
                         }
                         diagnostics.push(format!(
@@ -2934,6 +2978,8 @@ impl MyCadApp {
                                     candidate_count: recognition.candidate_count,
                                     rejected_candidate_count: recognition.rejected_candidate_count,
                                     recognizer_failure_count: recognition.recognizer_failure_count,
+                                    native_face_ids: Default::default(),
+                                    native_edge_ids: Default::default(),
                                 });
                                 let feature_base = results.len();
                                 for feature in &recognition.features {
@@ -2968,6 +3014,8 @@ impl MyCadApp {
                                     candidate_count: 0,
                                     rejected_candidate_count: 0,
                                     recognizer_failure_count: 1,
+                                    native_face_ids: Default::default(),
+                                    native_edge_ids: Default::default(),
                                 });
                             }
                         }
@@ -3018,8 +3066,9 @@ impl MyCadApp {
         self.feature_results.clear();
         self.geometry_topology_results.clear();
         self.feature_diagnostics.clear();
+        self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
         self.selected_feature_result = None;
@@ -3031,6 +3080,7 @@ impl MyCadApp {
         self.feature_status = "正在提取 STEP 原生 B-Rep，构建 AAG 并执行拓扑几何分析…".into();
         self.status = self.feature_status.clone();
 
+        let solids: Vec<_> = self.models.iter().map(|model| model.solid.clone()).collect();
         let (sender, receiver) = mpsc::channel();
         self.feature_receiver = Some(receiver);
         let worker = thread::Builder::new()
@@ -3042,14 +3092,12 @@ impl MyCadApp {
                 let mut diagnostics = Vec::new();
 
                 let analysis = (|| -> Result<(), String> {
-                    let mut file = File::open(&path).map_err(|error| format!("STEP 文件打开失败：{error}"))?;
-                    let assembly = Solid::read_step_assembly(&mut file)
-                        .map_err(|error| format!("OCCT STEP B-Rep 读取失败：{error:?}"))?;
-                    if assembly.solids.is_empty() {
+                    if !solids.iter().any(Option::is_some) {
                         return Err("STEP 中没有可用的原生 B-Rep Solid".into());
                     }
                     let mut engine=step_upstream::StepEngine::open(&path,false)?;
-                    for (solid_index, (_, solid)) in assembly.solids.into_iter().enumerate() {
+                    for (solid_index, solid) in solids.into_iter().enumerate() {
+                        let Some(solid) = solid else { continue };
                         let solid_result = (|| -> Result<(), String> {
                     let snapshot = step_snapshot::extract(&solid)
                         .map_err(|error| format!("原生拓扑快照提取失败：{error}"))?;
@@ -3104,7 +3152,7 @@ impl MyCadApp {
                                 diagnostics.extend(recognition.diagnostics.iter().cloned());
                                 for feature in recognition.features {
                                     results.push(ModelRecognizedFeature {
-                                        model_index: 0,
+                                        model_index: solid_index,
                                         geometry_id: Some(geometry_id),
                                         feature,
                                     });
@@ -3123,7 +3171,7 @@ impl MyCadApp {
                         };
 
                     topology_results.push(ModelGeometryTopology {
-                        model_index: 0,
+                        model_index: solid_index,
                         geometry_id: Some(geometry_id),
                         aag: Some(Arc::new(graph)),
                         summary,
@@ -3133,6 +3181,8 @@ impl MyCadApp {
                         candidate_count,
                         rejected_candidate_count: rejected_count,
                         recognizer_failure_count: failure_count,
+                        native_face_ids: native.occt_face_ids,
+                        native_edge_ids: native.occt_edge_ids,
                     });
                             Ok(())
                         })();
@@ -3175,9 +3225,17 @@ impl MyCadApp {
                 self.geometry_topology_results = topology_results;
                 self.feature_diagnostics = diagnostics;
                 self.active_feature_category = None;
-                self.feature_highlight_models = self.feature_results.iter()
-                    .map(|item| item.model_index).collect();
-                let component_count = self.feature_highlight_models.len();
+                self.tree_highlight_models.clear();
+                self.feature_highlight_models.clear();
+                self.feature_highlight_triangles.clear();
+                self.feature_highlight_edge_ids.clear();
+                self.selected_face = None;
+                self.selected_edge = None;
+                self.selected_feature_result = None;
+                self.selected_topology_entity = None;
+                let component_count = self.feature_results.iter().map(|item| item.model_index)
+                    .collect::<std::collections::HashSet<_>>().len();
+                self.highlight_recognition_results();
                 let feature_count = self.feature_results.len();
                 let analysed_components = self.geometry_topology_results.len();
                 let topo_feature_count: usize = self.geometry_topology_results.iter()
@@ -3201,7 +3259,7 @@ impl MyCadApp {
                     )
                 };
                 let failed = self.geometry_topology_results.iter().filter(|item|item.recognizer_failure_count>0).count();
-                self.feature_status.push_str(&format!(" Quiddity 识别失败构件 {} 个。",failed));
+                self.feature_status.push_str(&format!(" Quiddity 识别失败构件 {} 个；精确高亮 {} 个三角面、{} 条边；仅整件定位 {} 个构件。", failed, self.feature_highlight_triangles.values().map(|ids| ids.len()).sum::<usize>(), self.feature_highlight_edge_ids.values().map(|ids| ids.len()).sum::<usize>(), self.feature_highlight_models.len()));
                 self.status = self.feature_status.clone();
                 self.log(self.feature_status.clone());
                 let diagnostics_to_log: Vec<String> =
@@ -3233,7 +3291,10 @@ impl MyCadApp {
 
     #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     fn set_feature_category_highlight(&mut self, category: FeatureCategory) {
-        self.feature_highlight_face_ids.clear();
+        self.tree_highlight_models.clear();
+        self.selected_face = None;
+        self.selected_edge = None;
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         self.selected_feature_result = None;
         self.selected_topology_entity = None;
@@ -3260,15 +3321,62 @@ impl MyCadApp {
         self.geometry_dirty = true;
         self.render_dirty = true;
         let count = self.feature_highlight_models.len()
-            + self.feature_highlight_face_ids.len()
+            + self.feature_highlight_triangles.len()
             + self.feature_highlight_edge_ids.keys().map(|(model_index, _)| *model_index)
                 .collect::<std::collections::HashSet<_>>().len();
         self.status = format!("{}：高亮 {} 个构件/实体集合", category.label(), count);
     }
 
+    /// Display original recognizer results without introducing any recognition rules.
+    fn highlight_recognition_results(&mut self) {
+        type SourceIds = std::collections::HashSet<cad_ir::topology::TopologyId>;
+        let mut groups = std::collections::HashMap::<(usize, Option<cad_ir::GeometryId>), (SourceIds, SourceIds)>::new();
+        let mut machining_models = std::collections::HashSet::new();
+        for item in &self.feature_results {
+            machining_models.insert(item.model_index);
+            let (faces, edges) = groups.entry((item.model_index, item.geometry_id)).or_default();
+            faces.extend(item.feature.defining_faces.iter().chain(item.feature.constituent_faces.iter())
+                .chain(item.feature.instance_face_groups.iter().flatten()).copied());
+            edges.extend(item.feature.defining_edges.iter().chain(item.feature.boundary_edges.iter()).copied());
+        }
+        // If no machining feature was found, show the original topology results instead.
+        for item in &self.geometry_topology_results {
+            if item.topo_features.is_empty() || machining_models.contains(&item.model_index) { continue; }
+            let (faces, edges) = groups.entry((item.model_index, item.geometry_id)).or_default();
+            for feature in &item.topo_features {
+                match feature.entity_kind {
+                    "Face" => { faces.insert(feature.entity_id); }
+                    "Edge" => { edges.insert(feature.entity_id); }
+                    _ => {}
+                }
+            }
+        }
+        for ((index, geometry_id), (source_faces, source_edges)) in groups {
+            let faces = self.resolve_highlight_triangles(index, geometry_id, source_faces);
+            let edges = self.resolve_highlight_edge_ids(index, geometry_id, source_edges);
+            if faces.is_empty() && edges.is_empty() { self.feature_highlight_models.insert(index); }
+            if !faces.is_empty() { self.feature_highlight_triangles.entry(index).or_default().extend(faces); }
+            if !edges.is_empty() {
+                if let Some(id) = geometry_id { self.feature_highlight_edge_ids.entry((index, id)).or_default().extend(edges); }
+            }
+        }
+        self.feature_highlight_models.retain(|index| !self.feature_highlight_triangles.contains_key(index)
+            && !self.feature_highlight_edge_ids.keys().any(|(model, _)| model == index));
+        self.ensure_highlight_display_mode();
+    }
+
+    fn ensure_highlight_display_mode(&mut self) {
+        if !self.feature_highlight_edge_ids.is_empty()
+            || (!self.feature_highlight_triangles.is_empty() && self.display_mode == DisplayMode::Wireframe) {
+            self.display_mode = DisplayMode::ShadedWithEdges;
+        }
+    }
+
     /// Highlight every accepted machining feature belonging to one Quiddity family.
     /// The mapping is always resolved through the exact CAD-IR GeometryId and TopologyId.
     fn set_feature_family_highlight(&mut self, family: &str) {
+        self.selected_face = None;
+        self.selected_edge = None;
         let matches = self.feature_results.iter()
             .filter(|item| item.feature.family == family)
             .map(|item| (
@@ -3283,8 +3391,9 @@ impl MyCadApp {
                     .copied().collect::<Vec<_>>(),
             ))
             .collect::<Vec<_>>();
+        self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         self.selected_feature_result = None;
         self.selected_topology_entity = None;
@@ -3300,13 +3409,13 @@ impl MyCadApp {
         let mut face_count = 0usize;
         let mut edge_count = 0usize;
         for (model_index, geometry_id, source_faces, source_edges) in matches.iter() {
-            let face_ids = self.resolve_highlight_face_ids(*model_index, *geometry_id, source_faces.iter().copied());
+            let face_ids = self.resolve_highlight_triangles(*model_index, *geometry_id, source_faces.iter().copied());
             let edge_ids = self.resolve_highlight_edge_ids(*model_index, *geometry_id, source_edges.iter().copied());
             face_count += face_ids.len();
             edge_count += edge_ids.len();
             let has_exact_ids = !face_ids.is_empty() || !edge_ids.is_empty();
             if !face_ids.is_empty() {
-                self.feature_highlight_face_ids.entry(*model_index).or_default().extend(face_ids);
+                self.feature_highlight_triangles.entry(*model_index).or_default().extend(face_ids);
             }
             if !edge_ids.is_empty() {
                 if let Some(geometry_id) = geometry_id {
@@ -3318,15 +3427,19 @@ impl MyCadApp {
                 self.feature_highlight_models.insert(*model_index);
             }
         }
-        if self.feature_highlight_face_ids.is_empty() && self.feature_highlight_edge_ids.is_empty() {
+        if self.feature_highlight_triangles.is_empty() && self.feature_highlight_edge_ids.is_empty() {
             self.feature_highlight_models.extend(matches.iter().map(|item| item.0));
         }
         self.selected_model = matches.first().map(|item| item.0);
+        // A mapped entity must remain distinguishable from a whole-model fallback.
+        self.feature_highlight_models.retain(|index| !self.feature_highlight_triangles.contains_key(index)
+            && !self.feature_highlight_edge_ids.keys().any(|(model, _)| model == index));
+        self.ensure_highlight_display_mode();
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.status = format!(
-            "{}：{} 项结果，覆盖 {} 个构件，精确高亮 {} 个 Face、{} 条 Edge",
+            "{}：{} 项结果，覆盖 {} 个构件，精确高亮 {} 个三角面、{} 条 Edge",
             legacy_quiddity::family_label(family),
             matches.len(),
             matches.iter().map(|item| item.0).collect::<std::collections::HashSet<_>>().len(),
@@ -3337,6 +3450,8 @@ impl MyCadApp {
 
     /// Highlight all topology entities of one exact topology/geometry class.
     fn set_topology_kind_highlight(&mut self, kind: topology_features::TopoGeomFeatureKind) {
+        self.selected_face = None;
+        self.selected_edge = None;
         let matches = self.geometry_topology_results.iter()
             .flat_map(|topology| topology.topo_features.iter().map(move |feature| (
                 topology.model_index,
@@ -3352,8 +3467,9 @@ impl MyCadApp {
                 feature.related_entity_ids.clone(),
             ))
             .collect::<Vec<_>>();
+        self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         self.selected_feature_result = None;
         self.selected_topology_entity = None;
@@ -3372,10 +3488,10 @@ impl MyCadApp {
             let source_ids = std::iter::once(*entity_id).chain(related_ids.iter().copied());
             match *entity_kind {
                 "Face" => {
-                    let ids = self.resolve_highlight_face_ids(*model_index, *geometry_id, source_ids);
+                    let ids = self.resolve_highlight_triangles(*model_index, *geometry_id, source_ids);
                     face_count += ids.len();
                     if !ids.is_empty() {
-                        self.feature_highlight_face_ids.entry(*model_index).or_default().extend(ids);
+                        self.feature_highlight_triangles.entry(*model_index).or_default().extend(ids);
                     } else {
                         self.feature_highlight_models.insert(*model_index);
                     }
@@ -3388,21 +3504,31 @@ impl MyCadApp {
                             self.feature_highlight_edge_ids.entry((*model_index, *geometry_id)).or_default().extend(ids);
                         }
                     } else {
-                        self.feature_highlight_models.insert(*model_index);
+                        let faces = self.resolve_highlight_triangles(*model_index, *geometry_id, related_ids.iter().copied());
+                        if faces.is_empty() { self.feature_highlight_models.insert(*model_index); }
+                        else { face_count += faces.len(); self.feature_highlight_triangles.entry(*model_index).or_default().extend(faces); }
                     }
                 }
-                _ => { self.feature_highlight_models.insert(*model_index); }
+                _ => {
+                    let faces = self.resolve_highlight_triangles(*model_index, *geometry_id, related_ids.iter().copied());
+                    if faces.is_empty() { self.feature_highlight_models.insert(*model_index); }
+                    else { face_count += faces.len(); self.feature_highlight_triangles.entry(*model_index).or_default().extend(faces); }
+                }
             }
         }
         if edge_count > 0 {
             self.display_mode = DisplayMode::ShadedWithEdges;
         }
         self.selected_model = matches.first().map(|item| item.0);
+        // A mapped entity must remain distinguishable from a whole-model fallback.
+        self.feature_highlight_models.retain(|index| !self.feature_highlight_triangles.contains_key(index)
+            && !self.feature_highlight_edge_ids.keys().any(|(model, _)| model == index));
+        self.ensure_highlight_display_mode();
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.status = format!(
-            "{}：{} 项拓扑结果，覆盖 {} 个构件，精确高亮 {} 个 Face、{} 条 Edge",
+            "{}：{} 项拓扑结果，覆盖 {} 个构件，精确高亮 {} 个三角面、{} 条 Edge",
             kind.label(),
             matches.len(),
             matches.iter().map(|item| item.0).collect::<std::collections::HashSet<_>>().len(),
@@ -3412,38 +3538,80 @@ impl MyCadApp {
     }
 
     fn clear_feature_highlights(&mut self) {
-        self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        let mut changed = std::mem::take(&mut self.tree_highlight_models);
+        changed.extend(self.feature_highlight_models.drain());
+        changed.extend(self.feature_highlight_triangles.keys().copied());
+        changed.extend(self.feature_highlight_edge_ids.keys().map(|(index, _)| *index));
+        changed.extend(self.selected_model);
+        self.selected_face = None;
+        self.selected_edge = None;
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
         self.selected_feature_result = None;
         self.selected_topology_entity = None;
-        self.mark_all_models_dirty();
+        for index in changed { self.mark_model_dirty(index); }
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.status = "已清除特征识别高亮".into();
     }
 
-    fn resolve_highlight_face_ids(
+    fn source_triangle_highlights(
+        triangle_face_map: &[Option<cad_ir::topology::TopologyId>],
+        triangle_count: usize,
+        source_ids: &std::collections::HashSet<cad_ir::topology::TopologyId>,
+    ) -> std::collections::HashSet<usize> {
+        if triangle_face_map.len() != triangle_count {
+            return std::collections::HashSet::new();
+        }
+        triangle_face_map.iter().enumerate()
+            .filter_map(|(triangle, id)| id.filter(|id| source_ids.contains(id)).map(|_| triangle))
+            .collect()
+    }
+
+    fn resolve_highlight_triangles(
         &self,
         model_index: usize,
         geometry_id: Option<cad_ir::GeometryId>,
         source_face_ids: impl IntoIterator<Item = cad_ir::topology::TopologyId>,
-    ) -> std::collections::HashSet<u64> {
+    ) -> std::collections::HashSet<usize> {
         let Some(geometry_id) = geometry_id else { return std::collections::HashSet::new() };
-        let has_occt_face_viewport = self.ir_exact_geometries.iter().any(|exact| {
-            exact.geometry_id == geometry_id
-                && exact.viewport_model_index == Some(model_index)
-                && exact.viewport_uses_occt_face_ids
-        });
-        if !has_occt_face_viewport {
+        let Some(mesh) = self.meshes.get(model_index) else { return std::collections::HashSet::new() };
+        let source_ids: std::collections::HashSet<_> = source_face_ids.into_iter().collect();
+        let triangle_count = mesh.indices.len() / 3;
+        if self.ir_document.is_none() {
+            let Some(mapping) = self.geometry_topology_results.iter().find(|item|
+                item.model_index == model_index && item.geometry_id == Some(geometry_id)) else {
+                return std::collections::HashSet::new();
+            };
+            if mesh.face_ids.len() != triangle_count { return std::collections::HashSet::new(); }
+            let native_ids: std::collections::HashSet<_> = source_ids.iter()
+                .filter_map(|id| mapping.native_face_ids.get(id).copied()).collect();
+            return mesh.face_ids.iter().enumerate()
+                .filter_map(|(triangle, id)| native_ids.contains(id).then_some(triangle)).collect();
+        }
+        let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
+            exact.geometry_id == geometry_id && exact.viewport_model_index == Some(model_index)
+        }) else { return std::collections::HashSet::new() };
+        if exact.viewport_uses_source_mesh {
+            if let Some(geometry) = self.ir_document.as_deref().and_then(|doc| doc.geometries.get(&geometry_id)) {
+                if let cad_ir::GeometryData::Hybrid { triangle_face_map, .. } = &geometry.data {
+                    return Self::source_triangle_highlights(triangle_face_map, triangle_count, &source_ids);
+                }
+            }
+            return std::collections::HashSet::new();
+        }
+        if !exact.viewport_uses_occt_face_ids || mesh.face_ids.len() != triangle_count {
             return std::collections::HashSet::new();
         }
         let Some(mapping) = self.ir_exact_geometries.iter().find(|exact| {
             exact.geometry_id == geometry_id && !exact.occt_face_ids.is_empty()
         }) else { return std::collections::HashSet::new() };
-        source_face_ids.into_iter()
-            .filter_map(|source_id| mapping.occt_face_ids.get(&source_id).copied())
+        let native_ids: std::collections::HashSet<_> = source_ids.iter()
+            .filter_map(|source_id| mapping.occt_face_ids.get(source_id).copied())
+            .collect();
+        mesh.face_ids.iter().enumerate()
+            .filter_map(|(triangle, id)| native_ids.contains(id).then_some(triangle))
             .collect()
     }
 
@@ -3454,6 +3622,13 @@ impl MyCadApp {
         source_edge_ids: impl IntoIterator<Item = cad_ir::topology::TopologyId>,
     ) -> std::collections::HashSet<u64> {
         let Some(geometry_id) = geometry_id else { return std::collections::HashSet::new() };
+        if self.ir_document.is_none() {
+            let Some(mapping) = self.geometry_topology_results.iter().find(|item|
+                item.model_index == model_index && item.geometry_id == Some(geometry_id)) else {
+                return std::collections::HashSet::new();
+            };
+            return source_edge_ids.into_iter().filter_map(|id| mapping.native_edge_ids.get(&id).copied()).collect();
+        }
         let has_restored_topology = self.ir_exact_geometries.iter().any(|exact| {
             exact.geometry_id == geometry_id
                 && (!exact.occt_solids.is_empty() || !exact.occt_shells.is_empty())
@@ -3485,7 +3660,7 @@ impl MyCadApp {
             .chain(item.feature.constituent_faces.iter())
             .chain(item.feature.instance_face_groups.iter().flatten())
             .copied();
-        let face_ids = self.resolve_highlight_face_ids(model_index, item.geometry_id, source_faces);
+        let face_ids = self.resolve_highlight_triangles(model_index, item.geometry_id, source_faces);
         let source_edges = item.feature.defining_edges.iter()
             .chain(item.feature.boundary_edges.iter()).copied();
         let edge_ids = self.resolve_highlight_edge_ids(model_index, item.geometry_id, source_edges);
@@ -3505,8 +3680,9 @@ impl MyCadApp {
             }).map(|topology_index| (topology_index, entity_id))
         });
 
+        self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         if !edge_ids.is_empty() {
             self.display_mode = DisplayMode::ShadedWithEdges;
@@ -3515,7 +3691,7 @@ impl MyCadApp {
             self.feature_highlight_models.insert(model_index);
         } else {
             if !face_ids.is_empty() {
-                self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+                self.feature_highlight_triangles.insert(model_index, face_ids.clone());
             }
             if !edge_ids.is_empty() {
                 if let Some(geometry_id) = item.geometry_id {
@@ -3523,12 +3699,16 @@ impl MyCadApp {
                 }
             }
         }
+        // A mapped entity must remain distinguishable from a whole-model fallback.
+        self.feature_highlight_models.retain(|index| !self.feature_highlight_triangles.contains_key(index)
+            && !self.feature_highlight_edge_ids.keys().any(|(model, _)| model == index));
+        self.ensure_highlight_display_mode();
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.status = if !face_ids.is_empty() || !edge_ids.is_empty() {
             format!(
-                "已定位 {} 的{}特征（{}）：精确高亮 {} 个 Face、{} 条 Edge",
+                "已定位 {} 的{}特征（{}）：精确高亮 {} 个三角面、{} 条 Edge",
                 model_name,
                 item.feature.category.label(),
                 legacy_quiddity::family_label(&item.feature.family),
@@ -3565,7 +3745,7 @@ impl MyCadApp {
             "Edge" | "Loop" => feature.related_entity_ids.clone(),
             _ => feature.related_entity_ids.clone(),
         };
-        let face_ids = self.resolve_highlight_face_ids(model_index, geometry_id, source_faces);
+        let face_ids = self.resolve_highlight_triangles(model_index, geometry_id, source_faces);
         let linked_feature = self.feature_results.iter().position(|item| {
             item.model_index == model_index
                 && item.geometry_id == geometry_id
@@ -3590,8 +3770,9 @@ impl MyCadApp {
             .and_then(|index| self.feature_results.get(index).map(|item| item.feature.category));
         self.selected_feature_result = linked_feature;
         self.selected_topology_entity = Some((topology_index, feature.entity_id));
+        self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         if !edge_ids.is_empty() {
             self.display_mode = DisplayMode::ShadedWithEdges;
@@ -3600,7 +3781,7 @@ impl MyCadApp {
             self.feature_highlight_models.insert(model_index);
         } else {
             if !face_ids.is_empty() {
-                self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+                self.feature_highlight_triangles.insert(model_index, face_ids.clone());
             }
             if !edge_ids.is_empty() {
                 if let Some(geometry_id) = geometry_id {
@@ -3608,12 +3789,16 @@ impl MyCadApp {
                 }
             }
         }
+        // A mapped entity must remain distinguishable from a whole-model fallback.
+        self.feature_highlight_models.retain(|index| !self.feature_highlight_triangles.contains_key(index)
+            && !self.feature_highlight_edge_ids.keys().any(|(model, _)| model == index));
+        self.ensure_highlight_display_mode();
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.status = if !edge_ids.is_empty() || !face_ids.is_empty() {
             format!(
-                "已定位 {}：{} #{}；关联加工特征 {} 项，精确高亮 {} 个 Face、{} 条 Edge",
+                "已定位 {}：{} #{}；关联加工特征 {} 项，精确高亮 {} 个三角面、{} 条 Edge",
                 model_name,
                 feature.kind.label(),
                 feature.entity_id.0,
@@ -3656,7 +3841,7 @@ impl MyCadApp {
                 .map(|feature| feature.related_entity_ids.clone())
                 .unwrap_or_default(),
         };
-        let face_ids = self.resolve_highlight_face_ids(model_index, geometry_id, source_faces);
+        let face_ids = self.resolve_highlight_triangles(model_index, geometry_id, source_faces);
         let linked_feature = self.feature_results.iter().position(|item| {
             item.model_index == model_index
                 && item.geometry_id == geometry_id
@@ -3676,8 +3861,9 @@ impl MyCadApp {
         self.active_feature_category = linked_feature
             .and_then(|index| self.feature_results.get(index).map(|item| item.feature.category));
         self.selected_topology_entity = Some((topology_index, source_id));
+        self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
-        self.feature_highlight_face_ids.clear();
+        self.feature_highlight_triangles.clear();
         self.feature_highlight_edge_ids.clear();
         if !edge_ids.is_empty() {
             self.display_mode = DisplayMode::ShadedWithEdges;
@@ -3686,7 +3872,7 @@ impl MyCadApp {
             self.feature_highlight_models.insert(model_index);
         } else {
             if !face_ids.is_empty() {
-                self.feature_highlight_face_ids.insert(model_index, face_ids.clone());
+                self.feature_highlight_triangles.insert(model_index, face_ids.clone());
             }
             if !edge_ids.is_empty() {
                 if let Some(geometry_id) = geometry_id {
@@ -3694,11 +3880,15 @@ impl MyCadApp {
                 }
             }
         }
+        // A mapped entity must remain distinguishable from a whole-model fallback.
+        self.feature_highlight_models.retain(|index| !self.feature_highlight_triangles.contains_key(index)
+            && !self.feature_highlight_edge_ids.keys().any(|(model, _)| model == index));
+        self.ensure_highlight_display_mode();
         self.mark_all_models_dirty();
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.status = format!(
-            "{} 投影曲线来源 {} #{}；关联加工特征 {} 项，精确高亮 {} 个 Face、{} 条 Edge",
+            "{} 投影曲线来源 {} #{}；关联加工特征 {} 项，精确高亮 {} 个三角面、{} 条 Edge",
             model_name,
             match source { ProjectionSource::Edge(_) => "Edge", ProjectionSource::Face(_) => "Face" },
             source_id.0,
@@ -4179,7 +4369,8 @@ impl MyCadApp {
                         let triangles: usize = meshes.iter().map(|mesh| mesh.indices.len() / 3).sum();
                         self.meshes.extend(meshes);
                         self.model_vertex_cache.extend(model_vertices);
-                        self.dirty_models.extend(std::iter::repeat_n(self.explode > 0.0 || self.display_mode == DisplayMode::FreeShaded, batch_count));
+                        let first_index = self.meshes.len() - batch_count;
+                        self.dirty_models.extend((first_index..first_index + batch_count).map(|index| self.explode > 0.0 || self.display_mode == DisplayMode::FreeShaded || self.tree_highlight_models.contains(&index)));
                         self.gpu_dirty_models.extend(std::iter::repeat_n(true, batch_count));
                         self.total_triangles += triangles;
                         self.visible_triangles += triangles;
@@ -4204,7 +4395,8 @@ impl MyCadApp {
                             model.area = area;
                         }
                     }
-                    StepLoadMessage::Completed { brep, brep_serialize, mesh_and_staging, elapsed } => {
+                    StepLoadMessage::Completed { solids, brep, brep_serialize, mesh_and_staging, elapsed } => {
+                        for (model, solid) in self.models.iter_mut().zip(solids) { model.solid = Some(solid); }
                         self.source_brep = Some(Arc::new(brep));
                         let path = self.loading_path.take();
                         self.loading_started = None;
@@ -4565,7 +4757,7 @@ impl MyCadApp {
         model_index: usize,
         selected_model: Option<usize>,
         selected_face: Option<u64>,
-        highlighted_face_ids: &std::collections::HashSet<u64>,
+        highlighted_triangles: &std::collections::HashSet<usize>,
         selected_edge: Option<usize>,
         clash_triangles: &[usize],
         color_override: Option<[f32; 3]>,
@@ -4637,8 +4829,9 @@ impl MyCadApp {
             if let Some(tint) = color_override {
                 color = tint.map(Self::srgb_to_linear);
             }
-            if (selected_model == Some(model_index) && selected_face == Some(face_id))
-                || (selected_model == Some(model_index) && highlighted_face_ids.contains(&face_id)) {
+            let highlighted = highlight_model || (selected_model == Some(model_index) && selected_face == Some(face_id))
+                || highlighted_triangles.contains(&triangle);
+            if highlighted {
                 color = [1.0, 0.58, 0.12].map(Self::srgb_to_linear);
             }
             if clash_triangles.binary_search(&triangle).is_ok() {
@@ -4655,11 +4848,11 @@ impl MyCadApp {
                 supplied.map(|normal| normal.normalize_or_zero())
                     .or(smooth).unwrap_or(fallback_normal)
             };
-            triangles.extend_from_slice(&[
-                Self::make_surface_vertex(mesh.vertices[i0], [color[0], color[1], color[2], 1.0], normal_at(i0)),
-                Self::make_surface_vertex(mesh.vertices[i1], [color[0], color[1], color[2], 1.0], normal_at(i1)),
-                Self::make_surface_vertex(mesh.vertices[i2], [color[0], color[1], color[2], 1.0], normal_at(i2)),
-            ]);
+            for index in [i0, i1, i2] {
+                let mut vertex = Self::make_surface_vertex(mesh.vertices[index], [color[0], color[1], color[2], 1.0], normal_at(index));
+                vertex.normal[3] = if highlighted || clash_triangles.binary_search(&triangle).is_ok() { 1.0 } else { 0.0 };
+                triangles.push(vertex);
+            }
         }
         let mut authored_segments = std::collections::HashSet::new();
         let mut previous: Option<DVec3> = None;
@@ -4778,6 +4971,20 @@ impl MyCadApp {
             if *highlight_model != model_index || edge_ids.is_empty() {
                 continue;
             }
+            if self.ir_document.is_none() {
+                if let Some(solid) = self.models.get(model_index).and_then(|model| model.solid.as_ref()) {
+                    let tessellation = cadrum::Tessellation { deflection_linear: 0.001, deflection_angular: 0.12, relative_linear: true };
+                    for edge in solid.iter_edge().filter(|edge| edge_ids.contains(&edge.id())) {
+                        for pair in edge.approximation_segments(tessellation).windows(2) {
+                            if pair[0].is_finite() && pair[1].is_finite() && pair[0].distance_squared(pair[1]) > 1.0e-24 {
+                                let color = [1.0, 0.12, 0.92, 1.0];
+                                lines.extend_from_slice(&[Self::make_vertex(pair[0], color), Self::make_vertex(pair[1], color)]);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let Some(exact) = self.ir_exact_geometries.iter().find(|exact| {
                 exact.geometry_id == *geometry_id
                     && exact.viewport_model_index == Some(model_index)
@@ -4889,17 +5096,17 @@ impl MyCadApp {
                     model_index,
                     self.selected_model,
                     self.selected_face,
-                    self.feature_highlight_face_ids.get(&model_index)
+                    self.feature_highlight_triangles.get(&model_index)
                         .unwrap_or(&empty_face_highlights),
                     self.selected_edge,
                     &[],
-                    if self.feature_highlight_models.contains(&model_index) {
+                    if self.tree_highlight_models.contains(&model_index) || self.feature_highlight_models.contains(&model_index) {
                         Some([1.0, 0.58, 0.12])
                     } else {
                         (self.display_mode == DisplayMode::FreeShaded)
                             .then(|| Self::automatic_part_color(model_index))
                     },
-                    self.feature_highlight_models.contains(&model_index),
+                    self.tree_highlight_models.contains(&model_index) || self.feature_highlight_models.contains(&model_index),
                 )
             } else {
                 (Vec::new(), Vec::new())
@@ -5227,6 +5434,7 @@ impl MyCadApp {
 
         if !section_dragging && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
+                self.clear_feature_highlights();
                 if self.edge_selection_mode {
                     self.selected_edge = self.pick_edge(rect, pos);
                     self.selected_face = None;
@@ -6364,6 +6572,7 @@ impl eframe::App for MyCadApp {
                                     self.visible_triangles = self.visible_triangles.saturating_sub(triangle_count);
                                 }
                                 self.mark_model_dirty(index);
+                                if !visible { self.tree_highlight_models.remove(&index); }
                                 if !visible && self.selected_model == Some(index) {
                                     self.selected_model = None;
                                     self.selected_face = None;
@@ -6374,24 +6583,13 @@ impl eframe::App for MyCadApp {
                             self.geometry_dirty = true;
                             self.render_dirty = true;
                         }
-                        ModelTreeAction::Select(index) if self.models.get(index).is_some_and(|model| model.visible) => {
-                            if let Some(previous) = self.selected_model {
-                                self.mark_model_dirty(previous);
-                            }
-                            self.selected_model = Some(index);
-                            self.mark_model_dirty(index);
-                            self.selected_face = None;
-                            self.selected_edge = None;
-                            self.geometry_dirty = true;
-                            self.render_dirty = true;
-                        }
+                        ModelTreeAction::Select(index) => self.select_tree_models(&[index]),
+                        ModelTreeAction::SelectGroup(indices) => self.select_tree_models(&indices),
                         ModelTreeAction::Focus(index) if self.models.get(index).is_some_and(|model| model.visible) => {
-                            self.selected_model = Some(index);
-                            self.selected_face = None;
-                            self.selected_edge = None;
+                            self.select_tree_models(&[index]);
                             self.fit_selected();
                         }
-                        ModelTreeAction::Select(_) | ModelTreeAction::Focus(_) => {}
+                        ModelTreeAction::Focus(_) => {}
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -6412,11 +6610,9 @@ impl eframe::App for MyCadApp {
                             ui.label(if self.selected_model.is_some() { "已选择构件" } else { "未选择构件" });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("×").on_hover_text("清除选择").clicked() {
+                                    self.clear_feature_highlights();
                                     self.selected_model = None;
-                                    self.selected_face = None;
-                                    self.selected_edge = None;
-                                    self.geometry_dirty = true;
-                                    self.render_dirty = true;
+                                    self.status = "已清除选择".into();
                                 }
                             });
                         });
@@ -6838,6 +7034,40 @@ mod model_tree_tests {
         let mut item = model(hierarchy, name);
         item.hierarchy_keys = keys.iter().map(|key| (*key).to_string()).collect();
         item
+    }
+
+    #[test]
+    fn model_and_feature_highlights_reach_gpu_vertices() {
+        let mesh = Mesh {
+            vertices: vec![DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z],
+            normals: vec![],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            face_ids: vec![9, 9],
+            colormap: Default::default(),
+            edges: vec![],
+        };
+        let build = |highlights: &std::collections::HashSet<usize>, selected| MyCadApp::build_model_vertices(
+            &mesh, 2, Some(1), None, highlights, None, &[], None, selected);
+        let (plain, _) = build(&Default::default(), false);
+        let (whole, lines) = build(&Default::default(), true);
+        assert_eq!(whole.len(), 6);
+        assert!(whole.iter().all(|v| v.normal[3] == 1.0 && v.color != plain[0].color));
+        assert!(!lines.is_empty());
+        let (precise, _) = build(&std::collections::HashSet::from([1]), false);
+        assert!(precise[..3].iter().all(|v| v.normal[3] == 0.0 && v.color == plain[0].color));
+        assert!(precise[3..].iter().all(|v| v.normal[3] == 1.0 && v.color == whole[0].color));
+    }
+
+    #[test]
+    fn hybrid_highlight_is_scoped_to_exact_triangle_ordinals() {
+        use cad_ir::topology::TopologyId;
+        let wanted = std::collections::HashSet::from([TopologyId(17)]);
+        let mapping = [Some(TopologyId(17)), Some(TopologyId(29)), None, Some(TopologyId(17))];
+        assert_eq!(MyCadApp::source_triangle_highlights(&mapping, 4, &wanted),
+            std::collections::HashSet::from([0, 3]));
+        assert!(MyCadApp::source_triangle_highlights(&mapping, 3, &wanted).is_empty());
+        assert!(MyCadApp::source_triangle_highlights(&mapping, 4,
+            &std::collections::HashSet::from([TopologyId(99)])).is_empty());
     }
 
     #[test]
