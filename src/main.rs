@@ -489,6 +489,8 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             export["geometry_count"]=serde_json::json!(1);
             export["step_face_signatures"]=serde_json::json!(snapshot.signatures);
             export["step_source_identity"]=mapped.source_map();
+            export["original_step_edge_bijection"]=serde_json::json!(mapped.part.edges.len()==mapped.brep.edges.len());
+            export["native_only_pole_edge_count"]=serde_json::json!(mapped.brep.edges.len()-mapped.part.edges.len());
             // Complete means the adapter also passed the raw Evidence inventory audit.
             // This is mapping parity, not ground-truth machining accuracy.
             export["original_inventory_parity_verified"]=serde_json::json!(recognition.recognizer_failure_count==0);

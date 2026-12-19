@@ -15,7 +15,8 @@ drafton.exe --evaluate-batch tools/evaluation/manifests/smoke.json results/step-
 - 新增装配重复实例、独立同形零件、错误放置/所有者及 inch STEP 原版识别回归用例。尚未运行，不是验收成绩。
 - `drafton.exe --audit-aag batch.json fresh-audit.json` 遍历 STEP/XDE 全部定义及其中实体（区别于单体标签评测入口），独立输出 `step_definition_placements_verified`、`step_machining_complete`、`topology_mapped`、`recognition_failed_cases`。识别失败不会再因结构通过而返回成功。真实精度须另行标签比对。
 - 面身份对照新增原版曲线求值与边界候选约束；面积/重心相同的 Face 不再仅以几何矩判定。仍需最终 Face/Edge 一一对应和邻接校验，未降低容差门槛。新增截锥及环面测试（待运行）。
-- 此阶段尚未验收复杂曲面退化边、周期 NURBS、真实多层装配及完整语料；未验证的输入必须报告失败原因而非猜测映射。
+- 球面/圆锥原版极点边界：仅当 OCCT v4 快照明确标记 BRep_Tool::Degenerated、单顶点、独立面归属、Haecceity 原版表面奇异参数及真实边界顶点一致，才保留 OCCT 专有极点边。该边不进入原版识别或 HLR 曲线索引，不伪造 STEP 实体号；`step_source_identity.native_only_pole_edges` 单独报告，`original_step_edge_bijection` 如实为 false。其他 seam/实体计数漂移仍拒绝。球面、锥尖及错误证据测试新加入，尚未验收。
+- 此阶段尚未验收其他复杂曲面退化边、周期 NURBS、真实多层装配及完整语料；未验证的输入必须报告失败原因而非猜测映射。
 
 --- 
 

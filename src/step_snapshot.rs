@@ -200,7 +200,7 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
     let native_edge_signatures:Vec<_>=native_edges.iter().map(|edge|{
         let data=edge.topology_data();
         (edge.id(),edge.start_point().to_array(),edge.end_point().to_array(),
-         edge.is_closed(),data.first,data.last)
+         edge.is_closed(),data.first,data.last,data.degenerated)
     }).collect();
     // Edge adjacency is a strong identity discriminator. Index native edges
     // by their incident source-face set so each CAD-IR edge only compares
@@ -216,14 +216,15 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
         let p=vertices[&e.vertices[0]];let q=vertices[e.vertices.last().ok_or("missing edge vertex")?];
         let wanted:BTreeSet<_>=graph.edge_faces(e.id).iter().copied().collect();
         let t=4.*e.tolerance.max(1e-8);
+        let degenerated=edge_witnesses.get(&e.id).ok_or("native edge witness missing")?.is_empty();
         let candidates=native_edges_by_incidence.get(&wanted)
             .ok_or("no native edge with matching face incidence")?;
         let native=unique(candidates.iter().filter_map(|&index|native_edge_signatures.get(index))
-            .filter(|(_,a,b,closed,first,last)|{
-                *closed==e.is_closed&&
+            .filter(|(_,a,b,closed,first,last,native_degenerated)|{
+                *native_degenerated==degenerated&&*closed==e.is_closed&&
                 ((distance(p,*a)<=t&&distance(q,*b)<=t)||(distance(p,*b)<=t&&distance(q,*a)<=t))&&
                 (*first-e.range.start).abs()<=1e-8&&(*last-e.range.end).abs()<=1e-8
-            }).map(|(id,_,_,_,_,_)|*id))?;
+            }).map(|(id,_,_,_,_,_,_)|*id))?;
         if !used.insert(native){return Err("duplicate edge mapping".into());}
         edges.insert(e.id,native);
     }

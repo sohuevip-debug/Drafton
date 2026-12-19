@@ -15,13 +15,13 @@ fn camera(kind: ProjectionView) -> Result<View,String> {
     View::new(direction,up).ok_or_else(||"Invalid Haecceity HLR camera".into())
 }
 
-fn map_curves(brep: &BRepTopology, view: ProjectionView, projected: Vec<(Projected,ProjectionOrigin)>)
+fn map_curves(brep: &BRepTopology, original_edge_count:usize, view: ProjectionView, projected: Vec<(Projected,ProjectionOrigin)>)
     -> Result<Vec<BRepProjectedCurve>,String> {
     let mut ordinals = BTreeMap::<ProjectionSource,usize>::new();
     let mut out = Vec::with_capacity(projected.len());
     for (curve,origin) in projected {
         let source = match origin {
-            ProjectionOrigin::Edge(index) => ProjectionSource::Edge(brep.edges.get(index)
+            ProjectionOrigin::Edge(index) if index<original_edge_count => ProjectionSource::Edge(brep.edges.get(index)
                 .ok_or("Haecceity HLR edge origin outside source domain")?.id),
             ProjectionOrigin::Face(index) => ProjectionSource::Face(brep.faces.get(index)
                 .ok_or("Haecceity HLR face origin outside source domain")?.id),
@@ -57,8 +57,8 @@ fn map_curves(brep: &BRepTopology, view: ProjectionView, projected: Vec<(Project
 fn validate_part(brep:&BRepTopology,part:&quiddity::kernel::brep::Part) -> Result<(),String> {
     // build_haecceity_part constructs both arrays in source order; no traversal
     // or STEP round trip can renumber them. The namespace must be bijective.
-    if part.faces.len()!=brep.faces.len() || part.edges.len()!=brep.edges.len()
-        || brep.faces.iter().map(|f|f.id).collect::<BTreeSet<TopologyId>>().len()!=brep.faces.len()
+    crate::step_upstream::validate_ordered_domain(brep,part)?;
+    if brep.faces.iter().map(|f|f.id).collect::<BTreeSet<TopologyId>>().len()!=brep.faces.len()
         || brep.edges.iter().map(|e|e.id).collect::<BTreeSet<TopologyId>>().len()!=brep.edges.len() {
         return Err("Haecceity source identity mismatch".into());
     }
@@ -81,7 +81,7 @@ pub(crate) fn project_part_views(brep:&BRepTopology,part:&quiddity::kernel::brep
     for &view in views {
         let native=hlr::project_with_origin(part,&camera(view)?)
             .map_err(|e|format!("{} Haecceity HLR: {e}; input: {}",view.label(),diagnostics.join("; ")))?;
-        let curves=map_curves(brep,view,native)?;
+        let curves=map_curves(brep,part.edges.len(),view,native)?;
         if curves.is_empty() {return Err(format!("{} Haecceity returned no curves",view.label()));}
         result.push((view,curves));
     }
@@ -109,7 +109,7 @@ pub(crate) fn project_part_section(brep:&BRepTopology,part:&quiddity::kernel::br
     if contours.iter().flatten().flatten().any(|v|!v.is_finite()) {
         return Err("Haecceity section returned invalid contour points".into());
     }
-    Ok((map_curves(brep,view,curves)?,contours))
+    Ok((map_curves(brep,part.edges.len(),view,curves)?,contours))
 }
 
 #[cfg(test)]

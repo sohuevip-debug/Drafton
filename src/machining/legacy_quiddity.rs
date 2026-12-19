@@ -486,9 +486,7 @@ fn map_part_topology(brep: &BRepTopology, graph: &BrepAag, part: &Part,
     adjacency: &BTreeMap<TopologyId, EdgeAdjacencyKind>,
 ) -> Result<Vec<crate::topology::topology_features::TopoGeomFeature>, String> {
     use crate::topology::topology_features::{TopoGeomFeature, TopoGeomFeatureKind as K};
-    if part.faces.len() != brep.faces.len() || part.edges.len() != brep.edges.len() {
-        return Err("Haecceity source identity count mismatch".into());
-    }
+    crate::step_upstream::validate_ordered_domain(brep,part)?;
     let mut out = Vec::new();
     let mut add = |kind: K, entity_id: TopologyId, entity_kind: &'static str, related_entity_ids: Vec<TopologyId>, detail: &str| {
         out.push(TopoGeomFeature { kind, entity_id, entity_kind, related_entity_ids, detail: detail.into() });
@@ -558,6 +556,12 @@ fn map_part_topology(brep: &BRepTopology, graph: &BrepAag, part: &Part,
             };
             add(kind, source.id, "Edge", vec![], "Haecceity arc classification");
         }
+    }
+    for source in brep.edges.iter().skip(part.edges.len()) {
+        // Explicit OCCT topology only; never publish it as an original
+        // Haecceity curve or manufacturing-feature defining edge.
+        add(K::OtherCurveEdge,source.id,"Edge",graph.edge_faces(source.id).to_vec(),
+            "OCCT native-only degenerated pole edge; original singular boundary");
     }
     Ok(out)
 }
@@ -645,6 +649,7 @@ pub(crate) fn recognize_brep_with_frames(brep:&BRepTopology,graph:&BrepAag,unit_
 /// Native STEP Part, already independently mapped to CAD-IR Face/Edge IDs.
 pub(crate) fn recognize_mapped_part(brep:&BRepTopology,graph:&BrepAag,part:&Part,
     unit_scale_to_mm:f64,diagnostics:Vec<String>)->Result<BRepRecognition,String>{
+    crate::step_upstream::validate_ordered_domain(brep,part)?;
     let mut topology=summarize_aag_topology(brep,graph);
     let edge_adjacencies = classify_brep_adjacencies_from_part(graph, part);
     let topo_features = map_part_topology(brep, graph, part, &edge_adjacencies)?;
@@ -767,12 +772,7 @@ fn recognize_part(
         }
     }
     if let Some(brep) = source_brep {
-        if evidence.face_count != brep.faces.len() || part.edges.len() != brep.edges.len() {
-            return Err(format!(
-                "B-Rep 到 Haecceity 的拓扑顺序映射不一致：Evidence Face={} / CAD-IR Face={}；Part Edge={} / CAD-IR Edge={}。",
-                evidence.face_count, brep.faces.len(), part.edges.len(), brep.edges.len(),
-            ));
-        }
+        crate::step_upstream::validate_ordered_domain(brep,part)?;
     }
     let face_ids = source_brep.map(|brep| brep.faces.iter().map(|face| face.id).collect::<Vec<_>>());
     let mut result = BRepRecognition {
@@ -788,7 +788,7 @@ fn recognize_part(
         edge_adjacencies: BTreeMap::new(),
     };
 
-    let edge_ids = source_brep.map(|brep| brep.edges.iter().map(|edge| edge.id).collect::<Vec<_>>());
+    let edge_ids = source_brep.map(|brep| brep.edges.iter().take(part.edges.len()).map(|edge| edge.id).collect::<Vec<_>>());
     let mut evidence_to_result = HashMap::<usize, usize>::new();
     let mut pending_members = Vec::<(usize, Vec<usize>, FeatureRelationKind)>::new();
     for (evidence_index, record) in evidence.features.iter().enumerate() {
@@ -1070,7 +1070,7 @@ pub(crate) fn verify_evidence_inventory(
     brep: Option<&BRepTopology>,
 ) -> Result<(), String> {
     let faces = brep.map(|b| b.faces.iter().map(|f| f.id).collect::<Vec<_>>());
-    let edges = brep.map(|b| b.edges.iter().map(|e| e.id).collect::<Vec<_>>());
+    let edges = brep.map(|b| b.edges.iter().take(original.edge_sources.len()).map(|e| e.id).collect::<Vec<_>>());
     let features = mapped.features.iter().map(|f| (f.evidence_index, f)).collect::<BTreeMap<_,_>>();
     let supports = mapped.supporting_evidence.iter().map(|f| (f.evidence_index, f)).collect::<BTreeMap<_,_>>();
     if features.len() != mapped.features.len() || supports.len() != mapped.supporting_evidence.len()

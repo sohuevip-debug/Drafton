@@ -11,7 +11,11 @@ const NS:&str="drafton.step.identity-witness.v1";
 
 pub(crate) fn reference(snapshot:&crate::step_snapshot::Snapshot)->Value {
     json!({"faces":snapshot.signatures,"edges":snapshot.edge_witnesses.iter()
-        .map(|(id,points)|json!([id.0,points])).collect::<Vec<_>>()})
+        .map(|(id,points)|json!([id.0,points])).collect::<Vec<_>>(),
+        // In native snapshot v4 the zero-witness flag is written only for
+        // BRep_Tool::Degenerated, not for missing or failed curve sampling.
+        "occt_pole_edge_ids":snapshot.edge_witnesses.iter().filter(|(_,points)|points.is_empty())
+            .map(|(id,_)|id.0).collect::<Vec<_>>()})
 }
 /// XDE supplies independent world matrices for each occurrence of this
 /// definition. The geometry snapshot remains in definition-local coordinates.
@@ -79,7 +83,8 @@ pub(crate) struct StepEngine {
 }
 pub(crate) struct MappedStep {
     pub part:Rc<Part>,
-    // Same source entities and IDs, only arena order follows the upstream Part.
+    // Physical Face/Edge prefix follows the original Part. Certified OCCT-only
+    // pole edges are retained at the end for display and source incidence.
     pub brep:BRepTopology,
     pub graph:BrepAag,
     product_definition:Option<u64>,
@@ -90,10 +95,15 @@ impl MappedStep {
         json!({"product_definition":self.product_definition,"definition_placements_verified":self.placements_verified,"faces":self.brep.faces.iter().enumerate().map(|(i,f)|{
             let source=self.part.face_source(i);
             json!({"topology_id":f.id.0,"step_entity":source.map(|s|s.entity),"instance":source.map(|s|s.instance)})
-        }).collect::<Vec<_>>(),"edges":self.brep.edges.iter().enumerate().map(|(i,e)|{
+        }).collect::<Vec<_>>(),"edges":self.brep.edges.iter().take(self.part.edges.len()).enumerate().map(|(i,e)|{
             let source=self.part.edge_source(i);
             json!({"topology_id":e.id.0,"step_entity":source.map(|s|s.entity),"instance":source.map(|s|s.instance)})
-        }).collect::<Vec<_>>()})
+        }).collect::<Vec<_>>(),
+        "original_step_edge_bijection":self.brep.edges.len()==self.part.edges.len(),
+        "native_only_pole_edges":self.brep.edges.iter().skip(self.part.edges.len()).map(|e|json!({
+            "topology_id":e.id.0,"incident_face_ids":self.graph.edge_faces(e.id).iter().map(|id|id.0).collect::<Vec<_>>(),
+            "step_entity":null,"provenance":"OCCT degenerated edge; original singular boundary"
+        })).collect::<Vec<_>>()})
     }
 }
 impl StepEngine {
@@ -180,7 +190,7 @@ impl StepEngine {
             }
             placement_hits+=1;
             if matches!(self.candidates[i],Candidate::Local(_))&&
-                (def.faces.len()!=brep.faces.len()||def.edges.len()!=brep.edges.len()){continue;}
+                (def.faces.len()!=brep.faces.len()||def.edges.len()>brep.edges.len()){continue;}
             let product_definition=def.product_definition;
             if let Some(id)=definition_id{
                 if self.definition_bindings.get(&id).is_some_and(|bound|*bound!=product_definition)
@@ -235,8 +245,55 @@ fn xyz(v:&Value)->Option<[f64;3]>{
     let p=[a[0].as_f64()?,a[1].as_f64()?,a[2].as_f64()?];
     p.iter().all(|x|x.is_finite()).then_some(p)
 }
+// The only permitted unmatched OCCT edge is an explicitly degenerated,
+ // one-vertex, face-local pole of an original analytic spherical/conical face.
+ // Verify using Haecceity's own inverse/singular-line/value queries and its
+ // actual loop endpoints; no new singularity calculation or edge is invented.
+fn pole_line(part:&Part,face:usize,point:[f64;3],tol:f64)->Option<f64>{
+    let f=part.faces.get(face)?;
+    if !matches!(&f.surface,Surface::Sphere{..}|Surface::Cone{..}){return None;}
+    let (u,v)=f.surface.parameters(point,None)?;
+    let line=f.surface.singular_v(v)?;
+    if !line.is_finite()||!(geom::dist(point,f.surface.value(u,line))<=tol){return None;}
+    let near=|p|geom::dist(p,point)<=tol;
+    let on_boundary=f.loops.iter().any(|lp|lp.vertex.is_some_and(|p|near(p))||
+        lp.edges.iter().any(|&(i,_)|part.edges.get(i).is_some_and(|e|near(e.start)||near(e.end))));
+    on_boundary.then_some(line)
+}
+fn pole_shape(e:&cad_ir::topology::BRepEdge)->bool{
+    e.is_closed&&e.is_topologically_degenerate()&&matches!(&e.curve,CurveGeometry::Other{..})
+}
+
+/// Validate the ordered adapter domain again at recognition/HLR entry. A
+/// neutral B-Rep conversion still requires exact equality. Only a sourced
+/// original STEP Part may have a suffix of certified face-local pole edges.
+pub(crate) fn validate_ordered_domain(brep:&BRepTopology,part:&Part)->Result<(),String>{
+    if part.faces.len()!=brep.faces.len()||part.edges.len()>brep.edges.len(){
+        return Err("Haecceity source identity count mismatch".into());
+    }
+    if part.edges.len()==brep.edges.len(){return Ok(());}
+    if (0..part.faces.len()).any(|i|part.face_source(i).is_none())||
+        (0..part.edges.len()).any(|i|part.edge_source(i).is_none()){
+        return Err("only an original STEP Part may have native-only pole edges".into());
+    }
+    let graph=BrepAag::build(brep)?;
+    let mut poles=BTreeSet::new();
+    for e in brep.edges.iter().skip(part.edges.len()){
+        if !pole_shape(e){return Err("unmapped physical OCCT edge".into());}
+        let [face]=graph.edge_faces(e.id) else{return Err("OCCT pole edge is not face-local".into());};
+        let i=graph.face_index(*face).ok_or("missing pole face")?;
+        let vertex=graph.vertex(brep,e.vertices[0]).ok_or("missing pole vertex")?;
+        let tol=(e.tolerance*8.).max(1e-5);
+        let line=pole_line(part,i,vertex.point.0,tol).ok_or("OCCT pole not present on original singular boundary")?;
+        if !poles.insert((i,line.to_bits())){return Err("duplicate native-only pole edge on original face".into());}
+    }
+    Ok(())
+}
+
 fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,String>{
-    if part.faces.len()!=brep.faces.len()||part.edges.len()!=brep.edges.len(){return Err("STEP topology counts differ".into());}
+    if part.faces.len()!=brep.faces.len()||part.edges.len()>brep.edges.len(){
+        return Err(format!("STEP topology count mismatch: OCCT F/E={}/{}; original F/E={}/{}",brep.faces.len(),brep.edges.len(),part.faces.len(),part.edges.len()));
+    }
     // Original STEP identity is unique inside a placed instance. A repeated
     // source entity with a different instance is legitimate, but never a
     // repeated (entity, instance) pair within one arena.
@@ -267,6 +324,16 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
         let id=TopologyId(pair[0].as_u64().ok_or("invalid witness Edge ID")?);
         let points=pair[1].as_array().ok_or("missing edge witness points")?.iter().map(|p|xyz(p).ok_or("invalid witness point")).collect::<Result<Vec<_>,_>>()?;
         if edge_points.insert(id,points).is_some(){return Err("duplicate witness Edge ID".into());}
+    }
+    let declared_poles=reference.get("occt_pole_edge_ids").map(|v|
+        serde_json::from_value::<Vec<u64>>(v.clone()).map_err(|e|format!("invalid native pole evidence: {e}"))).transpose()?.unwrap_or_default();
+    let pole_ids:BTreeSet<_>=declared_poles.iter().copied().map(TopologyId).collect();
+    if pole_ids.len()!=declared_poles.len()||pole_ids.iter().any(|&id|
+        !graph.edge(brep,id).is_some_and(pole_shape)||!edge_points.get(&id).is_some_and(Vec::is_empty)){
+        return Err("invalid explicit OCCT degenerated edge evidence".into());
+    }
+    if part.edges.len()+pole_ids.len()!=brep.edges.len(){
+        return Err(format!("physical STEP edge count mismatch: native={}, original={}, certified native pole edges={}",brep.edges.len(),part.edges.len(),pole_ids.len()));
     }
     // Use the original kernel's curve parameter/value/interval queries to
     // precompute independent OCCT-edge identity candidates. No edge carrier
@@ -310,9 +377,17 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
             let Some(area)=row["area_mm2"].as_f64()else{return false;};
             let Some(center)=xyz(&row["center_mm"])else{return false;};
             let tol=(source.tolerance*8.).max(1e-5);
-            let boundary=graph.face_edges(source.id);
+            let all_boundary=graph.face_edges(source.id);
+            let boundary:Vec<_>=all_boundary.iter().copied().filter(|id|!pole_ids.contains(id)).collect();
             if !surface_matches(&source.surface,&f.surface)||boundary.len()!=upstream_edges.len()||
                 !((m.area-area).abs()<=area.abs()*1e-6+tol*tol&&geom::dist(m.centroid,center)<=tol){return false;}
+            // Every excluded native pole must independently agree with this
+            // original face's singular boundary; other edge count drift is refused.
+            if !all_boundary.iter().filter(|id|pole_ids.contains(*id)).all(|&id|{
+                let Some(edge)=graph.edge(brep,id)else{return false;};
+                let Some(&point)=vertices.get(&edge.vertices[0])else{return false;};
+                graph.edge_faces(id)==&[source.id]&&pole_line(&part,i,point,(edge.tolerance*8.).max(1e-5)).is_some()
+            }){return false;}
             // Both sides of the face boundary must have geometric witnesses.
             // A globally unique face/edge map and incidence proof still follow;
             // this is just a conservative filter for equal-moment faces.
@@ -334,10 +409,16 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
         if !used.insert(id){return Err("duplicate mapped source Edge".into());}
         edges.push(graph.edge(brep,id).ok_or("mapped source Edge lookup failed")?.clone());
     }
+    // Retain native pole topology without inventing a corresponding STEP
+    // edge number or passing it to Quiddity/HLR as a physical curve.
+    for &id in &pole_ids{
+        edges.push(graph.edge(brep,id).ok_or("missing native pole edge")?.clone());
+    }
     let mut ordered=brep.clone();ordered.faces=faces;ordered.edges=edges;
+    validate_ordered_domain(&ordered,&part)?;
     let graph=BrepAag::build(&ordered)?;
     // Verify every source incidence against the now-ordered original Part.
-    for (i,e) in ordered.edges.iter().enumerate(){
+    for (i,e) in ordered.edges.iter().take(part.edges.len()).enumerate(){
         let actual:BTreeSet<_>=part.edge_faces()[i].iter().map(|&j|ordered.faces[j].id).collect();
         if actual!=graph.edge_faces(e.id).iter().copied().collect(){return Err("STEP mapped incidence mismatch".into());}
     }
@@ -383,8 +464,25 @@ mod tests {
             let mut wrong_face=recognition.clone();wrong_face.features[0].defining_faces.push(TopologyId(u64::MAX));
             assert!(crate::machining::legacy_quiddity::verify_evidence_inventory(&direct,&wrong_face,Some(&mapped.brep)).is_err());
         }
-        let mut bad=reference(&snapshot);bad["edges"][0][1]=json!([]);
-        assert!(engine.map(&shuffled,&bad).is_err());
+        let mut bad=reference(&snapshot);
+        if let Some(i)=bad["edges"].as_array().unwrap().iter().position(|r|
+            r[1].as_array().is_some_and(|v|!v.is_empty())){
+            bad["edges"][i][1]=json!([]);
+            assert!(engine.map(&shuffled,&bad).is_err());
+        }
+        if mapped.brep.edges.len()>mapped.part.edges.len(){
+            let report=mapped.source_map();
+            assert_eq!(report["original_step_edge_bijection"],json!(false));
+            assert!(report["native_only_pole_edges"].as_array().unwrap().iter().all(|e|e["step_entity"].is_null()));
+            let mut unsupported=reference(&snapshot);
+            unsupported["occt_pole_edge_ids"]=json!([]);
+            assert!(engine.map(&shuffled,&unsupported).is_err());
+            let mut altered=mapped.brep.clone();
+            altered.edges.last_mut().unwrap().curve=CurveGeometry::Line{
+                origin:cad_ir::topology::Point3([0.,0.,0.]),
+                direction:cad_ir::topology::Direction3([1.,0.,0.])};
+            assert!(validate_ordered_domain(&altered,&mapped.part).is_err());
+        }
     }
     #[test]
     fn step_cube_original_reader_to_recognition_and_hlr(){
@@ -400,6 +498,14 @@ mod tests {
         let tool=Solid::cylinder(3.,DVec3::Z*14.).translate(DVec3::new(15.,12.,-2.));
         let drilled:Solid=(&block-&tool).build().expect("construct exact through hole");
         exercise(drilled,Some("holes"));
+    }
+    #[test]
+    fn step_sphere_preserves_original_poles_without_fabricating_edges(){
+        exercise(Solid::sphere(8.).translate(DVec3::new(11.,17.,23.)),None);
+    }
+    #[test]
+    fn step_cone_apex_preserves_original_boundary(){
+        exercise(Solid::cone(8.,0.,DVec3::Z*12.),None);
     }
     #[test]
     fn step_frustum_preserves_original_conic_face(){

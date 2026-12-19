@@ -634,7 +634,7 @@ dependencies = [
 [[package]]
 name = "cadrum"
 version = "0.9.3"
-source = "git+https://github.com/sohuevip-debug/cadrum?rev=4447e0f0a792e61e039918908b80d0ac9332b856#4447e0f0a792e61e039918908b80d0ac9332b856"
+source = "git+https://github.com/sohuevip-debug/cadrum?rev=b5cf04cddd86205dc74a472d78957ff711dfcd3b#b5cf04cddd86205dc74a472d78957ff711dfcd3b"
 dependencies = [
  "cc",
  "cmake",
