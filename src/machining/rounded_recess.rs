@@ -44,7 +44,7 @@ fn half_circle(b:&BRepTopology,g:&BrepAag,id:TopologyId,axis:[f64;3],t:f64)->Opt
         let r=sub(v.point.0,center.0);
         if dot(r,axis).abs()>t||!near(norm(r),*radius,t){return None;}
     }
-    if norm(sub(mul(add(points[0],points[1]),0.5),center.0))>t{return None;}
+    if norm(add(sub(points[0],center.0),sub(points[1],center.0)))>2.0*t{return None;}
     Some(ArcRim{center:center.0,radius:*radius,vertices:[e.vertices[0],e.vertices[1]]})
 }
 fn outer_edge(b:&BRepTopology,g:&BrepAag,face:TopologyId,edge:TopologyId)->bool{
