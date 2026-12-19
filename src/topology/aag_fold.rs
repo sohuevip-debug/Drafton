@@ -275,8 +275,9 @@ pub(crate) fn segment_clear(a:[f64;2],b:[f64;2],c:[f64;2],d:[f64;2],t:f64)->bool
     let dist=|p:[f64;2],q:[f64;2],r:[f64;2]|{
         let v=[r[0]-q[0],r[1]-q[1]];let len=v[0].hypot(v[1]);
         if len<=t{return 0.;}
-        let k=(((p[0]-q[0])*v[0]+(p[1]-q[1])*v[1])/(len*len)).clamp(0.,1.);
-        (p[0]-q[0]-k*v[0]).hypot(p[1]-q[1]-k*v[1])
+        let u=[v[0]/len,v[1]/len];
+        let k=((p[0]-q[0])*u[0]+(p[1]-q[1])*u[1]).clamp(0.,len);
+        (p[0]-q[0]-k*u[0]).hypot(p[1]-q[1]-k*u[1])
     };
     let [u,v,w,x]=[orient(a,b,c),orient(a,b,d),orient(c,d,a),orient(c,d,b)];
     if [u,v,w,x].iter().any(|x|!x.is_finite())||
