@@ -285,6 +285,14 @@ pub(crate) fn segment_clear(a:[f64;2],b:[f64;2],c:[f64;2],d:[f64;2],t:f64)->bool
     [dist(a,c,d),dist(b,c,d),dist(c,a,b),dist(d,a,b)].iter().all(|v|v.is_finite()&&*v>t)
 }
 
+#[cfg(test)]
+#[test]
+fn transition_segment_clearance_rejects_crossings_and_near_contacts(){
+    assert!(segment_clear([0.,0.],[4.,0.],[1.,2.],[3.,2.],1e-6));
+    assert!(!segment_clear([0.,0.],[4.,0.],[2.,-1.],[2.,1.],1e-6));
+    assert!(!segment_clear([0.,0.],[4.,0.],[1.,1e-7],[3.,1e-7],1e-6));
+    assert!(!segment_clear([0.,0.],[4.,0.],[1.,2.],[3.,2.],f64::NAN));
+}
 pub(crate) fn simple_polygon(p:&[[f64;2]],t:f64)->bool{
     if p.len()<3||p.len()>512||!t.is_finite()||t<=0.{return false;}
     let n=p.len();let mut area=0.;let origin=p[0];
