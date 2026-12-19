@@ -229,6 +229,7 @@ fn trim_edge(b:&BRepTopology,g:&BrepAag,id:TopologyId)->Option<TrimEdge>{
     let arc=match &e.curve{
         CurveGeometry::Line{origin,direction}=>{
             let d=unit(direction.0)?;
+            if origin.0.iter().any(|v|!v.is_finite()){return None;}
             if p.iter().any(|v|norm(cross(sub(*v,origin.0),d))>tol)||
                 (span-chord).abs()>tol{return None;}
             None
