@@ -350,7 +350,7 @@ fn valid_patch_trim(b:&BRepTopology,g:&BrepAag,id:TopologyId,edges:&BTreeSet<Top
                 if da< -std::f64::consts::PI{da+=std::f64::consts::TAU;}
                 if let Some((center,ca,r))=e.arc{
                     if norm(cross(ca,axis))>1e-6||norm(radial(center))>t||(r-radius).abs()>t||
-                        (z(e.p[0])-z(e.p[1])).abs()>t||da.abs()<=100.*t/radius{return false;}
+                        (z(e.p[0])-z(e.p[1])).abs()>t||(z(center)-z(e.p[0])).abs()>t||da.abs()<=100.*t/radius{return false;}
                 }else if da.abs()*radius>t||norm(cross(sub(e.p[1],e.p[0]),axis))>t{return false;}
                 angle+=da;
             }
