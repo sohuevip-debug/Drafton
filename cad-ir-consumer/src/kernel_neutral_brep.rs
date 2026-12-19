@@ -51,7 +51,7 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
     b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     let tol=tolerance(b,options)?;
     let (analytic_uv, spline_uv)=verify_source_uv_geometry(b,frames,tol)?;
-    let certified_uv=certify_affine_support_curves(b,frames,tol)?+certify_analytic_conic_supports(b,frames,tol)?;
+    let certified_uv=certify_affine_support_curves(b,frames,tol)?+certify_analytic_conic_supports(b,frames,tol)?+certify_planar_spline_supports(b,frames,tol)?;
     let groups=step_brep::regions(b)?;
     let sheet_ids:BTreeSet<_>=b.bodies.iter().flat_map(|body|body.shells.iter().copied()).collect();
     if groups.is_empty()&&sheet_ids.is_empty(){return Err("no explicitly owned volume or sheet".into());}
@@ -623,6 +623,37 @@ fn certify_affine_support_curves(b:&BRepTopology,frames:&BRepParameterFrames,tol
     Ok(count)
 }
 
+/// An affine planar lift commutes with rational B-spline evaluation.
+/// Identical knots, degree and positive weights give a convex partition of
+/// unity, so the largest pole residual bounds the error over the full trim.
+fn certify_planar_spline_supports(b:&BRepTopology,frames:&BRepParameterFrames,tol:f64)->R<usize>{
+    let mut count=0;
+    for face in &b.faces{
+        let SurfaceGeometry::Plane{origin,..}=&face.surface else{continue;};
+        for uv in &face.edge_curves{
+            let Curve2D::BSpline(c)=&uv.curve else{continue;};
+            let edge=b.edges.iter().find(|e|e.id==uv.edge).ok_or("planar UV edge missing")?;
+            let CurveGeometry::BSpline(d)=&edge.curve else{continue;};
+            if c.periodic||d.periodic||c.degree!=d.degree||c.knots!=d.knots||c.multiplicities!=d.multiplicities
+                ||c.control_points.len()!=d.control_points.len()||c.rational!=d.rational{continue;}
+            if c.rational&&(c.weights!=d.weights||c.weights.len()!=c.control_points.len()
+                ||c.weights.iter().any(|w|!w.is_finite()||*w<=0.)){continue;}
+            let frame=frames.surfaces.get(&face.id).ok_or("planar spline UV frame missing")?;
+            let x=DVec3::from_array(frame.x.0);let y=DVec3::from_array(frame.z.0).cross(x);
+            let center=DVec3::from_array(origin.0);
+            let mut max_error=0.0_f64;
+            for (p,q) in c.control_points.iter().zip(&d.control_points){
+                let error=(center+x*p.0[0]+y*p.0[1]-DVec3::from_array(q.0)).length();
+                if !error.is_finite(){return Err("nonfinite planar spline coefficient residual".into());}
+                max_error=max_error.max(error);
+            }
+            if max_error>tol{return Err(format!("face {} edge {} planar spline pole residual {max_error} exceeds {tol}",face.id.0,edge.id.0));}
+            count+=1;
+        }
+    }
+    Ok(count)
+}
+
 /// A conic and its lifted UV branch both have C+A cos(t)+B sin(t)
 /// when the support is planar, or a fixed latitude of a revolution surface.
 /// Prove a uniform spatial residual bound by comparing these coefficients;
@@ -925,6 +956,28 @@ mod curve_tests{
         assert!(verify_native_uv_conic(expected,&[]).is_err());
     }
 
+
+    #[test]
+    fn planar_rational_spline_certificate_checks_poles_without_sampling(){
+        let id=TopologyId(1);let fid=TopologyId(2);
+        let spline=BSplineCurve{degree:2,control_points:vec![Point3([1.,-1.,3.]),Point3([0.5,0.,3.]),Point3([1.,1.,3.])],
+            knots:vec![0.,1.],multiplicities:vec![3,3],weights:vec![1.,0.8,1.],periodic:false,rational:true};
+        let uv=BSplineCurve2D{degree:2,control_points:vec![Point2([1.,-1.]),Point2([0.5,0.]),Point2([1.,1.])],
+            knots:vec![0.,1.],multiplicities:vec![3,3],weights:vec![1.,0.8,1.],periodic:false,rational:true};
+        let edge=BRepEdge{id,vertices:vec![],curve:CurveGeometry::BSpline(spline),range:ParameterRange{start:0.,end:1.},
+            orientation:Orientation::Forward,tolerance:1e-7,is_closed:false};
+        let face=BRepFace{id:fid,wires:vec![],wire_roles:vec![],edge_curves:vec![EdgeOnFace{edge:id,curve:Curve2D::BSpline(uv),
+            range:ParameterRange2D{start:0.,end:1.},orientation:Orientation::Forward}],uv_bounds:None,u_periodic:false,v_periodic:false,
+            surface:SurfaceGeometry::Plane{origin:Point3([0.,0.,3.]),normal:Direction3([0.,0.,1.])},orientation:Orientation::Forward,
+            tolerance:1e-7,material_index:None};
+        let mut b=BRepTopology{vertices:vec![],edges:vec![edge],faces:vec![face],wires:vec![],loops:vec![],coedges:vec![],
+            shells:vec![],solids:vec![],regions:vec![],bodies:vec![],compounds:vec![]};
+        let mut frames=BRepParameterFrames::default();
+        frames.surfaces.insert(fid,ParameterFrame3{x:Direction3([1.,0.,0.]),z:Direction3([0.,0.,1.])});
+        assert_eq!(certify_planar_spline_supports(&b,&frames,1e-7).unwrap(),1);
+        if let Curve2D::BSpline(c)=&mut b.faces[0].edge_curves[0].curve{c.control_points[1].0[0]+=0.01;}
+        assert!(certify_planar_spline_supports(&b,&frames,1e-7).is_err());
+    }
     #[test]
     fn harmonic_certificate_checks_independent_plane_and_cylinder_branches(){
         let eid=TopologyId(3);let pid=TopologyId(1);let cid=TopologyId(2);
