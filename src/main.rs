@@ -3367,6 +3367,7 @@ impl MyCadApp {
         }
     }
 
+    #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     fn set_feature_category_highlight(&mut self, category: FeatureCategory) {
         self.feature_highlight_face_ids.clear();
         self.feature_highlight_edge_ids.clear();
