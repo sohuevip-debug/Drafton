@@ -22,6 +22,22 @@ fn audit_graph(brep: &BRepTopology, graph: &BrepAag) -> Result<(), String> {
         return Err("source/AAG identity domain mismatch".into());
     }
 
+    // Check the index-to-source adapter, including non-recognition topology.
+    for face in &brep.faces {
+        if graph.face(brep,face.id).map(|f|f.id)!=Some(face.id){
+            return Err(format!("Face {} lookup mismatch",face.id.0));
+        }
+    }
+    for vertex in &brep.vertices {
+        if graph.vertex(brep,vertex.id).map(|v|v.id)!=Some(vertex.id){
+            return Err(format!("Vertex {} lookup mismatch",vertex.id.0));
+        }
+    }
+    for wire in &brep.wires {
+        if graph.wire(brep,wire.id).map(|w|w.id)!=Some(wire.id){
+            return Err(format!("Wire {} lookup mismatch",wire.id.0));
+        }
+    }
     // Independently reconstruct the reliable graph from manifold incidence.
     let mut expected_pairs = BTreeMap::<(TopologyId, TopologyId), Vec<TopologyId>>::new();
     let mut adjacency: BTreeMap<_, BTreeSet<_>> = expected_faces.iter().map(|&id| (id, BTreeSet::new())).collect();
@@ -244,6 +260,12 @@ fn geometry(
         "native_face_identity_session_only": native_face_pairs,
         "native_edge_identity_session_only": native_edge_pairs,
         "edge_topology_counts": edge_counts, "dihedral_counts": dihedral_counts,
+        "source_trim_diagnostics": {
+            "faces_without_one_closed_outer":graph.nodes().iter().filter_map(|(id,f)|(!f.trim.has_one_closed_outer()).then_some(id.0)).collect::<Vec<_>>(),
+            "faces_with_ambiguous_boundary":graph.nodes().keys().filter(|&&id|graph.has_ambiguous_boundary(id)).map(|id|id.0).collect::<Vec<_>>(),
+            "maximum_face_tolerance":graph.nodes().values().map(|f|f.tolerance).filter(|t|t.is_finite()).fold(0.0_f64,f64::max),
+            "closed_edge_count":graph.edges().values().filter(|e|e.closed).count(),
+        },
         "unknown_manifold_edge_ids": unknown_manifold,
         "connected_components": graph.components().values().copied().collect::<BTreeSet<_>>().len(),
         "face_pairs": graph.pairs().iter().map(|(&(a,b), edges)| json!({"a":a.0,"b":b.0,

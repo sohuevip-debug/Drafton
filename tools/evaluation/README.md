@@ -14,6 +14,7 @@ drafton.exe --evaluate-batch tools/evaluation/manifests/smoke.json results/step-
 - 装配适配：XDE 定义局部几何与 Haecceity 原版 product definition 通过无序实例放置矩阵集合、实体数量及独立 Face/Edge 证据共同校验。定义/实体绑定必须一对一；相同几何但不同放置可区分，完全重合且证据不足仍拒绝。旧 GUI 已加载的文档应重新打开 STEP 取得新证据。
 - 新增装配重复实例、独立同形零件、错误放置/所有者及 inch STEP 原版识别回归用例。尚未运行，不是验收成绩。
 - `drafton.exe --audit-aag batch.json fresh-audit.json` 遍历 STEP/XDE 全部定义及其中实体（区别于单体标签评测入口），独立输出 `step_definition_placements_verified`、`step_machining_complete`、`topology_mapped`、`recognition_failed_cases`。识别失败不会再因结构通过而返回成功。真实精度须另行标签比对。
+- 面身份对照新增原版曲线求值与边界候选约束；面积/重心相同的 Face 不再仅以几何矩判定。仍需最终 Face/Edge 一一对应和邻接校验，未降低容差门槛。新增截锥及环面测试（待运行）。
 - 此阶段尚未验收复杂曲面退化边、周期 NURBS、真实多层装配及完整语料；未验证的输入必须报告失败原因而非猜测映射。
 
 --- 

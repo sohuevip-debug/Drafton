@@ -220,7 +220,6 @@ pub enum FeatureRelationKind {
     FilletChainMember,
     FilletGroupMember,
     CoaxialHoleAxis,
-    TurnedStepProfile,
 }
 
 impl FeatureRelationKind {
@@ -230,7 +229,6 @@ impl FeatureRelationKind {
             Self::FilletChainMember => "圆角链成员",
             Self::FilletGroupMember => "圆角组成员",
             Self::CoaxialHoleAxis => "同轴孔组",
-            Self::TurnedStepProfile => "同轴阶梯轮廓",
         }
     }
 }

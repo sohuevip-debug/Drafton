@@ -268,38 +268,23 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
         let points=pair[1].as_array().ok_or("missing edge witness points")?.iter().map(|p|xyz(p).ok_or("invalid witness point")).collect::<Result<Vec<_>,_>>()?;
         if edge_points.insert(id,points).is_some(){return Err("duplicate witness Edge ID".into());}
     }
-    let moments=(0..part.faces.len()).map(|i|part.face_moments(i).ok_or_else(||format!("Haecceity face {i} has no certified moments"))).collect::<Result<Vec<_>,_>>()?;
-    let mut faces=Vec::new();let mut used=BTreeSet::new();
-    for (i,f) in part.faces.iter().enumerate(){
-        let m=&moments[i];let count=part.face_edges(i).len();
-        let matches:Vec<_>=brep.faces.iter().filter(|source|{
-            let Some(row)=rows_by_id.get(&source.id)else{return false;};
-            let Some(area)=row["area_mm2"].as_f64()else{return false;};
-            let Some(center)=xyz(&row["center_mm"])else{return false;};
-            let tol=(source.tolerance*8.).max(1e-5);
-            surface_matches(&source.surface,&f.surface)&&graph.face_edges(source.id).len()==count&&
-            (m.area-area).abs()<=area.abs()*1e-6+tol*tol&&geom::dist(m.centroid,center)<=tol
-        }).collect();
-        if matches.len()!=1{return Err(format!("STEP face {i} identity ambiguous or missing ({} candidates)",matches.len()));}
-        let source=matches[0];
-        if !used.insert(source.id){return Err("duplicate mapped source Face".into());}
-        faces.push((*source).clone());
-    }
+    // Use the original kernel's curve parameter/value/interval queries to
+    // precompute independent OCCT-edge identity candidates. No edge carrier
+    // or trimming curve is reconstructed. Face matching can then distinguish
+    // equal areas/centroids by actual boundary geometry.
     let vertices:BTreeMap<_,_>=brep.vertices.iter().map(|v|(v.id,v.point.0)).collect();
-    let mut edges=Vec::new();used.clear();
-    for (i,e) in part.edges.iter().enumerate(){
-        let incident:BTreeSet<_>=part.edge_faces()[i].iter().map(|&f|faces[f].id).collect();
-        let hits:Vec<_>=brep.edges.iter().filter(|source|{
+    let mut edge_candidates=Vec::with_capacity(part.edges.len());
+    for e in &part.edges{
+        let hits:BTreeSet<_>=brep.edges.iter().filter(|source|{
             let Some(points)=edge_points.get(&source.id)else{return false;};
             let Some(p)=source.vertices.first().and_then(|id|vertices.get(id))else{return false;};
             let Some(q)=source.vertices.last().and_then(|id|vertices.get(id))else{return false;};
             let tol=(source.tolerance*8.).max(1e-5);
             let near=|p,q|geom::dist(p,q)<=tol;
             if !curve_matches(&source.curve,&e.curve)||e.is_closed()!=source.is_closed
-                ||graph.edge_faces(source.id).iter().copied().collect::<BTreeSet<_>>()!=incident
                 || !(near(*p,e.start)&&near(*q,e.end)||near(*p,e.end)&&near(*q,e.start)){return false;}
-            // Degenerate source has no 3D witness; refuse rather than assuming a
-            // non-degenerate edge with coincident vertices is the same curve.
+            // A missing witness must never let a degenerate or other curve
+            // match an unrelated analytic edge on the same endpoints.
             if points.len()!=3{return false;}
             let (a,b)=edge_interval(&e.curve,e.start,e.end,e.same_sense,e.is_closed());
             let (lo,hi)=(a.min(b),a.max(b));
@@ -311,10 +296,43 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
                     in_trim(t)||in_trim(t-period)||in_trim(t+period)
                 })
             })
+        }).map(|e|e.id).collect();
+        if hits.is_empty(){return Err(format!("STEP edge {} has no geometric identity candidates",edge_candidates.len()));}
+        edge_candidates.push(hits);
+    }
+    let moments=(0..part.faces.len()).map(|i|part.face_moments(i).ok_or_else(||format!("Haecceity face {i} has no certified moments"))).collect::<Result<Vec<_>,_>>()?;
+    let mut faces=Vec::new();let mut used=BTreeSet::new();
+    for (i,f) in part.faces.iter().enumerate(){
+        let m=&moments[i];
+        let upstream_edges=part.face_edges(i);
+        let matches:Vec<_>=brep.faces.iter().filter(|source|{
+            let Some(row)=rows_by_id.get(&source.id)else{return false;};
+            let Some(area)=row["area_mm2"].as_f64()else{return false;};
+            let Some(center)=xyz(&row["center_mm"])else{return false;};
+            let tol=(source.tolerance*8.).max(1e-5);
+            let boundary=graph.face_edges(source.id);
+            if !surface_matches(&source.surface,&f.surface)||boundary.len()!=upstream_edges.len()||
+                !((m.area-area).abs()<=area.abs()*1e-6+tol*tol&&geom::dist(m.centroid,center)<=tol){return false;}
+            // Both sides of the face boundary must have geometric witnesses.
+            // A globally unique face/edge map and incidence proof still follow;
+            // this is just a conservative filter for equal-moment faces.
+            upstream_edges.iter().all(|&e|boundary.iter().any(|id|edge_candidates[e].contains(id)))&&
+                boundary.iter().all(|id|upstream_edges.iter().any(|&e|edge_candidates[e].contains(id)))
         }).collect();
-        if hits.len()!=1{return Err(format!("STEP edge {i} identity ambiguous or missing ({} candidates)",hits.len()));}
-        if !used.insert(hits[0].id){return Err("duplicate mapped source Edge".into());}
-        edges.push((*hits[0]).clone());
+        if matches.len()!=1{return Err(format!("STEP face {i} identity ambiguous or missing after boundary check ({} candidates)",matches.len()));}
+        let source=matches[0];
+        if !used.insert(source.id){return Err("duplicate mapped source Face".into());}
+        faces.push((*source).clone());
+    }
+    let mut edges=Vec::new();used.clear();
+    for (i,candidates) in edge_candidates.iter().enumerate(){
+        let incident:BTreeSet<_>=part.edge_faces()[i].iter().map(|&f|faces[f].id).collect();
+        let hits:Vec<_>=candidates.iter().filter(|&&id|
+            graph.edge_faces(id).iter().copied().collect::<BTreeSet<_>>()==incident).collect();
+        if hits.len()!=1{return Err(format!("STEP edge {i} identity ambiguous or missing after incidence check ({} candidates)",hits.len()));}
+        let id=*hits[0];
+        if !used.insert(id){return Err("duplicate mapped source Edge".into());}
+        edges.push(graph.edge(brep,id).ok_or("mapped source Edge lookup failed")?.clone());
     }
     let mut ordered=brep.clone();ordered.faces=faces;ordered.edges=edges;
     let graph=BrepAag::build(&ordered)?;
@@ -382,6 +400,14 @@ mod tests {
         let tool=Solid::cylinder(3.,DVec3::Z*14.).translate(DVec3::new(15.,12.,-2.));
         let drilled:Solid=(&block-&tool).build().expect("construct exact through hole");
         exercise(drilled,Some("holes"));
+    }
+    #[test]
+    fn step_frustum_preserves_original_conic_face(){
+        exercise(Solid::cone(8.,3.,DVec3::Z*12.),None);
+    }
+    #[test]
+    fn step_torus_preserves_original_periodic_boundary(){
+        exercise(Solid::torus(12.,4.,DVec3::Z),None);
     }
     #[test]
     fn step_inch_hole_keeps_original_mm_geometry(){
