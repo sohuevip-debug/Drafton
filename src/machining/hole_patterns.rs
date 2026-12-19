@@ -136,7 +136,7 @@ fn layout(points:&[[f64;3]],normal:[f64;3],diameter:f64,tol:f64)->Option<Layout>
     if p.iter().any(|&x|x.iter().any(|v|!v.is_finite())||dot(x,normal).abs()>tol){return None;}
     let mut closest=None::<(f64,[f64;3])>;
     for i in 0..n{for j in i+1..n{
-        let d=sub(p[j],p[i]);let l=norm(d);
+        let delta=sub(p[j],p[i]);let d=sub(delta,mul(normal,dot(delta,normal)));let l=norm(d);
         if !l.is_finite()||l<=diameter+tol{return None;}
         if closest.is_none_or(|(v,_)|l<v){closest=Some((l,d));}
     }}
