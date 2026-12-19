@@ -244,7 +244,7 @@ pub fn resolve(inv:&Inventory,limit:usize)->Resolution{
     if count!=n{return incomplete();}
     // Two incomparable parents of a component are not silently ranked.
     // If one parent transitively contains the other, retain the hierarchy.
-    for ps in &parents{
+    for (child,ps) in parents.iter().enumerate(){
         for (pos,&a) in ps.iter().enumerate(){
             for &b in &ps[pos+1..]{
                 let (mut reachable,mut stack)=(BTreeSet::new(),vec![a]);
@@ -262,7 +262,14 @@ pub fn resolve(inv:&Inventory,limit:usize)->Resolution{
                         if reachable.insert(i){stack.extend(parents[i].iter().copied());}
                     }
                 }
-                if !found{blocked.insert(a);blocked.insert(b);conflicts[a].insert(b);conflicts[b].insert(a);}
+                if !found{
+                    // The shared component is itself ambiguous; it must not
+                    // reappear as an independent primary when both parents fail.
+                    blocked.insert(child);blocked.insert(a);blocked.insert(b);
+                    conflicts[a].insert(b);conflicts[b].insert(a);
+                    conflicts[child].insert(a);conflicts[a].insert(child);
+                    conflicts[child].insert(b);conflicts[b].insert(child);
+                }
             }
         }
     }
