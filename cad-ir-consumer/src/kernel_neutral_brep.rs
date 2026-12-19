@@ -50,6 +50,7 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
     let b=&normalized;
     b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     let tol=tolerance(b,options)?;
+    let (checked_uv, pending_uv)=verify_analytic_uv_geometry(b,frames,tol)?;
     let groups=step_brep::regions(b)?;
     let sheet_ids:BTreeSet<_>=b.bodies.iter().flat_map(|body|body.shells.iter().copied()).collect();
     if groups.is_empty()&&sheet_ids.is_empty(){return Err("no explicitly owned volume or sheet".into());}
@@ -91,6 +92,7 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
             covered_faces.len(),b.faces.len(),covered_edges.len(),b.edges.len(),covered_vertices.len(),b.vertices.len()));
     }
     result.recovered_faces=covered_faces.len();
+    result.diagnostics.push(format!("Source UV/3D analytic support check: {checked_uv} branch(es) sampled; {pending_uv} nonanalytic branch(es) not spatially evaluated by this check"));
     result.diagnostics.push(format!("OCCT recovery: {} verified volume(s), {} open sheet(s), {} face, {} edge, {} vertex identity pairs",
         result.solids.len(),result.shells.len(),result.face_ids.len(),result.edge_ids.len(),result.vertex_ids.len()));
     Ok(result)
@@ -404,6 +406,63 @@ fn planar_region_volume(b:&BRepTopology,group:&step_brep::RegionSpec)->R<Option<
     Ok(Some(volume))
 }
 
+/// After UV curves are normalized to the 3D edge's increasing parameter,
+/// compare their lifted points on each analytic support independently. This
+/// is a spatial sampling check, not a proof of full-domain equivalence.
+fn verify_analytic_uv_geometry(b:&BRepTopology,frames:&BRepParameterFrames,tol:f64)->R<(usize,usize)>{
+    let mut checked=0;
+    let mut pending=0;
+    let mut samples=HashMap::<TopologyId,Vec<DVec3>>::new();
+    for face in &b.faces {
+        for (branch,uv) in face.edge_curves.iter().enumerate(){
+            if matches!(&face.surface,SurfaceGeometry::BSpline(_)|SurfaceGeometry::Other{..}){
+                pending+=1;
+                continue;
+            }
+            let edge=b.edges.iter().find(|e|e.id==uv.edge).ok_or("UV branch references missing edge")?;
+            if !samples.contains_key(&edge.id){
+                samples.insert(edge.id,curve_samples(b,frames,edge,tol)?);
+            }
+            let points=&samples[&edge.id];
+            for (i,point) in points.iter().enumerate(){
+                // Both domains are ascending and normalized to the same
+                // curve law before this routine; no coedge sense flip here.
+                let t=uv.range.start+(uv.range.end-uv.range.start)*i as f64/(points.len()-1) as f64;
+                let p=uv.curve.point_at_parameter(t).ok_or_else(||format!("face {} edge {} UV branch {branch} cannot evaluate parameter {t}",face.id.0,edge.id.0))?;
+                let lifted=analytic_support_point(face,frames,p)?;
+                let error=(lifted-*point).length();
+                if !error.is_finite()||error>tol {
+                    return Err(format!("face {} edge {} UV branch {branch} differs from 3D curve at parameter {t}: residual {error}, tolerance {tol}",face.id.0,edge.id.0));
+                }
+            }
+            checked+=1;
+        }
+    }
+    Ok((checked,pending))
+}
+
+fn analytic_support_point(face:&BRepFace,frames:&BRepParameterFrames,uv:Point2)->R<DVec3>{
+    let frame=frames.surfaces.get(&face.id).ok_or_else(||format!("face {} lacks source UV frame",face.id.0))?;
+    let x=DVec3::from_array(frame.x.0);
+    let z=DVec3::from_array(frame.z.0);
+    let y=z.cross(x);
+    let [u,v]=uv.0;
+    let radial=x*u.cos()+y*u.sin();
+    let point=match &face.surface {
+        SurfaceGeometry::Plane{origin,..}=>DVec3::from_array(origin.0)+x*u+y*v,
+        SurfaceGeometry::Cylinder{origin,radius,..}=>DVec3::from_array(origin.0)+radial*(*radius)+z*v,
+        SurfaceGeometry::Cone{origin,semi_angle,..}=>{
+            let radius=*frames.cone_reference_radii.get(&face.id).ok_or("cone lacks reference radius")?;
+            DVec3::from_array(origin.0)+radial*(radius+v*semi_angle.sin())+z*(v*semi_angle.cos())
+        },
+        SurfaceGeometry::Sphere{center,radius}=>DVec3::from_array(center.0)+(radial*v.cos()+z*v.sin())*(*radius),
+        SurfaceGeometry::Torus{center,major_radius,minor_radius,..}=>DVec3::from_array(center.0)+radial*(*major_radius+*minor_radius*v.cos())+z*(*minor_radius*v.sin()),
+        _=>return Err("analytic UV evaluation requires an analytic support".into()),
+    };
+    if !point.is_finite(){return Err("nonfinite source surface sample".into());}
+    Ok(point)
+}
+
 fn curve_samples(b:&BRepTopology,frames:&BRepParameterFrames,e:&BRepEdge,tol:f64)->R<Vec<DVec3>>{
     let mut samples=Vec::new();
     let count=17;
@@ -634,6 +693,49 @@ fn verify_pcurves(source:&BRepFace,face:&Face,map:&HashMap<TopologyId,u64>)->R<(
 #[cfg(test)]
 mod curve_tests{
     use super::*;
+    #[test]
+    fn source_uv_lift_checks_both_cylindrical_seam_branches(){
+        let face=BRepFace{
+            id:TopologyId(1),wires:vec![],wire_roles:vec![],edge_curves:vec![],
+            uv_bounds:None,u_periodic:true,v_periodic:false,
+            surface:SurfaceGeometry::Cylinder{origin:Point3([0.,0.,0.]),axis:Direction3([0.,0.,1.]),radius:2.},
+            orientation:Orientation::Forward,tolerance:1e-7,material_index:None,
+        };
+        let mut frames=BRepParameterFrames::default();
+        frames.surfaces.insert(face.id,ParameterFrame3{x:Direction3([1.,0.,0.]),z:Direction3([0.,0.,1.])});
+        let expected=DVec3::new(2.,0.,5.);
+        let a=analytic_support_point(&face,&frames,Point2([0.,5.])).unwrap();
+        let b=analytic_support_point(&face,&frames,Point2([std::f64::consts::TAU,5.])).unwrap();
+        let wrong=analytic_support_point(&face,&frames,Point2([0.5,5.])).unwrap();
+        assert!(near(a,expected,1e-7)&&near(b,expected,1e-7));
+        assert!(!near(wrong,expected,1e-7));
+        assert!(analytic_support_point(&face,&BRepParameterFrames::default(),Point2([0.,5.])).is_err());
+
+        let mut face=face;
+        let edge_id=TopologyId(3);
+        for u in [0.,std::f64::consts::TAU] {
+            face.edge_curves.push(EdgeOnFace{edge:edge_id,
+                curve:Curve2D::Line{origin:Point2([u,0.]),direction:Point2([0.,1.])},
+                range:ParameterRange2D{start:0.,end:5.},orientation:Orientation::Forward});
+        }
+        let mut topology=BRepTopology{
+            vertices:vec![
+                BRepVertex{id:TopologyId(4),point:Point3([2.,0.,0.]),tolerance:1e-7},
+                BRepVertex{id:TopologyId(5),point:Point3([2.,0.,5.]),tolerance:1e-7}],
+            edges:vec![BRepEdge{id:edge_id,vertices:vec![TopologyId(4),TopologyId(5)],
+                curve:CurveGeometry::Line{origin:Point3([2.,0.,0.]),direction:Direction3([0.,0.,1.])},
+                range:ParameterRange{start:0.,end:5.},orientation:Orientation::Forward,tolerance:1e-7,is_closed:false}],
+            faces:vec![face],wires:vec![],loops:vec![],coedges:vec![],shells:vec![],
+            solids:vec![],regions:vec![],bodies:vec![],compounds:vec![],
+        };
+        assert_eq!(verify_analytic_uv_geometry(&topology,&frames,1e-7).unwrap(),(2,0));
+        if let Curve2D::Line{origin,..}=&mut topology.faces[0].edge_curves[1].curve {
+            origin.0[0]+=0.1;
+        }
+        let error=verify_analytic_uv_geometry(&topology,&frames,1e-7).unwrap_err();
+        assert!(error.contains("UV branch 1"));
+    }
+
     #[test]
     fn framed_ellipse_preserves_major_axis_and_trim(){
         let frame=ParameterFrame3{x:Direction3([0.,1.,0.]),z:Direction3([0.,0.,1.])};
