@@ -415,7 +415,9 @@ fn planar_loop_chart(b:&BRepTopology,g:&BrepAag,edges:&[TopologyId],f:Plane,
     crate::topology::aag_fold::simple_polygon(&chart,t).then_some(chart)
 }
 fn chart_area(p:&[[f64;2]])->f64{
-    (0..p.len()).map(|i|p[i][0]*p[(i+1)%p.len()][1]-p[i][1]*p[(i+1)%p.len()][0]).sum::<f64>().abs()*0.5
+    if p.len()<3{return 0.0;}
+    let o=p[0];
+    (0..p.len()).map(|i|{let a=p[i];let b=p[(i+1)%p.len()];(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0])}).sum::<f64>().abs()*0.5
 }
 fn inside_chart(p:[f64;2],poly:&[[f64;2]])->bool{
     let mut inside=false;
