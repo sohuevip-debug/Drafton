@@ -1860,7 +1860,7 @@ fn open_step_records(b:&BRepTopology,g:&BrepAag,scale:f64,offset:usize)->Vec<Sup
             let r=rectangle(b,g,riser,a,[x,z],t)?;
             let height=r.bounds[1][1]-r.bounds[1][0];
             let span=norm(sub(c,a));
-            if !near(r.bounds[1][0],0.,t)||r.edges[2]!=edge{return None;}
+            if !near(r.bounds[0][0],0.,t)||!near(r.bounds[0][1],span,t)||!near(r.bounds[1][0],0.,t)||r.edges[2]!=edge{return None;}
             let upper=neighbour(g,riser,r.edges[3],Convex)?;
             let u=plane(g,upper)?;
             if !clean(g,upper,riser)||!parallel(u.normal,z)||!near(dot(sub(u.origin,a),z),height,t){return None;}
