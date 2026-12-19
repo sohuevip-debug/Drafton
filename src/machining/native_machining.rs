@@ -1168,8 +1168,8 @@ fn assemble_profiles(bores:&[MappedBore],links:&[((usize,usize),(usize,usize),To
             }){continue;}
             // An enlarged cylindrical entry is counterbore-like geometry, not
             // proof of a particular machining operation or screw standard.
-            let counterbore=order.len()==2 && bores[order[0].0].segment.radius >
-                bores[order[1].0].segment.radius;
+            let counterbore=order.len()==2 && bores[order[0].0].segment.radius - bores[order[1].0].segment.radius >
+                4.0*bores[order[0].0].tolerance.max(bores[order[1].0].tolerance);
             used.extend(order.iter().map(|&(i,_)|i));
             results.push(BoreProfile{order,shoulders,kind,counterbore});
         }
