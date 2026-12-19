@@ -59,7 +59,7 @@ fn rim_matches(brep:&BRepTopology,g:&BrepAag,id:TopologyId,s:&Stage,end:usize)->
     let Some(a)=axis(s)else{return false;};let Some(b)=unit(normal.0)else{return false;};
     let t=s.tolerance.max(edge.tolerance)*4.0;
     if !positive(t)||end>1||!positive(s.radii[end]){return false;}
-    g.edges().get(&id).is_some_and(|e|e.topology==EdgeTopology::Manifold)&&
+    g.edges().get(&id).is_some_and(|e|e.topology==EdgeTopology::Manifold&&e.analytic_valid)&&
         edge.is_closed&&edge.tolerance.is_finite()&&edge.tolerance>=0.0&&t<s.radii[end]*0.02&&
         radius.is_finite()&&(*radius-s.radii[end]).abs()<=t&&
         (dot(a,b).abs()-1.0).abs()<=1.0e-8&&norm(sub(center.0,s.ends[end]))<=t&&
