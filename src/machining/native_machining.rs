@@ -911,7 +911,7 @@ fn annular_links(brep:&BRepTopology,graph:&BrepAag,bores:&[MappedBore])->Vec<Pro
         let (Some(a),Some(b))=(rim(face.wires[0]),rim(face.wires[1])) else {continue;};
         if a.0==b.0 {continue;}
         let x=&bores[a.0]; let y=&bores[b.0];
-        if x.segment.kind!=y.segment.kind {continue;}
+        if x.segment.kind!=y.segment.kind || !parallel(x.segment.axis,y.segment.axis) {continue;}
         let tol=x.tolerance.max(y.tolerance).max(face.tolerance)*4.0;
         let ax=x.segment.axis.map(|v|if a.1==0 {-v}else{v});
         let ay=y.segment.axis.map(|v|if b.1==0 {-v}else{v});
