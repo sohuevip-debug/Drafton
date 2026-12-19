@@ -102,7 +102,7 @@ fn equivalent(a:&Hole,b:&Hole)->bool{
     (a.diameter-b.diameter).abs()<=t&&(a.depth-b.depth).abs()<=t&&parallel(a.normal,b.normal)
 }
 fn evenly_spaced(mut values:Vec<f64>,tol:f64)->Option<f64>{
-    if values.len()<2{return None;}
+    if values.len()<2||!tol.is_finite()||tol<=0.0||values.iter().any(|v|!v.is_finite()){return None;}
     values.sort_by(f64::total_cmp);
     let pitch=(values[values.len()-1]-values[0])/(values.len()-1) as f64;
     if !pitch.is_finite()||pitch<=tol*100.0{return None;}
