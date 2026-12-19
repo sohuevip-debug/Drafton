@@ -365,6 +365,7 @@ fn from_record(g:&BrepAag,r:&SupportingEvidenceRecord)->Option<Instance>{
     // Typed producer contract: reject malformed records rather than treating
     // arbitrary face sets as valid instances. Dimensions remain evidence.
     let d=&r.defining_faces;let p=&r.constituent_faces;let h=&r.host_faces;
+    if d.is_empty()||d.iter().chain(p).chain(h).any(|id|!g.nodes().contains_key(id)){return None;}
     let types=|ids:&[TopologyId],kind:SurfaceKind|ids.iter().all(|id|g.nodes().get(id).is_some_and(|n|n.surface==kind));
     // Explicit planar bottom IDs belong to the feature, never to its hosts.
     // Recheck the terminal cylinder-to-disk incidence at the inventory boundary.
