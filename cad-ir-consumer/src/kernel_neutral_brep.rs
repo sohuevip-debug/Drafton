@@ -50,7 +50,7 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
     let b=&normalized;
     b.validate().map_err(|e|format!("CAD-IR topology validation failed: {e:?}"))?;
     let tol=tolerance(b,options)?;
-    let (checked_uv, pending_uv)=verify_analytic_uv_geometry(b,frames,tol)?;
+    let (analytic_uv, spline_uv)=verify_source_uv_geometry(b,frames,tol)?;
     let groups=step_brep::regions(b)?;
     let sheet_ids:BTreeSet<_>=b.bodies.iter().flat_map(|body|body.shells.iter().copied()).collect();
     if groups.is_empty()&&sheet_ids.is_empty(){return Err("no explicitly owned volume or sheet".into());}
@@ -92,7 +92,7 @@ pub fn recover_brep_with_frames(b:&BRepTopology,frames:&BRepParameterFrames,opti
             covered_faces.len(),b.faces.len(),covered_edges.len(),b.edges.len(),covered_vertices.len(),b.vertices.len()));
     }
     result.recovered_faces=covered_faces.len();
-    result.diagnostics.push(format!("Source UV/3D analytic support check: {checked_uv} branch(es) sampled; {pending_uv} nonanalytic branch(es) not spatially evaluated by this check"));
+    result.diagnostics.push(format!("Source UV/3D spatial check: {analytic_uv} analytic and {spline_uv} NURBS support branch(es) sampled"));
     result.diagnostics.push(format!("OCCT recovery: {} verified volume(s), {} open sheet(s), {} face, {} edge, {} vertex identity pairs",
         result.solids.len(),result.shells.len(),result.face_ids.len(),result.edge_ids.len(),result.vertex_ids.len()));
     Ok(result)
@@ -407,18 +407,25 @@ fn planar_region_volume(b:&BRepTopology,group:&step_brep::RegionSpec)->R<Option<
 }
 
 /// After UV curves are normalized to the 3D edge's increasing parameter,
-/// compare their lifted points on each analytic support independently. This
-/// is a spatial sampling check, not a proof of full-domain equivalence.
-fn verify_analytic_uv_geometry(b:&BRepTopology,frames:&BRepParameterFrames,tol:f64)->R<(usize,usize)>{
-    let mut checked=0;
-    let mut pending=0;
+/// compare their lifted points on each analytic or NURBS support independently.
+/// This is a spatial sampling check, not a proof of full-domain equivalence.
+fn verify_source_uv_geometry(b:&BRepTopology,frames:&BRepParameterFrames,tol:f64)->R<(usize,usize)>{
+    let mut analytic=0;
+    let mut spline=0;
     let mut samples=HashMap::<TopologyId,Vec<DVec3>>::new();
     for face in &b.faces {
+        if face.edge_curves.is_empty(){continue;}
+        // Evaluate the identical explicit periodic expansion used for STEP
+        // encoding. Do not wrap arbitrary native UV values or invent periods.
+        let expanded=match &face.surface{
+            SurfaceGeometry::BSpline(source)=>step_brep::expanded_surface(face,frames,source)?,
+            _=>None,
+        };
+        let support=match &face.surface{
+            SurfaceGeometry::BSpline(source)=>Some(expanded.as_ref().unwrap_or(source)),
+            _=>None,
+        };
         for (branch,uv) in face.edge_curves.iter().enumerate(){
-            if matches!(&face.surface,SurfaceGeometry::BSpline(_)|SurfaceGeometry::Other{..}){
-                pending+=1;
-                continue;
-            }
             let edge=b.edges.iter().find(|e|e.id==uv.edge).ok_or("UV branch references missing edge")?;
             if !samples.contains_key(&edge.id){
                 samples.insert(edge.id,curve_samples(b,frames,edge,tol)?);
@@ -429,16 +436,19 @@ fn verify_analytic_uv_geometry(b:&BRepTopology,frames:&BRepParameterFrames,tol:f
                 // curve law before this routine; no coedge sense flip here.
                 let t=uv.range.start+(uv.range.end-uv.range.start)*i as f64/(points.len()-1) as f64;
                 let p=uv.curve.point_at_parameter(t).ok_or_else(||format!("face {} edge {} UV branch {branch} cannot evaluate parameter {t}",face.id.0,edge.id.0))?;
-                let lifted=analytic_support_point(face,frames,p)?;
+                let lifted=match support{
+                    Some(surface)=>nurbs_support_point(surface,p),
+                    None=>analytic_support_point(face,frames,p),
+                }.map_err(|err|format!("face {} edge {} UV branch {branch} at parameter {t}: {err}",face.id.0,edge.id.0))?;
                 let error=(lifted-*point).length();
                 if !error.is_finite()||error>tol {
                     return Err(format!("face {} edge {} UV branch {branch} differs from 3D curve at parameter {t}: residual {error}, tolerance {tol}",face.id.0,edge.id.0));
                 }
             }
-            checked+=1;
+            if support.is_some(){spline+=1;}else{analytic+=1;}
         }
     }
-    Ok((checked,pending))
+    Ok((analytic,spline))
 }
 
 fn analytic_support_point(face:&BRepFace,frames:&BRepParameterFrames,uv:Point2)->R<DVec3>{
@@ -460,6 +470,73 @@ fn analytic_support_point(face:&BRepFace,frames:&BRepParameterFrames,uv:Point2)-
         _=>return Err("analytic UV evaluation requires an analytic support".into()),
     };
     if !point.is_finite(){return Err("nonfinite source surface sample".into());}
+    Ok(point)
+}
+
+/// Nonzero B-spline basis coefficients in the active knot span.
+/// This is Cox–de Boor evaluation on an explicit nonperiodic knot vector.
+fn support_axis_basis(knots:&[f64],mult:&[u32],n:usize,degree:u8,t:f64)->R<(usize,Vec<f64>)>{
+    let p=usize::from(degree);
+    if !t.is_finite()||p==0||n<=p||knots.len()!=mult.len()
+        ||knots.iter().any(|k|!k.is_finite())||knots.windows(2).any(|w|w[0]>=w[1])
+        ||mult.iter().any(|m|*m==0||*m>u32::from(degree)+1){
+        return Err("invalid NURBS support axis".into());
+    }
+    let total=mult.iter().try_fold(0usize,|sum,m|sum.checked_add(*m as usize))
+        .ok_or("NURBS knot count overflow")?;
+    if total!=n.checked_add(p+1).ok_or("NURBS knot count overflow")?{
+        return Err("invalid NURBS support knot count".into());
+    }
+    let k:Vec<_>=knots.iter().zip(mult).flat_map(|(k,m)|std::iter::repeat_n(*k,*m as usize)).collect();
+    if t<k[p]||t>k[n]{return Err("UV parameter outside active NURBS support domain".into());}
+    let span=if t==k[n]{n-1}else{(p..n).find(|i|k[*i]<=t&&t<k[*i+1]).ok_or("missing NURBS knot span")?};
+    let mut basis=vec![0.;p+1];
+    let mut left=vec![0.;p+1];
+    let mut right=vec![0.;p+1];
+    basis[0]=1.;
+    for j in 1..=p{
+        left[j]=t-k[span+1-j];
+        right[j]=k[span+j]-t;
+        let mut saved=0.;
+        for r in 0..j{
+            let den=right[r+1]+left[j-r];
+            let q=if den==0.{0.}else{basis[r]/den};
+            basis[r]=saved+right[r+1]*q;
+            saved=left[j-r]*q;
+        }
+        basis[j]=saved;
+    }
+    if basis.iter().any(|x|!x.is_finite())||(basis.iter().sum::<f64>()-1.).abs()>1e-9{
+        return Err("invalid NURBS support basis values".into());
+    }
+    Ok((span-p,basis))
+}
+
+/// Tensor-product NURBS evaluation in homogeneous coordinates. Both U and V
+/// use the original parameter units, with one common rational denominator.
+fn nurbs_support_point(s:&BSplineSurface,uv:Point2)->R<DVec3>{
+    if s.u_periodic||s.v_periodic{return Err("cyclic NURBS support requires explicit expansion".into());}
+    let rows=s.control_points.len();
+    let cols=s.control_points.first().map_or(0,Vec::len);
+    if s.control_points.iter().any(|row|row.len()!=cols)
+        ||(s.rational&&(s.weights.len()!=rows||s.weights.iter().any(|row|row.len()!=cols))){
+        return Err("invalid NURBS support grid".into());
+    }
+    let (iu,bu)=support_axis_basis(&s.u_knots,&s.u_multiplicities,rows,s.u_degree,uv.0[0])?;
+    let (iv,bv)=support_axis_basis(&s.v_knots,&s.v_multiplicities,cols,s.v_degree,uv.0[1])?;
+    let mut numerator=DVec3::ZERO;
+    let mut denominator=0.;
+    for (i,u) in bu.iter().enumerate(){for (j,v) in bv.iter().enumerate(){
+        let point=DVec3::from_array(s.control_points[iu+i][iv+j].0);
+        let w=if s.rational{s.weights[iu+i][iv+j]}else{1.};
+        if !point.is_finite()||!w.is_finite()||w<=0.{return Err("invalid NURBS support pole or weight".into());}
+        let coefficient=(*u)*(*v)*w;
+        numerator+=point*coefficient;
+        denominator+=coefficient;
+    }}
+    if !denominator.is_finite()||denominator<=0.{return Err("invalid NURBS support denominator".into());}
+    let point=numerator/denominator;
+    if !point.is_finite(){return Err("nonfinite NURBS support sample".into());}
     Ok(point)
 }
 
@@ -728,12 +805,79 @@ mod curve_tests{
             faces:vec![face],wires:vec![],loops:vec![],coedges:vec![],shells:vec![],
             solids:vec![],regions:vec![],bodies:vec![],compounds:vec![],
         };
-        assert_eq!(verify_analytic_uv_geometry(&topology,&frames,1e-7).unwrap(),(2,0));
+        assert_eq!(verify_source_uv_geometry(&topology,&frames,1e-7).unwrap(),(2,0));
         if let Curve2D::Line{origin,..}=&mut topology.faces[0].edge_curves[1].curve {
             origin.0[0]+=0.1;
         }
-        let error=verify_analytic_uv_geometry(&topology,&frames,1e-7).unwrap_err();
+        let error=verify_source_uv_geometry(&topology,&frames,1e-7).unwrap_err();
         assert!(error.contains("UV branch 1"));
+    }
+
+    fn bilinear_support()->BSplineSurface{
+        BSplineSurface{u_degree:1,v_degree:1,
+            control_points:vec![vec![Point3([0.,0.,0.]),Point3([0.,1.,0.])],
+                vec![Point3([1.,0.,0.]),Point3([1.,1.,2.])]],
+            u_knots:vec![0.,1.],u_multiplicities:vec![2,2],
+            v_knots:vec![0.,1.],v_multiplicities:vec![2,2],
+            u_periodic:false,v_periodic:false,weights:vec![],rational:false}
+    }
+
+    #[test]
+    fn tensor_support_preserves_weights_and_active_domain(){
+        let mut s=bilinear_support();
+        assert!(near(nurbs_support_point(&s,Point2([0.5,0.5])).unwrap(),DVec3::new(0.5,0.5,0.5),1e-12));
+        assert!(near(nurbs_support_point(&s,Point2([1.,1.])).unwrap(),DVec3::new(1.,1.,2.),1e-12));
+        s.rational=true;s.weights=vec![vec![1.,1.],vec![1.,2.]];
+        assert!(near(nurbs_support_point(&s,Point2([0.5,0.5])).unwrap(),DVec3::new(0.6,0.6,0.8),1e-12));
+        assert!(nurbs_support_point(&s,Point2([-0.01,0.5])).is_err());
+        assert!(nurbs_support_point(&s,Point2([0.5,1.01])).is_err());
+    }
+
+    #[test]
+    fn periodic_support_uses_declared_expansion_across_seam(){
+        let mut s=bilinear_support();
+        s.u_periodic=true;s.u_knots=vec![0.,1.,2.];s.u_multiplicities=vec![1;3];
+        let face=BRepFace{id:TopologyId(20),wires:vec![],wire_roles:vec![],edge_curves:vec![],
+            uv_bounds:Some(UVBounds{u:ParameterRange2D{start:-0.5,end:2.5},v:ParameterRange2D{start:0.,end:1.}}),
+            u_periodic:true,v_periodic:false,surface:SurfaceGeometry::BSpline(s.clone()),
+            orientation:Orientation::Forward,tolerance:1e-7,material_index:None};
+        let mut frames=BRepParameterFrames::default();
+        assert!(step_brep::expanded_surface(&face,&frames,&s).is_err());
+        frames.occt_compact_periodic_u.insert(face.id);
+        let expanded=step_brep::expanded_surface(&face,&frames,&s).unwrap().unwrap();
+        for u in [-0.5,0.,0.5]{
+            let a=nurbs_support_point(&expanded,Point2([u,0.25])).unwrap();
+            let b=nurbs_support_point(&expanded,Point2([u+2.,0.25])).unwrap();
+            assert!(near(a,b,1e-12));
+        }
+    }
+
+    #[test]
+    fn independent_nurbs_supports_reject_only_the_bad_branch(){
+        let first=bilinear_support();
+        let mut second=first.clone();
+        // Swap U/V control axes: the same 3D edge uses distinct UV curves.
+        second.control_points[0][1]=first.control_points[1][0];
+        second.control_points[1][0]=first.control_points[0][1];
+        let edge_id=TopologyId(3);
+        let make_face=|id,surface,direction|BRepFace{
+            id:TopologyId(id),wires:vec![],wire_roles:vec![],
+            edge_curves:vec![EdgeOnFace{edge:edge_id,curve:Curve2D::Line{origin:Point2([0.,0.]),direction:Point2(direction)},
+                range:ParameterRange2D{start:0.,end:1.},orientation:Orientation::Forward}],
+            uv_bounds:None,u_periodic:false,v_periodic:false,surface:SurfaceGeometry::BSpline(surface),
+            orientation:Orientation::Forward,tolerance:1e-7,material_index:None};
+        let mut b=BRepTopology{
+            vertices:vec![BRepVertex{id:TopologyId(4),point:Point3([0.,0.,0.]),tolerance:1e-7},
+                BRepVertex{id:TopologyId(5),point:Point3([1.,0.,0.]),tolerance:1e-7}],
+            edges:vec![BRepEdge{id:edge_id,vertices:vec![TopologyId(4),TopologyId(5)],
+                curve:CurveGeometry::Line{origin:Point3([0.,0.,0.]),direction:Direction3([1.,0.,0.])},
+                range:ParameterRange{start:0.,end:1.},orientation:Orientation::Forward,tolerance:1e-7,is_closed:false}],
+            faces:vec![make_face(1,first,[1.,0.]),make_face(2,second,[0.,1.])],
+            wires:vec![],loops:vec![],coedges:vec![],shells:vec![],solids:vec![],regions:vec![],bodies:vec![],compounds:vec![]};
+        let frames=BRepParameterFrames::default();
+        assert_eq!(verify_source_uv_geometry(&b,&frames,1e-7).unwrap(),(0,2));
+        b.faces[1].edge_curves[0].curve=Curve2D::Line{origin:Point2([0.,0.]),direction:Point2([1.,0.])};
+        assert!(verify_source_uv_geometry(&b,&frames,1e-7).unwrap_err().contains("face 2 edge 3 UV branch 0"));
     }
 
     #[test]
