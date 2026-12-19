@@ -217,6 +217,14 @@ mod tests{
         assert!(assemble_links(&s,&l).is_empty());
     }
     #[test]
+    fn rejects_axial_gap_and_overlap(){
+        let (mut s,l)=fixture();
+        s[2].ends[0][2]+=1e-3;
+        assert!(assemble_links(&s,&l).is_empty());
+        s[2].ends[0][2]-=2e-3;
+        assert!(assemble_links(&s,&l).is_empty());
+    }
+    #[test]
     fn reverse_axis_and_round_root_are_preserved(){
         let (mut s,mut l)=fixture();
         s[1].shape=Shape::Round{root:3.0,minor:1.0};s[1].radii=[4.0;2];s[2].radii=[4.0;2];
