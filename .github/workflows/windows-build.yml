@@ -1,7 +1,10 @@
 name: Drafton Windows x64 Build
 
 on:
-  # Manual validation only; do not launch a build when this workflow changes.
+  # One-time main validation for the HLR migration.
+  push:
+    branches: [main]
+    paths: [".github/workflows/windows-build.yml"]
   workflow_dispatch:
     inputs:
       build_reason:
@@ -98,7 +101,7 @@ jobs:
       - name: Parse Rust sources before native compilation
         shell: pwsh
         run: |
-          foreach ($root in @("src/main.rs", "cad-ir-consumer/src/lib.rs", "occt-hlr/src/lib.rs", "occt-hlr/build.rs")) {
+          foreach ($root in @("src/main.rs", "cad-ir-consumer/src/lib.rs", "occt-hlr/src/lib.rs", "occt-hlr/build.rs", "occt-topology/src/lib.rs", "occt-topology/build.rs")) {
             rustfmt --edition 2024 --emit stdout $root | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Rust syntax check failed for $root" }
           }
