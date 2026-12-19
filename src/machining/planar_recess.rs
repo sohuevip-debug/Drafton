@@ -28,7 +28,10 @@ pub(super) fn dot(a:[f64;3],b:[f64;3])->f64{a.iter().zip(b).map(|(x,y)|x*y).sum(
 pub(super) fn cross(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
 pub(super) fn norm(a:[f64;3])->f64{a[0].hypot(a[1]).hypot(a[2])}
 pub(super) fn unit(a:[f64;3])->Option<[f64;3]>{let n=norm(a);(n.is_finite()&&n>1e-14).then(||a.map(|v|v/n))}
-pub(super) fn parallel(a:[f64;3],b:[f64;3])->bool{norm(cross(a,b))<=1e-6}
+pub(super) fn parallel(a:[f64;3],b:[f64;3])->bool{
+    let (Some(a),Some(b))=(unit(a),unit(b))else{return false;};
+    norm(cross(a,b))<=1e-6
+}
 pub(super) fn near(a:f64,b:f64,t:f64)->bool{a.is_finite()&&b.is_finite()&&(a-b).abs()<=t}
 pub(super) fn plane(g:&BrepAag,id:TopologyId)->Option<Plane>{
     match g.nodes().get(&id)?.analytic?{AnalyticSurface::Plane{origin,normal}=>Some(Plane{origin,normal}),_=>None}
@@ -63,6 +66,7 @@ fn wire_contains(b:&BRepTopology,g:&BrepAag,face:TopologyId,edge:TopologyId,role
 pub(super) fn exact_inner(b:&BRepTopology,g:&BrepAag,face:TopologyId,edges:&[TopologyId])->bool{
     let Some(f)=g.face(b,face)else{return false;};
     let wanted:BTreeSet<_>=edges.iter().copied().collect();
+    if wanted.is_empty()||wanted.len()!=edges.len(){return false;}
     f.wires.iter().enumerate().any(|(i,id)|f.wire_roles.get(i)==Some(&WireRole::Inner)&&
         g.wire(b,*id).is_some_and(|w|w.is_closed&&w.edges.len()==edges.len()&&w.edges.iter().copied().collect::<BTreeSet<_>>()==wanted))
 }
