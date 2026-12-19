@@ -225,6 +225,12 @@ mod tests{
         assert!(assemble_links(&s,&l).is_empty());
     }
     #[test]
+    fn rejects_mixed_material_side(){
+        let (mut s,l)=fixture();
+        s[2].side=Side::Internal;
+        assert!(assemble_links(&s,&l).is_empty());
+    }
+    #[test]
     fn reverse_axis_and_round_root_are_preserved(){
         let (mut s,mut l)=fixture();
         s[1].shape=Shape::Round{root:3.0,minor:1.0};s[1].radii=[4.0;2];s[2].radii=[4.0;2];
