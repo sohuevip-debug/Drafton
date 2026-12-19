@@ -107,8 +107,8 @@ fn rectangular_through_hole_thin_wall(){
 fn cylinder_fixture(include_caps:bool)->Fixture{
     let mut f=Fixture::new();let tau=std::f64::consts::TAU;let radius=2.;let h=3.;
     let a=f.vertex([radius,0.,0.]);let b=f.vertex([radius,0.,h]);
-    let e0=f.edge(vec![a],CurveGeometry::Circle{center:Point3([0.,0.,0.]),axis:Direction3([0.,0.,1.]),radius},tau,true);
-    let e1=f.edge(vec![b],CurveGeometry::Circle{center:Point3([0.,0.,h]),axis:Direction3([0.,0.,1.]),radius},tau,true);
+    let e0=f.edge(vec![a],CurveGeometry::Circle{center:Point3([0.,0.,0.]),axis:Direction3([0.,0.,1.]),radius,ref_dir:Some(Direction3([1.,0.,0.]))},tau,true);
+    let e1=f.edge(vec![b],CurveGeometry::Circle{center:Point3([0.,0.,h]),axis:Direction3([0.,0.,1.]),radius,ref_dir:Some(Direction3([1.,0.,0.]))},tau,true);
     let e2=f.edge(vec![a,b],CurveGeometry::Line{origin:Point3([radius,0.,0.]),direction:Direction3([0.,0.,1.])},h,false);
     let frame=ParameterFrame3{x:Direction3([1.,0.,0.]),z:Direction3([0.,0.,1.])};
     f.frames.curves.insert(e0,frame);f.frames.curves.insert(e1,frame);
