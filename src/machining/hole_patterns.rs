@@ -130,7 +130,7 @@ fn coordinates(values:&[f64],tol:f64)->Option<(Vec<usize>,usize,f64)>{
     Some((indices,levels.len(),pitch))
 }
 fn layout(points:&[[f64;3]],normal:[f64;3],diameter:f64,tol:f64)->Option<Layout>{
-    let n=points.len();if n<3||n>128||!tol.is_finite()||tol<=0.0{return None;}
+    let n=points.len();if n<3||n>128||!tol.is_finite()||tol<=0.0||!diameter.is_finite()||diameter<=0.0{return None;}
     let normal=unit(normal)?;
     let origin=points[0];let p:Vec<_>=points.iter().map(|&x|sub(x,origin)).collect();
     if p.iter().any(|&x|x.iter().any(|v|!v.is_finite())||dot(x,normal).abs()>tol){return None;}
