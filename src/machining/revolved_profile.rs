@@ -67,7 +67,7 @@ fn rim_matches(brep:&BRepTopology,g:&BrepAag,id:TopologyId,s:&Stage,end:usize)->
         ((edge.range.end-edge.range.start).abs()-std::f64::consts::TAU).abs()<=1.0e-6
 }
 fn compatible(a:&Stage,e:usize,b:&Stage,f:usize,shoulder:bool)->bool{
-    if e>1||f>1||a.face==b.face||a.side!=b.side||
+    if !valid(a)||!valid(b)||e>1||f>1||a.face==b.face||a.side!=b.side||
         a.terminal[e]!=Terminal::Unknown||b.terminal[f]!=Terminal::Unknown{return false;}
     let (Some(x),Some(y))=(axis(a),axis(b))else{return false;};
     let t=a.tolerance.max(b.tolerance)*4.0;
