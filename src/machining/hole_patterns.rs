@@ -52,12 +52,12 @@ fn mouth(brep:&BRepTopology,g:&BrepAag,face:TopologyId,center:[f64;3],axis:[f64;
         // Explicit inner wire on the mouth plane: disk caps and outer rims
         // cannot serve as entrances. Native open-end evidence is also required.
         let Some(f)=g.face(brep,host)else{continue;};
-        let mut inner=false;
+        let mut inner=0usize;
         for (i,w) in f.wires.iter().enumerate(){
             if f.wire_roles.get(i)!=Some(&cad_ir::topology::WireRole::Inner){continue;}
-            if g.wire(brep,*w).is_some_and(|w|w.is_closed&&w.edges.as_slice()==[e.id]){inner=true;}
+            if g.wire(brep,*w).is_some_and(|w|w.is_closed&&w.edges.as_slice()==[e.id]){inner+=1;}
         }
-        if inner{result.push((host,normal));}
+        if inner==1{result.push((host,normal));}
     }
     if result.len()==1{result.pop()}else{None}
 }
