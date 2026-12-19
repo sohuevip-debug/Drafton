@@ -171,6 +171,7 @@ fn assemble_links(stages:&[Stage],links:&[(End,End,Joint)])->Vec<Profile>{
             let Some(d)=unit(sub(finish,origin))else{continue;};
             let length=norm(sub(finish,origin));
             let tolerance=order.iter().map(|&(j,_)|stages[j].tolerance*4.0).fold(0.0_f64,f64::max);
+            if !length.is_finite()||!tolerance.is_finite()||length<=tolerance{continue;}
             let mut prior=0.0;let mut lo=f64::INFINITY;let mut hi=0.0_f64;let mut ok=true;
             for &(j,e) in &order{
                 let s=&stages[j];let a=sub(s.ends[e],origin);let b=sub(s.ends[1-e],origin);
