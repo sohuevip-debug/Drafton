@@ -106,6 +106,7 @@ pub struct EdgeAttribute {
     pub degenerate:bool,
     pub topology:EdgeTopology,
     pub uses:BTreeMap<TopologyId,usize>,
+    #[allow(dead_code)] // Retained edge evidence for downstream consumers.
     pub tolerance:f64,
     pub closed:bool,
     pub curve:CurveKind,
