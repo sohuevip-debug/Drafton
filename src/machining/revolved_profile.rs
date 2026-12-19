@@ -172,16 +172,16 @@ fn assemble_links(stages:&[Stage],links:&[(End,End,Joint)])->Vec<Profile>{
             let length=norm(sub(finish,origin));
             let tolerance=order.iter().map(|&(j,_)|stages[j].tolerance*4.0).fold(0.0_f64,f64::max);
             if !length.is_finite()||!tolerance.is_finite()||length<=tolerance{continue;}
-            let mut prior=0.0;let mut lo=f64::INFINITY;let mut hi=0.0_f64;let mut ok=true;
+            let mut prior=0.0;let mut prior_tol=0.0_f64;let mut lo=f64::INFINITY;let mut hi=0.0_f64;let mut ok=true;
             for &(j,e) in &order{
                 let s=&stages[j];let a=sub(s.ends[e],origin);let b=sub(s.ends[1-e],origin);
                 let za=dot(a,d);let zb=dot(b,d);
                 let radial=|v:[f64;3],z:f64|norm(std::array::from_fn(|i|v[i]-d[i]*z));
                 // Global axis and interval checks prevent incremental drift.
                 let local_tolerance=s.tolerance*4.0;
-                if (za-prior).abs()>tolerance||zb-za<=local_tolerance||radial(a,za)>local_tolerance||radial(b,zb)>local_tolerance||
+                if (za-prior).abs()>local_tolerance.max(prior_tol)||zb-za<=local_tolerance||radial(a,za)>local_tolerance||radial(b,zb)>local_tolerance||
                     (dot(axis(s).unwrap(),d).abs()-1.0).abs()>1.0e-8{ok=false;break;}
-                prior=zb;
+                prior=zb;prior_tol=local_tolerance;
                 for r in s.radii.into_iter().chain(match s.shape{Shape::Round{root,..}=>Some(root),_=>None}){
                     lo=lo.min(r);hi=hi.max(r);
                 }
