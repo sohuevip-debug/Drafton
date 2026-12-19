@@ -532,6 +532,15 @@ fn island_pocket_records(b:&BRepTopology,g:&BrepAag,polygons:&[SupportingEvidenc
 // though it is not a disk. Each inner loop must be an actual full circle
 // opening onto an independently sampled inward cylinder, not a capped island.
 // Exact circle-to-segment distance; no polygonal approximation of the rim.
+#[cfg(test)]
+#[test]
+fn circular_opening_clearance_rejects_tangent_and_enclosed_centers(){
+    let p=[[0.,0.],[4.,0.],[4.,4.],[0.,4.]];
+    assert!(circle_clear_polygon([6.,2.],1.,&p,1e-7));
+    assert!(!circle_clear_polygon([5.,2.],1.,&p,1e-7));
+    assert!(!circle_clear_polygon([2.,2.],0.5,&p,1e-7));
+    assert!(!circle_clear_polygon([6.,2.],f64::NAN,&p,1e-7));
+}
 fn circle_clear_polygon(c:[f64;2],r:f64,p:&[[f64;2]],t:f64)->bool{
     if p.len()<3||!r.is_finite()||r<=0.0||!t.is_finite()||t<=0.0||c.iter().chain(p.iter().flatten()).any(|v|!v.is_finite())||inside_chart(c,p){return false;}
     (0..p.len()).all(|i|{
