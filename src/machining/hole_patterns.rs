@@ -109,6 +109,7 @@ fn evenly_spaced(mut values:Vec<f64>,tol:f64)->Option<f64>{
     values.iter().enumerate().all(|(i,v)|(*v-values[0]-pitch*i as f64).abs()<=tol).then_some(pitch)
 }
 fn coordinates(values:&[f64],tol:f64)->Option<(Vec<usize>,usize,f64)>{
+    if !tol.is_finite()||tol<=0.0||values.iter().any(|v|!v.is_finite()){return None;}
     let mut ordered=values.to_vec();ordered.sort_by(f64::total_cmp);
     let mut levels=Vec::<f64>::new();
     for x in ordered{if levels.last().is_none_or(|v|(x-v).abs()>tol){levels.push(x);}}
