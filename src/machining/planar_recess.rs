@@ -425,7 +425,7 @@ fn inside_chart(p:[f64;2],poly:&[[f64;2]])->bool{
     inside
 }
 fn charts_disjoint(a:&[[f64;2]],b:&[[f64;2]],t:f64)->bool{
-    if a.len()<3||b.len()<3||!t.is_finite()||t<=0.0||a.iter().chain(b).flatten().any(|v|!v.is_finite())||inside_chart(a[0],b)||inside_chart(b[0],a){return false;}
+    if a.len()<3||b.len()<3||!t.is_finite()||t<=0.0||a.iter().chain(b).flatten().any(|v|!v.is_finite()){return false;}
     (0..a.len()).all(|i|(0..b.len()).all(|j|crate::topology::aag_fold::segment_clear(
         a[i],a[(i+1)%a.len()],b[j],b[(j+1)%b.len()],t)))
 }
