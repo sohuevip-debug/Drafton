@@ -57,6 +57,12 @@ pub(crate) fn requirement_inventory(
     policy.references=true;
     let input=quiddity::dimensioning::Input::from_recognition(part,Vec::new(),policy)?;
     let (required,conveyed)=quiddity::dimensioning::plan(&input);
+    // Native PartFrame is the authority for planner-local -> source-part mm.
+    let source_point=|point:[f64;3]|->Result<[f64;3],String>{
+        let world=input.frame.to_world(point);
+        if world.iter().any(|v|!v.is_finite()){return Err("尺寸坐标转换结果无效".into());}
+        Ok(world)
+    };
     if required.iter().any(|r|!r.nominal.is_finite()||r.count==0){
         return Err("Quiddity 原版尺寸规划返回无效数值或计数".into());
     }
@@ -135,7 +141,7 @@ pub(crate) fn requirement_inventory(
                 },
                 Anchor::AxisPoint{point,faces}=>{
                     if point.iter().any(|v|!v.is_finite()){return Err("深度轴线端点无效".into());}
-                    serde_json::json!({"kind":"axis_point","point_planner_frame":point,"binding":bind_faces(faces)?})
+                    serde_json::json!({"kind":"axis_point","point_planner_frame":point,"point_source_mm":source_point(*point)?,"binding":bind_faces(faces)?})
                 },
                 _=>return Err("未知原生深度端点类型".into()),
             };
@@ -177,7 +183,7 @@ pub(crate) fn requirement_inventory(
     let mut pattern_origins=Vec::new();
     for support in quiddity::dimensioning::pattern_origins(&input) {
         pattern_origins.push(serde_json::json!({"feature":support.feature,
-            "point_planner_frame":support.at,"binding":bind_faces(&support.faces)?}));
+            "point_planner_frame":support.at,"point_source_mm":source_point(support.at)?,"binding":bind_faces(&support.faces)?}));
     }
     let mut requirement_links=Vec::with_capacity(required.len());
     for requirement in &required {
@@ -185,7 +191,8 @@ pub(crate) fn requirement_inventory(
         let links=match &requirement.kind {
             Kind::Location{from,to,..}=>serde_json::json!({
                 "from":bind_faces(&from.faces)?,"to":bind_faces(&to.faces)?,
-                "from_feature":from.feature,"to_feature":to.feature
+                "from_feature":from.feature,"to_feature":to.feature,
+                "from_source_mm":source_point(from.at)?,"to_source_mm":source_point(to.at)?
             }),
             Kind::Size{feature,..}=>{
                 // Match the planner's own stable feature identity, not its spelling.
