@@ -112,12 +112,47 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
         (a,b)=>return json!({"status":"failed","haecceity_error":a.err(),"occt_error":b.err(),
             "haecceity_ms":upstream_ms,"occt_ms":occt_ms}),
     };
-    let rows:Vec<_>=upstream.iter().zip(occt.iter()).map(|((v,a),(_,b))|{
+    // Match by camera rather than iteration position. Segmentation can differ
+    // legitimately; compare source/visibility and class sets without claiming GT.
+    if upstream.len()!=views.len() || occt.len()!=views.len() ||
+        views.iter().any(|v| upstream.iter().filter(|(k,_)|k==v).count()!=1 ||
+            occt.iter().filter(|(k,_)|k==v).count()!=1) {
+        return json!({"status":"failed","error":"missing or duplicate HLR camera"});
+    }
+    let rows:Vec<_>=views.iter().map(|v|{
+        let a=&upstream.iter().find(|(k,_)|k==v).unwrap().1;
+        let b=&occt.iter().find(|(k,_)|k==v).unwrap().1;
         let a_keys:BTreeSet<_>=a.iter().map(|c|(c.source,c.visible)).collect();
         let b_keys:BTreeSet<_>=b.iter().map(|c|(c.source,c.visible)).collect();
-        json!({"view":v.label(),"haecceity":stats(a),"occt":stats(b),
+        let a_class:BTreeSet<_>=a.iter().map(|c|(c.source,c.visible,format!("{:?}",c.class))).collect();
+        let b_class:BTreeSet<_>=b.iter().map(|c|(c.source,c.visible,format!("{:?}",c.class))).collect();
+        let a_stats=stats(a); let b_stats=stats(b);
+        let bounds_delta=(|| {
+            let mut delta=0.0_f64;
+            for end in 0..2 { for axis in 0..2 {
+                let x=a_stats["bounds_mm"][end][axis].as_f64()?;
+                let y=b_stats["bounds_mm"][end][axis].as_f64()?;
+                delta=delta.max((x-y).abs());
+            }}
+            Some(delta)
+        })();
+        let publication=crate::drawing_engine::preserve_native_curves(a,*v);
+        let publication_pass=publication.as_ref().is_ok_and(|(curves,_)|
+            curves.len()==a.len() && curves.iter().zip(a).all(|(mapped,raw)|
+                mapped.source_segments.as_slice()==[raw.id] && mapped.points==raw.points &&
+                mapped.line_class.is_hidden()==!raw.visible &&
+                mapped.exact.is_some()==raw.exact.is_some()));
+        json!({"view":v.label(),"haecceity":a_stats,"occt":b_stats,
+            "native_publication_preserved":publication_pass,
+            "native_publication_error":publication.err(),
+            "source_visibility_agreement":a_keys==b_keys,
+            "source_class_agreement":a_class==b_class,
+            "matched_source_visibility_count":a_keys.intersection(&b_keys).count(),
+            "max_absolute_bounds_delta_mm":bounds_delta,
             "haecceity_only_source_visibility":a_keys.difference(&b_keys).map(|v|format!("{v:?}")).collect::<Vec<_>>(),
-            "occt_only_source_visibility":b_keys.difference(&a_keys).map(|v|format!("{v:?}")).collect::<Vec<_>>()})
+            "occt_only_source_visibility":b_keys.difference(&a_keys).map(|v|format!("{v:?}")).collect::<Vec<_>>(),
+            "haecceity_only_source_class":a_class.difference(&b_class).map(|v|format!("{v:?}")).collect::<Vec<_>>(),
+            "occt_only_source_class":b_class.difference(&a_class).map(|v|format!("{v:?}")).collect::<Vec<_>>()})
     }).collect();
     // Deterministic midpoint cut in source coordinates, if source vertices span Y.
     let mut lo=f64::INFINITY;let mut hi=f64::NEG_INFINITY;
@@ -127,11 +162,21 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
         let section=match mapped{Some(m)=>crate::upstream_hlr::project_part_section(&m.brep,&m.part,1.0,ProjectionView::Front,origin,normal),
             None=>crate::upstream_hlr::project_section(brep,scale,ProjectionView::Front,origin,normal,frames)};
         match section {
-            Ok((curves,contours))=>json!({"status":"available","projection":stats(&curves),"contour_count":contours.len()}),
+            Ok((curves,contours)) if !curves.is_empty() && !contours.is_empty() => {
+                match crate::drawing_engine::preserve_native_curves(&curves,ProjectionView::Front) {
+                    Ok((published,_))=>json!({"status":"available","projection":stats(&curves),
+                        "contour_count":contours.len(),"native_publication_count":published.len()}),
+                    Err(e)=>json!({"status":"failed","error":e}),
+                }
+            }
+            Ok(_)=>json!({"status":"failed","error":"empty section projection or contour set"}),
             Err(e)=>json!({"status":"failed","error":e}),
         }
     } else {json!({"status":"unavailable","reason":"no finite Y span"})};
     json!({"status":"compared","haecceity_ms":upstream_ms,"occt_ms":occt_ms,
+        "native_publication_preserved":rows.iter().all(|r|r["native_publication_preserved"]==true),
+        "all_source_visibility_agreement":rows.iter().all(|r|r["source_visibility_agreement"]==true),
+        "all_source_class_agreement":rows.iter().all(|r|r["source_class_agreement"]==true),
         "views":rows,"section":section,"accuracy_pass":null})
 }
 
@@ -367,6 +412,8 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
     let (mut total, mut passed, mut native_verified, mut native_adjacency) = (0usize, 0usize, 0usize, 0usize);
     let mut failed_cases = 0usize;
     let mut hlr_compared=0usize;
+    let mut hlr_preserved=0usize;
+    let mut hlr_source_agreement=0usize;
     let (mut recognized,mut recognized_topology,mut step_total,mut step_placement_verified,mut step_recognized)=(0usize,0usize,0usize,0usize,0usize);
     let mut failed_recognition_cases=0usize;
     for (case_id, path) in jobs {
@@ -377,6 +424,8 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
                 if !structure_pass { failed_cases += 1; }
                 total += rows.len();
                 hlr_compared += rows.iter().filter(|row|row["hlr_comparison"]["status"]=="compared" && row["hlr_comparison"]["section"]["status"]=="available").count();
+                hlr_preserved += rows.iter().filter(|r|r["hlr_comparison"]["native_publication_preserved"]==true).count();
+                hlr_source_agreement += rows.iter().filter(|r|r["hlr_comparison"]["all_source_visibility_agreement"]==true).count();
                 passed += rows.iter().filter(|row| row["structure_pass"].as_bool() == Some(true)).count();
                 native_verified += rows.iter().filter(|row| row["native_identity_verified"].as_bool() == Some(true)).count();
                 native_adjacency += rows.iter().filter(|row| row["native_adjacency_complete"].as_bool() == Some(true)).count();
@@ -420,6 +469,10 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
         "all_recognition_complete":total>0&&failed_recognition_cases==0&&recognized==total&&recognized_topology==total,
         "hlr_comparison_requested":compare_projection,"hlr_and_section_available":hlr_compared,
         "all_hlr_available":compare_projection && total>0 && failed_cases==0 && hlr_compared==total,
+        "hlr_native_publication_preserved":hlr_preserved,
+        "hlr_source_visibility_agreement":hlr_source_agreement,
+        "all_hlr_native_publication_preserved":compare_projection && total>0 && failed_cases==0 && hlr_preserved==total,
+        "occt_hlr_removal_ready":false,
         "failure_coverage":if total>0 {(total.saturating_sub(passed)) as f64/total as f64} else {1.0},
         "all_structure_pass":total>0 && failed_cases==0 && passed==total,
         "all_native_adjacency_complete":total>0 && failed_cases==0 && native_adjacency==total,
@@ -427,6 +480,6 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(&mut file, &result).map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
-    if failed_cases == 0 && failed_recognition_cases==0 && passed == total && native_adjacency == total && total > 0 && (!compare_projection || hlr_compared==total) { Ok(()) }
+    if failed_cases == 0 && failed_recognition_cases==0 && passed == total && native_adjacency == total && total > 0 && (!compare_projection || (hlr_compared==total && hlr_preserved==total)) { Ok(()) }
     else { Err("AAG structure, recognition, native evidence or requested HLR comparison incomplete; inspect audit JSON".into()) }
 }

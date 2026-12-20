@@ -306,6 +306,44 @@ fn source_ids(source: ProjectionSource) -> Vec<TopologyId> {
     }
 }
 
+/// Publish original Haecceity visibility intervals without applying OCCT cleanup.
+/// Coincident curves may refer to distinct faces/edges or visibility intervals.
+/// Preserve all original samples, exact curves, classes and typed segment IDs.
+pub fn preserve_native_curves(
+    curves: &[BRepProjectedCurve],
+    view: ProjectionView,
+) -> Result<(Vec<DrawingCurve>, DrawingDiagnostics), String> {
+    let mut seen = BTreeSet::new();
+    let mut output = Vec::with_capacity(curves.len());
+    for curve in curves {
+        if curve.id.view != view || curve.id.source != curve.source
+            || curve.id.segment_index != curve.segment_index
+            || !seen.insert(curve.id) {
+            return Err(format!("Invalid or duplicate Haecceity projection ID: {:?}", curve.id));
+        }
+        if curve.points.len() < 2 || curve.points.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(format!("Invalid Haecceity projection points: {:?}", curve.id));
+        }
+        output.push(DrawingCurve {
+            source: curve.source,
+            source_topology_ids: source_ids(curve.source),
+            source_entities: vec![curve.source],
+            view,
+            line_class: classify(curve),
+            points: curve.points.clone(),
+            exact: curve.exact.clone(),
+            source_segments: vec![curve.id],
+            original_segment_count: 1,
+        });
+    }
+    let diagnostics = DrawingDiagnostics {
+        input_curves: curves.len(),
+        output_curves: output.len(),
+        ..Default::default()
+    };
+    Ok((output, diagnostics))
+}
+
 /// Native solid dihedrals and conservative shell G1 classification, in HLR edge order.
 pub fn classify_occt_adjacencies(
     solids: &[cadrum::Solid],
@@ -811,6 +849,37 @@ mod tests {
             source_segments: Vec::new(),
             original_segment_count: 1,
         }
+    }
+
+    #[test]
+    fn haecceity_publication_preserves_short_coincident_and_hidden_intervals() {
+        let make = |source, segment_index, visible, points: Vec<[f64; 2]>| BRepProjectedCurve {
+            id: ProjectionCurveId { view: ProjectionView::Front, source, segment_index },
+            source, segment_index, visible, class: ProjectionCurveClass::Sharp,
+            exact: Some(Exact::Line(points[0], points[1])), points,
+        };
+        let edge = ProjectionSource::Edge(TopologyId(42));
+        let face = ProjectionSource::Face(TopologyId(42));
+        let points = vec![[0.0, 0.0], [0.0000001, 0.0]];
+        let raw = vec![
+            make(edge, 0, true, points.clone()),
+            make(face, 0, true, points.clone()),
+            make(edge, 1, false, points),
+        ];
+        let (out, diag) = preserve_native_curves(&raw, ProjectionView::Front).unwrap();
+        assert_eq!(out.len(), raw.len());
+        assert_eq!(diag.removed_duplicates + diag.removed_degenerate + diag.snapped_endpoints, 0);
+        for (input, mapped) in raw.iter().zip(&out) {
+            assert_eq!(mapped.points, input.points);
+            assert_eq!(mapped.source_entities, vec![input.source]);
+            assert_eq!(mapped.source_segments, vec![input.id]);
+            assert_eq!(mapped.line_class.is_hidden(), !input.visible);
+            let exact = mapped.exact.as_ref().unwrap();
+            assert_eq!(exact.at(0.0), input.points[0]);
+            assert_eq!(exact.at(1.0), input.points[1]);
+        }
+        assert!(preserve_native_curves(&[raw[0].clone(), raw[0].clone()], ProjectionView::Front).is_err());
+        assert!(preserve_native_curves(&raw, ProjectionView::Top).is_err());
     }
 
     #[test]

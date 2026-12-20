@@ -140,12 +140,15 @@ fn project_geometry_views(
     match result {
         Ok(projected) => projected.into_iter()
             .map(|(view, curves)| {
-                let (cleaned, mut drawing_diagnostics) = match drawing_engine::clean_curves(
-                    curves.clone(), view, DrawingTolerance::default(),
-                ) {
+                let publication = if backend == "Haecceity" {
+                    drawing_engine::preserve_native_curves(&curves, view)
+                } else {
+                    drawing_engine::clean_curves(curves.clone(), view, DrawingTolerance::default())
+                };
+                let (cleaned, mut drawing_diagnostics) = match publication {
                     Ok(result) => result,
                     Err(error) => {
-                        diagnostics.push(format!("Geometry {} / {}：投影曲线清理失败：{error}", geometry_id.0, view.label()));
+                        diagnostics.push(format!("Geometry {} / {}：投影曲线发布失败：{error}", geometry_id.0, view.label()));
                         (Vec::new(), drawing_engine::DrawingDiagnostics::default())
                     }
                 };
@@ -2182,7 +2185,7 @@ impl MyCadApp {
                 if contours.is_empty(){return Err("原版 Haecceity 没有返回剖切轮廓；请调整局部坐标偏移".into());}
                 let contour_points=upstream_hlr::section_view_points(view,&contours)?;
                 let section=drawing_engine::prepare_section_contours(contour_points,DrawingTolerance::default().endpoint_mm)?;
-                let (curves,mut diagnostics)=drawing_engine::clean_curves(curves,view,DrawingTolerance::default())?;
+                let (curves,mut diagnostics)=drawing_engine::preserve_native_curves(&curves,view)?;
                 diagnostics.messages.push(format!("HLR backend: Haecceity; section contours: {}",contours.len()));
                 let drawing=DrawingView{view:Some(view),curves,diagnostics,..Default::default()};
                 let input=[SheetInput{view,drawing:&drawing,annotations:&[],backend:"Haecceity",section:Some(&section)}];
