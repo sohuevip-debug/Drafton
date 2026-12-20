@@ -230,6 +230,13 @@ pub(crate) struct NativeCenterline {
     pitch_circle:bool,
 }
 
+pub(crate) fn centerline_report(marks:&[NativeCenterline])->serde_json::Value{
+    serde_json::json!({"status":"native_bound_sheet_decoration_only","count":marks.len(),
+        "marks":marks.iter().map(|m|serde_json::json!({"source_id":m.id,"view":m.view.label(),
+            "kind":if m.pitch_circle{"pitch_circle"}else{"cross"},"face_topology_ids":m.face_ids,
+            "rim_edge_topology_ids":m.rim_ids,"centre_mm":m.centre,"radius_mm":m.radius})).collect::<Vec<_>>()})
+}
+
 /// A sheet decoration, not a new recognised feature or physical projected
 /// edge. Only a complete, visible, exact HLR circle on the already-bound
 /// native stage qualifies. Never fit a circle to points or search other faces.
@@ -610,7 +617,8 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
         }
         for mark in centerlines.iter().filter(|m|m.view==input.view){
             if input.backend!="Haecceity"||mark.rim_ids.is_empty()||!mark.rim_ids.iter().all(|&id|input.drawing.curves.iter().any(|c|
-                c.source==ProjectionSource::Edge(cad_ir::topology::TopologyId(id))&&visible(c.line_class,options)&&c.exact.is_some())){
+                c.source==ProjectionSource::Edge(cad_ir::topology::TopologyId(id))&&!c.line_class.is_hidden()&&c.exact.is_some()&&
+                    (mark.pitch_circle||crate::drawing_requirements::projection_row(c).ok().is_some_and(|row|circular_rim(&row,input.view,mark.centre,mark.radius)==Some(id))))){
                 return Err("中心线缺少当前原版投影边".into());
             }
             for p in [[mark.centre[0]-mark.radius,mark.centre[1]-mark.radius],[mark.centre[0]+mark.radius,mark.centre[1]+mark.radius]]{b.include(mapped(input.view,p))?;}
@@ -763,6 +771,25 @@ mod tests {
             view:kind,line_class:DrawingLineClass::VisibleSharp,points:vec![[0.,0.],[20.,10.]],exact:None,source_segments:vec![],original_segment_count:1};
         let mut hidden=curve.clone();hidden.line_class=DrawingLineClass::HiddenSharp;
         DrawingView{view:Some(kind),curves:vec![curve,hidden],..Default::default()}
+    }
+    #[test]
+    fn centre_mark_keeps_native_stage_and_global_projection_identity(){
+        let view=ProjectionView::Top;
+        let (toward,up)=view.camera();
+        let centre=quiddity::kernel::hlr::View::new(toward,up).unwrap().map([0.,0.,0.]);
+        let row=serde_json::json!({"view":view.label(),"source_kind":"edge","hidden":false,"topology_id":17,
+            "exact":{"type":"conic","centre":centre,"radii":[3.,3.],"t0":0.,"t1":std::f64::consts::TAU}});
+        let site=serde_json::json!({"axis_point_mm":[0.,0.,0.],"axis_direction":toward,"axis_radius_mm":3.,"site_face_topology_id":8});
+        let binding=serde_json::json!({"face_topology_ids":[8],"boundary_edge_topology_ids":[17],"projection_candidates":[row.clone()]});
+        let mark=centre_mark("native-bore",view,&site,&binding,&[row.clone()]).unwrap();
+        assert_eq!(mark.face_ids,vec![8]);
+        assert_eq!(mark.rim_ids,vec![17]);
+        assert_eq!(centerline_report(&[mark])["count"],1);
+        assert!(centre_mark("native-bore",view,&site,&binding,&[]).is_none());
+        let mut stale=binding.clone();stale["face_topology_ids"]=serde_json::json!([9]);
+        assert!(centre_mark("native-bore",view,&site,&stale,&[row.clone()]).is_none());
+        stale=binding;stale["boundary_edge_topology_ids"]=serde_json::json!([18]);
+        assert!(centre_mark("native-bore",view,&site,&stale,&[row]).is_none());
     }
     #[test]
     fn centre_mark_requires_native_full_visible_rim(){

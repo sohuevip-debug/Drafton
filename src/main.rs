@@ -2176,7 +2176,7 @@ impl MyCadApp {
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-native-drawing-plan".into()).spawn(move||{
             let result=(||->Result<String,String>{
-                let (inventory,required,conveyed)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
+                let (mut inventory,required,conveyed)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
                     |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry_id))?;
                 drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
                 let mut native=if options.annotations{drawing_sheet::native_dimensions(&inventory)?}else{Vec::new()};
@@ -2186,6 +2186,7 @@ impl MyCadApp {
                 let inputs:Vec<_>=projection_views.iter().map(|p|SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend:"Haecceity",section:None}).collect();
                 let centerlines=if options.centerlines{drawing_sheet::native_centerlines(&inventory)?}else{Vec::new()};
                 let centerline_count=centerlines.len();
+                if options.centerlines{inventory["native_centerline_report"]=drawing_sheet::centerline_report(&centerlines);}
                 let svg=drawing_sheet::export_svg_with_native_centerlines(&inputs,&options,&title,None,&native,&centerlines)?;
                 let svg=drawing_sheet::attach_native_dimension_plan(svg,&inventory,geometry_id.0)?;
                 std::fs::write(&path,svg).map_err(|e|format!("写入 SVG 失败：{e}"))?;

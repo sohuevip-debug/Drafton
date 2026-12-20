@@ -139,6 +139,7 @@ fn requirement_inventory_impl(
     let recognition=quiddity::correspondence::recognise(part);
     let input=quiddity::dimensioning::Input::from_recognition_with(part,&recognition,Vec::new(),policy)?;
     let records=quiddity::recognition::document(&recognition,part.faces.len());
+    if records.complete==Some(false){return Err("Quiddity 原版识别未完整完成；拒绝自动尺寸及中心标记，可单独导出投影".into());}
     let (required,conveyed)=quiddity::dimensioning::plan(&input);
     // Native PartFrame is the authority for planner-local -> source-part mm.
     let source_point=|point:[f64;3]|->Result<[f64;3],String>{
