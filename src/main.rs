@@ -4066,22 +4066,20 @@ impl MyCadApp {
             _ => feature.related_entity_ids.clone(),
         };
         let face_ids = self.resolve_highlight_triangles(model_index, geometry_id, source_faces);
-        let linked_feature = self.feature_results.iter().position(|item| {
+        let mut linked_features = self.feature_results.iter().enumerate().filter(|(_, item)| {
             item.model_index == model_index
                 && item.geometry_id == geometry_id
-                && (
-                    item.feature.defining_faces.contains(&feature.entity_id)
-                    || item.feature.constituent_faces.contains(&feature.entity_id)
-                    || item.feature.host_faces.contains(&feature.entity_id)
-                    || item.feature.instance_face_groups.iter().any(|group| group.contains(&feature.entity_id))
-                    || item.feature.defining_edges.contains(&feature.entity_id)
-                    || item.feature.boundary_edges.contains(&feature.entity_id)
-                    || feature.related_entity_ids.iter().any(|related| {
-                        item.feature.defining_faces.contains(related)
-                            || item.feature.constituent_faces.contains(related)
-                    })
-                )
+                && match feature.entity_kind {
+                    "Face" => item.feature.defining_faces.contains(&feature.entity_id)
+                        || item.feature.constituent_faces.contains(&feature.entity_id)
+                        || item.feature.instance_face_groups.iter().any(|group| group.contains(&feature.entity_id)),
+                    "Edge" => item.feature.defining_edges.contains(&feature.entity_id)
+                        || item.feature.boundary_edges.contains(&feature.entity_id),
+                    _ => false,
+                }
         });
+        let linked_feature = linked_features.next().map(|(index, _)| index);
+        let linked_feature = if linked_features.next().is_none() { linked_feature } else { None };
 
         self.selected_model = Some(model_index);
         self.selected_face = None;
@@ -4197,25 +4195,32 @@ impl MyCadApp {
                 .unwrap_or_default(),
         };
         let face_ids = self.resolve_highlight_triangles(model_index, geometry_id, source_faces);
-        let linked_feature = self.feature_results.iter().position(|item| {
+        let mut linked_features = self.feature_results.iter().enumerate().filter(|(_, item)| {
             item.model_index == model_index
                 && item.geometry_id == geometry_id
                 && (
                     match source{
                         ProjectionSource::Face(id)=>item.feature.defining_faces.contains(&id)
-                            ||item.feature.constituent_faces.contains(&id)||item.feature.host_faces.contains(&id)
+                            ||item.feature.constituent_faces.contains(&id)
                             ||item.feature.instance_face_groups.iter().any(|group|group.contains(&id)),
                         ProjectionSource::Edge(id)=>item.feature.defining_edges.contains(&id)||item.feature.boundary_edges.contains(&id),
                     }
                 )
         });
+        let linked_feature = linked_features.next().map(|(index, _)| index);
+        let additional_matches = linked_features.count();
+        let linked_count = (if linked_feature.is_some() { 1 } else { 0 }) + additional_matches;
+        let linked_feature = if linked_count == 1 { linked_feature } else { None };
         self.selected_model = Some(model_index);
         self.selected_face = None;
         self.selected_edge = None;
         self.selected_feature_result = linked_feature;
         self.active_feature_category = linked_feature
             .and_then(|index| self.feature_results.get(index).map(|item| item.feature.category));
-        self.selected_topology_entity = Some((topology_index, source_id));
+        // The legacy property selection stores an untyped ID.
+        let source_kind = match source { ProjectionSource::Face(_) => "Face", ProjectionSource::Edge(_) => "Edge" };
+        let ambiguous_id = topology.topo_features.iter().any(|f| f.entity_id == source_id && f.entity_kind != source_kind);
+        self.selected_topology_entity = if ambiguous_id { None } else { Some((topology_index, source_id)) };
         self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
         self.feature_highlight_triangles.clear();
@@ -4247,7 +4252,7 @@ impl MyCadApp {
             model_name,
             match source { ProjectionSource::Edge(_) => "Edge", ProjectionSource::Face(_) => "Face" },
             source_id.0,
-            if linked_feature.is_some() { 1 } else { 0 },
+            linked_count,
             face_ids.len(),
             edge_ids.len(),
         );
