@@ -660,20 +660,28 @@ pub fn find_closed_loops(
     curves: &[DrawingCurve],
     endpoint_tolerance_mm: f64,
 ) -> Result<(Vec<Vec<usize>>, usize, usize), String> {
+    let raw_endpoints=curves.iter().map(|curve|{
+        if curve.line_class.is_hidden(){return None;}
+        Some((*curve.points.first()?,*curve.points.last()?))
+    }).collect::<Vec<_>>();
+    walk_endpoint_loops(&raw_endpoints,endpoint_tolerance_mm)
+}
+
+/// Shared EdgeWalker for drawing curves and original section contour fragments.
+/// No topology identifiers are invented for unlabelled section contours.
+fn walk_endpoint_loops(
+    raw_endpoints:&[Option<([f64;2],[f64;2])>],
+    endpoint_tolerance_mm:f64,
+)->Result<(Vec<Vec<usize>>,usize,usize),String>{
     if !endpoint_tolerance_mm.is_finite() || endpoint_tolerance_mm <= 0.0 {
         return Err("EdgeWalker 端点容差必须是有限正数。".into());
     }
     let mut adjacency = HashMap::<PointKey, Vec<usize>>::new();
-    let mut endpoints = vec![None; curves.len()];
-    for (index, curve) in curves.iter().enumerate() {
-        if curve.line_class.is_hidden() {
-            continue;
-        }
-        let (Some(first), Some(last)) = (curve.points.first(), curve.points.last()) else {
-            continue;
-        };
-        let a = point_key(*first, endpoint_tolerance_mm)?;
-        let b = point_key(*last, endpoint_tolerance_mm)?;
+    let mut endpoints = vec![None; raw_endpoints.len()];
+    for (index, endpoint) in raw_endpoints.iter().enumerate() {
+        let Some((first,last))=*endpoint else{continue;};
+        let a = point_key(first, endpoint_tolerance_mm)?;
+        let b = point_key(last, endpoint_tolerance_mm)?;
         endpoints[index] = Some((a, b));
         adjacency.entry(a).or_default().push(index);
         adjacency.entry(b).or_default().push(index);
@@ -737,6 +745,54 @@ pub fn find_closed_loops(
         }
     }
     Ok((loops, open_chains, branched_nodes))
+}
+
+/// Original section contours projected by Haecceity's own camera.
+/// Only certified complete closed loops may be used for even-odd hatching.
+#[derive(Clone, Debug)]
+pub(crate) struct SectionContours {
+    pub(crate) paths: Vec<Vec<[f64;2]>>,
+    pub(crate) closed_loops: Vec<Vec<[f64;2]>>,
+    pub(crate) hatch_refusal: Option<String>,
+}
+
+pub(crate) fn prepare_section_contours(
+    paths:Vec<Vec<[f64;2]>>, tolerance:f64,
+)->Result<SectionContours,String>{
+    if paths.is_empty() || paths.iter().any(|path| path.len()<2 || path.iter().flatten().any(|v|!v.is_finite())){
+        return Err("Haecceity 剖切轮廓为空或包含无效点".into());
+    }
+    let endpoints=paths.iter().map(|p|Some((p[0],p[p.len()-1]))).collect::<Vec<_>>();
+    let (groups,open,branches)=walk_endpoint_loops(&endpoints,tolerance)?;
+    if open>0||branches>0||groups.iter().map(Vec::len).sum::<usize>()!=paths.len(){
+        return Ok(SectionContours{paths,closed_loops:Vec::new(),hatch_refusal:Some(format!("轮廓闭环核验失败：开放链 {open}，分叉节点 {branches}"))});
+    }
+    let joined=(||->Result<Vec<Vec<[f64;2]>>,String>{
+        let mut loops=Vec::new();
+        for group in groups{
+            let mut chain=paths[group[0]].clone();
+            for &index in &group[1..]{
+                let next=&paths[index];
+                let last=*chain.last().ok_or("剖切轮廓为空")?;
+                let forward=distance(last,next[0])<=tolerance;
+                let reverse=distance(last,next[next.len()-1])<=tolerance;
+                match (forward,reverse){
+                    (true,false)=>chain.extend(next.iter().copied()),
+                    (false,true)=>chain.extend(next.iter().rev().copied()),
+                    _=>return Err("剖切轮廓连接不唯一或端点间隙超差".into()),
+                }
+            }
+            if chain.len()<3 || distance(chain[0],*chain.last().ok_or("剖切轮廓为空")?)>tolerance{
+                return Err("剖切轮廓未闭合，拒绝填充".into());
+            }
+            loops.push(chain);
+        }
+        Ok(loops)
+    })();
+    match joined{
+        Ok(closed_loops)=>Ok(SectionContours{paths,closed_loops,hatch_refusal:None}),
+        Err(error)=>Ok(SectionContours{paths,closed_loops:Vec::new(),hatch_refusal:Some(error)}),
+    }
 }
 
 #[cfg(test)]
@@ -1126,4 +1182,20 @@ mod tests {
         let tolerance = DrawingTolerance { endpoint_mm: 0.0, ..Default::default() };
         assert!(tolerance.validate().is_err());
     }
+    #[test]
+    fn section_hatch_only_accepts_all_closed_original_fragments(){
+        let outer=vec![vec![[0.,0.],[5.,0.]],vec![[5.,5.],[5.,0.]],vec![[5.,5.],[0.,5.]],vec![[0.,5.],[0.,0.]]];
+        let mut paths=outer.clone();
+        paths.push(vec![[1.,1.],[1.,2.],[2.,2.],[2.,1.],[1.,1.]]);
+        let cut=prepare_section_contours(paths,1e-5).unwrap();
+        assert_eq!(cut.closed_loops.len(),2);
+        assert!(cut.hatch_refusal.is_none());
+        let mut open=outer;
+        open.pop();
+        let cut=prepare_section_contours(open,1e-5).unwrap();
+        assert!(cut.hatch_refusal.is_some());
+        assert!(cut.closed_loops.is_empty());
+        assert_eq!(cut.paths.len(),3);
+    }
+
 }

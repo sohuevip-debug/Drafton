@@ -2,7 +2,7 @@
 //! evidence originate from the existing HLR/Quiddity pipelines.
 use std::fmt::Write;
 use quiddity::kernel::hlr::Exact;
-use crate::drawing_engine::{DrawingLineClass, DrawingView};
+use crate::drawing_engine::{DrawingLineClass, DrawingView, SectionContours};
 use crate::machining::legacy_quiddity::{DrawingAnnotationCandidate, DrawingAnnotationKind, ProjectionSource, ProjectionView};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,13 +48,16 @@ pub(crate) struct SheetOptions {
     pub(crate) annotation_text_mm: f64,
     pub(crate) annotations: bool,
     pub(crate) centerlines: bool,
+    pub(crate) hatch: bool,
+    pub(crate) hatch_spacing_mm: f64,
+    pub(crate) hatch_angle_deg: f64,
     pub(crate) allow_reference_backend: bool,
 }
 impl Default for SheetOptions {
     fn default() -> Self {
         Self {paper:Paper::A3,landscape:true,frame:true,title_block:true,drawing_number:String::new(),author:String::new(),
             scale:SheetScale::Auto,first_angle:true,isometric:true,hidden:true,smooth:false,outline_mm:0.5,thin_mm:0.25,
-            annotation_text_mm:3.5,annotations:true,centerlines:true,allow_reference_backend:false}
+            annotation_text_mm:3.5,annotations:true,centerlines:true,hatch:true,hatch_spacing_mm:3.,hatch_angle_deg:45.,allow_reference_backend:false}
     }
 }
 
@@ -63,6 +66,7 @@ pub(crate) struct SheetInput<'a> {
     pub(crate) drawing: &'a DrawingView,
     pub(crate) annotations: &'a [DrawingAnnotationCandidate],
     pub(crate) backend: &'a str,
+    pub(crate) section: Option<&'a SectionContours>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -178,6 +182,7 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
         options.thin_mm>options.outline_mm || options.outline_mm>2. || options.annotation_text_mm>10. {
         return Err("线宽或标注字高无效".into());
     }
+    if !options.hatch_spacing_mm.is_finite()||!(0.5..=20.).contains(&options.hatch_spacing_mm)||!options.hatch_angle_deg.is_finite(){return Err("剖面线间距或角度无效".into());}
     let mut ordered=Vec::new();
     if section_label.is_some(){
         if inputs.len()!=1{return Err("剖视图必须只包含一个原版剖切视图".into());}
@@ -206,6 +211,10 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
             if !visible(c.line_class,options){continue;}
             for &p in &c.points {b.include(mapped(input.view,p))?;}
             if let Some(exact)=&c.exact{include_exact_bounds(&mut b,input.view,exact)?;}
+        }
+        if let Some(section)=input.section{
+            if section_label.is_none(){return Err("普通工程视图不能包含剖切轮廓".into());}
+            for &point in section.paths.iter().flatten(){b.include(mapped(input.view,point))?;}
         }
         if !b.valid(){return Err(format!("{} 无可绘制曲线",input.view.label()));}
         for a in input.annotations.iter().filter(|a|show_annotation(a,options)){
@@ -244,6 +253,11 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
         (ratio,label.to_string())
     };
     let mut svg=format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" viewBox="0 0 {width} {height}" data-scale="{scale_label}"><rect width="100%" height="100%" fill="white"/>"#);
+    if section_label.is_some()&&options.hatch{
+        let spacing=options.hatch_spacing_mm;
+        let angle=options.hatch_angle_deg;
+        let _=write!(svg,r#"<defs><pattern id="section-hatch" patternUnits="userSpaceOnUse" width="{spacing}" height="{spacing}" patternTransform="rotate({angle})"><path d="M 0 0 V {spacing}" stroke="black" stroke-width="{}"/></pattern></defs>"#,options.thin_mm*0.65);
+    }
     if options.frame{
         let _=write!(svg,r#"<rect x="{left}" y="{top}" width="{}" height="{}" fill="none" stroke="black" stroke-width="0.5"/>"#,width-left-right,height-top-10.);
     }
@@ -260,6 +274,22 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
         let map=|p:[f64;2]|{let p=mapped(input.view,p);[cx+(p[0]-b.midpoint(0))*scale,cy-(p[1]-b.midpoint(1))*scale]};
         let label=section_label.unwrap_or(input.view.label());
         let _=write!(svg,r#"<g data-view="{}" data-hlr-backend="{}"><text x="{}" y="{}" font-size="3.5" text-anchor="middle">{}</text>"#,xml(label),xml(input.backend),cx,top+*row as f64*cell_h+5.,xml(label));
+        if let Some(section)=input.section{
+            let state=if !options.hatch{"disabled"}else if section.hatch_refusal.is_some(){"refused-open-or-ambiguous"}else{"closed-evenodd"};
+            let reason=section.hatch_refusal.as_deref().unwrap_or("");
+            let _=write!(svg,r#"<g data-section-source="Haecceity" data-hatch-status="{state}" data-hatch-diagnostic="{}">"#,xml(reason));
+            if options.hatch&&section.hatch_refusal.is_none(){
+                let mut fills=String::new();
+                for ring in &section.closed_loops{
+                    for (i,&point) in ring.iter().enumerate(){let [x,y]=map(point);let _=write!(fills,"{} {x:.9} {y:.9} ",if i==0{"M"}else{"L"});}
+                    fills.push_str("Z ");
+                }
+                // Even-odd is the original kernel's documented section-fill rule.
+                // Nested bore loops remain empty; no hole or material inference here.
+                let _=write!(svg,r##"<path d="{fills}" fill="url(#section-hatch)" fill-rule="evenodd" stroke="none"/>"##);
+            }
+            svg.push_str("</g>");
+        }
         for c in input.drawing.curves.iter().filter(|c|visible(c.line_class,options)){
             if c.points.len()<2{continue;}
             let (path,representation,metadata)=svg_curve_path(&c.points,c.exact.as_ref(),scale,&map)?;
@@ -270,6 +300,14 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
             let stroke=if matches!(c.line_class,DrawingLineClass::VisibleOutline|DrawingLineClass::VisibleSharp){options.outline_mm}else{options.thin_mm};
             let dash=if c.line_class.is_hidden(){r#" stroke-dasharray="3 1.5""#}else{""};
             let _=write!(svg,r#"<path d="{path}" data-source-topology-ids="{ids}" data-source-kinds="{kinds}" data-source-segments="{segments}" data-rendering="{representation}"{exact_attr} fill="none" stroke="black" stroke-width="{stroke}"{dash}/>"#);
+        }
+        if let Some(section)=input.section{
+            // section() returns contour traces without source indices. Keep them
+            // distinct from project_section_with_origin()'s identified curves.
+            for points in &section.paths{
+                let (path,_,_)=svg_curve_path(points,None,scale,&map)?;
+                let _=write!(svg,r#"<path d="{path}" data-section-outline="Haecceity" fill="none" stroke="black" stroke-width="{}"/>"#,options.outline_mm);
+            }
         }
         for a in input.annotations.iter().filter(|a|show_annotation(a,options)){
             let (kind,id)=source(a.source);
@@ -301,7 +339,7 @@ mod tests {
     #[test]
     fn paper_settings_change_actual_svg_and_keep_source_ids(){
         let views=ProjectionView::ALL.map(view);
-        let inputs:Vec<_>=views.iter().map(|v|SheetInput{view:v.view.unwrap(),drawing:v,annotations:&[],backend:"Haecceity"}).collect();
+        let inputs:Vec<_>=views.iter().map(|v|SheetInput{view:v.view.unwrap(),drawing:v,annotations:&[],backend:"Haecceity",section:None}).collect();
         let mut options=SheetOptions{paper:Paper::A4,scale:SheetScale::One,hidden:false,isometric:false,..Default::default()};
         let svg=export_svg(&inputs,&options,"A&B",None).unwrap();
         assert!(svg.contains("width=\"297mm\""));
@@ -316,7 +354,7 @@ mod tests {
     #[test]
     fn reference_backend_requires_explicit_opt_in(){
         let v=view(ProjectionView::Front);
-        let input=[SheetInput{view:ProjectionView::Front,drawing:&v,annotations:&[],backend:"OCCT fallback"}];
+        let input=[SheetInput{view:ProjectionView::Front,drawing:&v,annotations:&[],backend:"OCCT fallback",section:None}];
         let mut options=SheetOptions::default();
         assert!(export_svg(&input,&options,"",Some("A-A")).is_err());
         options.allow_reference_backend=true;
@@ -341,6 +379,26 @@ mod tests {
         let (_,kind,meta)=svg_curve_path(&[[0.,0.],[2.,3.]],Some(&nurbs),1.,|p|p).unwrap();
         assert_eq!(kind,"sampled-nurbs-with-exact-data");
         assert_eq!(meta.unwrap()["weights"],serde_json::json!([1.,2.]));
+    }
+
+    #[test]
+    fn section_svg_uses_evenodd_and_does_not_fill_open_contours(){
+        let drawing=view(ProjectionView::Front);
+        let cut=crate::drawing_engine::prepare_section_contours(vec![
+            vec![[0.,0.],[20.,0.],[20.,20.],[0.,20.],[0.,0.]],
+            vec![[5.,5.],[5.,15.],[15.,15.],[15.,5.],[5.,5.]],
+        ],1e-5).unwrap();
+        let options=SheetOptions::default();
+        let input=[SheetInput{view:ProjectionView::Front,drawing:&drawing,annotations:&[],backend:"Haecceity",section:Some(&cut)}];
+        let svg=export_svg(&input,&options,"section",Some("A-A")).unwrap();
+        assert!(svg.contains("fill-rule=\"evenodd\""));
+        assert!(svg.contains("data-hatch-status=\"closed-evenodd\""));
+        assert_eq!(svg.matches("data-section-outline=\"Haecceity\"").count(),2);
+        let open=crate::drawing_engine::prepare_section_contours(vec![vec![[0.,0.],[10.,0.]]],1e-5).unwrap();
+        let input=[SheetInput{view:ProjectionView::Front,drawing:&drawing,annotations:&[],backend:"Haecceity",section:Some(&open)}];
+        let svg=export_svg(&input,&options,"section",Some("A-A")).unwrap();
+        assert!(svg.contains("data-hatch-status=\"refused-open-or-ambiguous\""));
+        assert!(!svg.contains("fill-rule=\"evenodd\""));
     }
 
 }

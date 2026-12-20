@@ -2112,7 +2112,7 @@ impl MyCadApp {
             let inputs:Vec<_>=topology.projection_views.iter().map(|projection|{
                 let backend=projection.drawing.diagnostics.messages.iter().find_map(|msg|
                     msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
-                SheetInput{view:projection.view,drawing:&projection.drawing,annotations:&projection.annotations,backend}
+                SheetInput{view:projection.view,drawing:&projection.drawing,annotations:&projection.annotations,backend,section:None}
             }).collect();
             let svg=drawing_sheet::export_svg(&inputs,&self.drawing_options,title,None)?;
             Ok((svg,topology.geometry_id.map_or_else(||"selected".into(),|id|id.0.to_string())))
@@ -2181,14 +2181,17 @@ impl MyCadApp {
                     upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,axis.map(|v|v*offset),normal)?
                 };
                 if contours.is_empty(){return Err("原版 Haecceity 没有返回剖切轮廓；请调整局部坐标偏移".into());}
+                let contour_points=upstream_hlr::section_view_points(view,&contours)?;
+                let section=drawing_engine::prepare_section_contours(contour_points,DrawingTolerance::default().endpoint_mm)?;
                 let (curves,mut diagnostics)=drawing_engine::clean_curves(curves,view,DrawingTolerance::default())?;
                 diagnostics.messages.push(format!("HLR backend: Haecceity; section contours: {}",contours.len()));
                 let drawing=DrawingView{view:Some(view),curves,diagnostics,..Default::default()};
-                let input=[SheetInput{view,drawing:&drawing,annotations:&[],backend:"Haecceity"}];
+                let input=[SheetInput{view,drawing:&drawing,annotations:&[],backend:"Haecceity",section:Some(&section)}];
                 let label=format!("剖视 A-A · 局部 {} = {:.3} mm",match view{ProjectionView::Right=>"X",ProjectionView::Front=>"Y",_=>"Z"},offset);
                 let svg=drawing_sheet::export_svg(&input,&options,&title,Some(&label))?;
                 std::fs::write(&path,svg).map_err(|e|format!("写入剖视图失败：{e}"))?;
-                Ok(format!("Haecceity 剖视图已导出（{} 条原版剖切轮廓）：{}",contours.len(),path.display()))
+                let hatch=if !options.hatch{"未启用剖面线".into()}else if let Some(reason)=&section.hatch_refusal{format!("只绘制轮廓，未填充：{reason}")}else{format!("{} 个闭环已按奇偶规则填充",section.closed_loops.len())};
+                Ok(format!("Haecceity 剖视图已导出（{} 条原版剖切轮廓；{}）：{}",contours.len(),hatch,path.display()))
             })();
             let _=sender.send(result);
             ctx.request_repaint();
@@ -6474,6 +6477,9 @@ impl eframe::App for MyCadApp {
                                             popup.radio_value(&mut self.section_axis,axis,label);
                                         }
                                         popup.horizontal(|ui|{ui.label("偏移 mm");ui.add(egui::DragValue::new(&mut self.section_offset_mm).speed(0.5));});
+                                        popup.checkbox(&mut self.drawing_options.hatch,"剖面线填充（仅闭环）");
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.hatch_spacing_mm,1.0..=10.0).text("剖面线间距 mm"));
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.hatch_angle_deg,0.0..=180.0).text("剖面线角度 °"));
                                         if popup.add_enabled(self.section_export_receiver.is_none(),egui::Button::new("生成并导出剖视图")).clicked(){
                                             self.start_section_export(popup.ctx());popup.close();
                                         }

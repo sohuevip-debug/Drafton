@@ -112,6 +112,14 @@ pub(crate) fn project_part_section(brep:&BRepTopology,part:&quiddity::kernel::br
     Ok((map_curves(brep,part.edges.len(),view,curves)?,contours))
 }
 
+/// Map original 3D section traces with the same upstream view as HLR.
+pub(crate) fn section_view_points(view:ProjectionView,contours:&[Vec<[f64;3]>])->Result<Vec<Vec<[f64;2]>>,String>{
+    let camera=camera(view)?;
+    let points=contours.iter().map(|path|path.iter().map(|&p|camera.map(p)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    if points.iter().flatten().flatten().any(|v|!v.is_finite()){return Err("Haecceity 剖切轮廓投影包含非有限值".into());}
+    Ok(points)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
