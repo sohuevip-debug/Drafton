@@ -148,7 +148,12 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
                     crate::machining::legacy_quiddity::ProjectionSource::Edge(id) |
                     crate::machining::legacy_quiddity::ProjectionSource::Face(id) => id,
                 }] &&
-                mapped.exact.is_some()==raw.exact.is_some()));
+                mapped.exact==raw.exact &&
+                matches!((raw.class, mapped.line_class),
+                    (crate::machining::legacy_quiddity::ProjectionCurveClass::Sharp, crate::drawing_engine::DrawingLineClass::VisibleSharp | crate::drawing_engine::DrawingLineClass::HiddenSharp) |
+                    (crate::machining::legacy_quiddity::ProjectionCurveClass::Smooth, crate::drawing_engine::DrawingLineClass::VisibleSmooth | crate::drawing_engine::DrawingLineClass::HiddenSmooth) |
+                    (crate::machining::legacy_quiddity::ProjectionCurveClass::Outline, crate::drawing_engine::DrawingLineClass::VisibleOutline | crate::drawing_engine::DrawingLineClass::HiddenOutline) |
+                    (crate::machining::legacy_quiddity::ProjectionCurveClass::Other, crate::drawing_engine::DrawingLineClass::VisibleOther | crate::drawing_engine::DrawingLineClass::HiddenOther))));
         json!({"view":v.label(),"haecceity":a_stats,"occt":b_stats,
             "native_publication_preserved":publication_pass,
             "native_publication_error":publication.err(),
