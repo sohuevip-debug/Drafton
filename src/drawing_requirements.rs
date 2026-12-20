@@ -70,12 +70,43 @@ pub(crate) fn requirement_inventory(
         serde_json::json!({"index":index,"topology_id":edge.id.0,
             "step_entity":source.map(|s|s.entity),"step_instance":source.map(|s|s.instance)})
     }).collect();
+    // Publish native projection identities alongside the planner inventory.
+    // Do not infer dimension anchors from proximity or invent feature matches.
+    let views=crate::machining::legacy_quiddity::ProjectionView::ALL;
+    let projections=crate::upstream_hlr::project_part_views(brep,part,&views,&[])?;
+    if projections.len()!=views.len() || views.iter().any(|v|
+        projections.iter().filter(|(view,_)|view==v).count()!=1) {
+        return Err("尺寸规划关联缺少唯一原生投影视图".into());
+    }
+    let mut projection_index=Vec::new();
+    for (view,curves) in projections {
+        let (published,_)=crate::drawing_engine::preserve_native_curves(&curves,view)?;
+        if published.is_empty(){return Err("尺寸规划关联投影为空".into());}
+        for curve in published {
+            use crate::machining::legacy_quiddity::ProjectionSource;
+            let (kind,id)=match curve.source {
+                ProjectionSource::Edge(id)=>("edge",id),
+                ProjectionSource::Face(id)=>("face",id),
+            };
+            let known=match curve.source {
+                ProjectionSource::Edge(id)=>brep.edges.iter().any(|e|e.id==id),
+                ProjectionSource::Face(id)=>brep.faces.iter().any(|f|f.id==id),
+            };
+            if !known{return Err(format!("尺寸规划投影来源不存在：{kind} {}",id.0));}
+            projection_index.push(serde_json::json!({
+                "view":view.label(),"source_kind":kind,"topology_id":id.0,
+                "segment_index":curve.source_segments[0].segment_index,
+                "hidden":curve.line_class.is_hidden(),"has_exact_curve":curve.exact.is_some()
+            }));
+        }
+    }
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
         "geometry_id":geometry_id.0,"status":"draft_requirements_not_final_dimensions",
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
+        "projection_index":projection_index,"dimension_anchor_status":"not_resolved",
     });
     // serde_json converts nonfinite floats to null; required nominals are
     // checked above; optional null metadata is intentionally retained.
