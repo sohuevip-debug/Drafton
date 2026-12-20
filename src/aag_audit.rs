@@ -179,7 +179,8 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
                 match crate::drawing_engine::preserve_native_curves(&curves,ProjectionView::Front) {
                     Ok((published,_))=> {
                         let contour_count=contours.len();
-                        match crate::drawing_engine::prepare_section_contours(contours,1e-5) {
+                        match crate::upstream_hlr::section_view_points(ProjectionView::Front, &contours)
+                            .and_then(|paths| crate::drawing_engine::prepare_section_contours(paths, 1e-5)) {
                             Ok(cut)=>json!({"status":"available","projection":stats(&curves),
                                 "contour_count":contour_count,"native_publication_count":published.len(),
                                 "closed_loop_count":cut.closed_loops.len(),
