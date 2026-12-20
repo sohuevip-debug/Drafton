@@ -120,6 +120,18 @@ impl Workspace{
         if !self.export_status.is_empty(){ui.label(&self.export_status);}
         ui.separator();
     }
+    /// Find an existing page only by definition and typed source identity.
+    /// Prefer the currently active page, otherwise stable creation order.
+    pub(crate) fn locate_source(&mut self,geometry:cad_ir::GeometryId,source:ProjectionSource)->bool{
+        let matches=|sheet:&Sheet|sheet.geometry==Some(geometry)&&sheet.page.lines.iter().any(|line|line.source==Some(source));
+        let index=self.sheets.iter().position(|s|Some(s.id)==self.active&&matches(s))
+            .or_else(||self.sheets.iter().position(matches));
+        let Some(index)=index else{return false};
+        let sheet=&mut self.sheets[index];
+        sheet.selection=Some(source);
+        self.active=Some(sheet.id);
+        true
+    }
     pub(crate) fn selected_source(&self)->Option<(cad_ir::GeometryId,ProjectionSource)>{
         let sheet=self.sheets.iter().find(|s|Some(s.id)==self.active)?;
         Some((sheet.geometry?,sheet.selection?))
@@ -203,6 +215,25 @@ mod tests{
         let spans:Vec<_>=page.hatch_lines.iter().filter(|l|l.points[0][0]==4.).map(|l|[l.points[0][1],l.points[1][1]]).collect();
         assert_eq!(spans,vec![[0.,3.],[7.,10.],[12.,14.]]);
         assert!(page.hatch(&[ring(0.,0.,10.,10.)],0.,0.,0.2).is_err());
+    }
+    #[test]
+    fn locate_source_respects_geometry_and_entity_kind(){
+        let mut workspace=Workspace::default();
+        let id=cad_ir::topology::TopologyId(7);
+        let face=ProjectionSource::Face(id);
+        let edge=ProjectionSource::Edge(id);
+        for (geometry,source) in [(1,face),(2,edge),(2,face)]{
+            let mut page=Page::default();
+            page.line(vec![[0.,0.],[1.,1.]],0.5,None,Some(source));
+            workspace.add("test".into(),Some(cad_ir::GeometryId(geometry)),page);
+        }
+        assert!(workspace.locate_source(cad_ir::GeometryId(2),edge));
+        assert_eq!(workspace.active,Some(2));
+        assert_eq!(workspace.selected_source(),Some((cad_ir::GeometryId(2),edge)));
+        assert!(!workspace.locate_source(cad_ir::GeometryId(1),edge));
+        assert_eq!(workspace.active,Some(2));
+        assert!(workspace.locate_source(cad_ir::GeometryId(1),face));
+        assert_eq!(workspace.active,Some(1));
     }
     #[test]
     fn sheets_keep_independent_camera_and_stable_id(){

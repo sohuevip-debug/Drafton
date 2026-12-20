@@ -4134,6 +4134,41 @@ impl MyCadApp {
         };
     }
 
+    /// Resolve a viewport face through existing certified native maps.
+    /// Mesh segment indices are not source Edge IDs; do not cast them.
+    fn locate_selected_face_in_sheet(&mut self){
+        let Some(model)=self.selected_model else{return};
+        let Some(face)=self.selected_face else{return};
+        let mut candidates=self.geometry_topology_results.iter().filter(|t|t.model_index==model);
+        let Some(topology)=candidates.next()else{self.status="当前构件没有拓扑识别记录".into();return};
+        if candidates.next().is_some(){self.status="当前构件对应多个几何，拒绝猜测图纸关联".into();return;}
+        let Some(geometry)=topology.geometry_id else{return};
+        let mut ids=std::collections::BTreeSet::new();
+        if self.ir_document.is_none(){
+            ids.extend(topology.native_face_ids.iter().filter_map(|(&id,&native)|(native==face).then_some(id)));
+        }else{
+            for exact in self.ir_exact_geometries.iter().filter(|e|e.geometry_id==geometry&&e.viewport_model_index==Some(model)){
+                if exact.viewport_uses_occt_face_ids{
+                    ids.extend(exact.source_face_from_occt(face));
+                }else if exact.viewport_uses_source_mesh{
+                    if let Some(cad_ir::GeometryData::Hybrid{triangle_face_map,..})=self.ir_document.as_deref().and_then(|doc|doc.geometries.get(&geometry)).map(|g|&g.data){
+                        if let Some(mesh)=self.meshes.get(model){
+                            for (i,&id) in mesh.face_ids.iter().enumerate().filter(|(_,id)|**id==face){
+                                let _=id;
+                                let Some(Some(source))=triangle_face_map.get(i)else{self.status="网格面映射不完整".into();return};
+                                ids.insert(*source);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if ids.len()!=1{self.status="三维面没有唯一原始拓扑身份".into();return;}
+        let source=ProjectionSource::Face(*ids.iter().next().unwrap());
+        if self.drawing_workspace.locate_source(geometry,source){self.status="已定位工程图中的原始面投影".into();}
+        else{self.status="现有 Sheet 没有该面的直接投影记录".into();}
+    }
+
     fn select_projection_source(
         &mut self,
         topology_index: usize,
@@ -4166,12 +4201,12 @@ impl MyCadApp {
             item.model_index == model_index
                 && item.geometry_id == geometry_id
                 && (
-                    item.feature.defining_faces.contains(&source_id)
-                    || item.feature.constituent_faces.contains(&source_id)
-                    || item.feature.host_faces.contains(&source_id)
-                    || item.feature.instance_face_groups.iter().any(|group| group.contains(&source_id))
-                    || item.feature.defining_edges.contains(&source_id)
-                    || item.feature.boundary_edges.contains(&source_id)
+                    match source{
+                        ProjectionSource::Face(id)=>item.feature.defining_faces.contains(&id)
+                            ||item.feature.constituent_faces.contains(&id)||item.feature.host_faces.contains(&id)
+                            ||item.feature.instance_face_groups.iter().any(|group|group.contains(&id)),
+                        ProjectionSource::Edge(id)=>item.feature.defining_edges.contains(&id)||item.feature.boundary_edges.contains(&id),
+                    }
                 )
         });
         self.selected_model = Some(model_index);
@@ -7221,6 +7256,9 @@ impl eframe::App for MyCadApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             self.drawing_workspace.tabs(ui);
+            if self.drawing_workspace.active.is_none()&&self.selected_face.is_some(){
+                if ui.button("在工程图中定位所选面").clicked(){self.locate_selected_face_in_sheet();}
+            }
             if self.drawing_workspace.active.is_some(){
                 if let Some((geometry,source))=self.drawing_workspace.selected_source(){
                     if ui.button("在三维模型中定位所选图元").clicked(){
