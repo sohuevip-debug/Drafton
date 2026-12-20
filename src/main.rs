@@ -3057,7 +3057,7 @@ impl MyCadApp {
                                 geometry_id.0,geometry_topology_feature_count,recognition.features.len(),
                                 recognition.candidate_count,recognition.rejected_candidate_count,recognition.recognizer_failure_count
                             ));
-                            let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
+                            let summary=recognition.topology;
                             let supporting_evidence=Arc::new(recognition.supporting_evidence.clone());
                             for model_index in model_indices {
                                 topology_results.push(ModelGeometryTopology {

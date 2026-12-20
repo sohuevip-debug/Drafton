@@ -1387,6 +1387,10 @@ fn recognize_part(
     result.original_inventory_parity = Some(inventory_parity_summary(&evidence, &result));
     if let Some(brep) = source_brep {
         append_full_native_recognition(part, brep, unit_scale_to_mm, evidence.features.len(), &mut result);
+        if result.native_supplemental_parity.as_ref().and_then(|r| r.get("complete")).and_then(Value::as_bool) != Some(true) {
+            result.recognizer_failure_count += 1;
+            result.diagnostics.push("Quiddity recognition/6 补充结果未完整映射；仅保留已验证的原版特征，不标记为完整识别。".into());
+        }
     }
     if result.features.is_empty() {
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
@@ -3802,7 +3806,8 @@ mod tests {
         assert_eq!(front_centerline.geometry.len(), 2);
         assert_eq!(top_centerline.geometry.len(), 4);
         assert!(callout.text.contains("⌀8"));
-        assert!(callout.text.contains("深20"));
+        assert!(callout.text.contains("孔底未确认"));
+        assert!(!callout.text.contains("深20"));
         assert_eq!(callout.source, ProjectionSource::Face(TopologyId(501)));
     }
 
