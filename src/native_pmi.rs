@@ -20,7 +20,7 @@ pub(crate) struct HoleSizeBinding<'a>{
 pub(crate) fn hole_size_binding<'a>(input:&'a Input,r:&Required)->Option<HoleSizeBinding<'a>>{
     use quiddity::dimensioning::SizeKind;
     let Kind::Size{feature,role,kind,..}=&r.kind else{return None};
-    if r.count!=1||r.pattern.is_some(){return None;}
+    if r.count!=1||r.pattern.is_some()||r.covers.iter().any(|id|id!=feature){return None;}
     let mut holes=input.holes.iter().filter(|h|&h.support.feature==feature);
     let hole=holes.next()?;
     if holes.next().is_some()||input.is_threaded(hole){return None;}
@@ -50,6 +50,20 @@ pub(crate) fn hole_size_binding<'a>(input:&'a Input,r:&Required)->Option<HoleSiz
     if stage.iter().any(|f|!hole.support.faces.contains(f))||
         stage.iter().copied().collect::<std::collections::BTreeSet<_>>().len()!=stage.len(){return None;}
     Some(HoleSizeBinding{hole,stage,start,ends,nominal})
+}
+
+/// This first depth slice requires two explicit real planar end faces.
+pub(crate) fn depth_face_indices(binding:&HoleSizeBinding<'_>,r:&Required)->Option<[usize;2]>{
+    use quiddity::dimensioning::{Anchor,SizeKind};
+    if !matches!(&r.kind,Kind::Size{kind:SizeKind::Length,..})||binding.ends.len()!=2||
+        r.start.as_slice()!=binding.start||binding.start.is_empty(){return None;}
+    let [from,to]=binding.ends else{return None};
+    let (Anchor::Faces(a),Anchor::Faces(b))=(&from.anchor,&to.anchor)else{return None};
+    let ([a],[b])=(a.as_slice(),b.as_slice())else{return None};
+    let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
+    if a==b||!binding.start.contains(a)||!from.station.is_finite()||!to.station.is_finite()||
+        r.nominal<=0.||((to.station-from.station).abs()-binding.nominal).abs()>tol{return None;}
+    Some([*a,*b])
 }
 
 /// Only lower an unambiguous, single planar face at each end. The planner
@@ -93,7 +107,41 @@ pub(crate) fn place(
         if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
         let origin=input.frame.to_world([0.;3]);
         let dir=geom::sub(input.frame.to_world(*direction),origin);
-        candidates.push((index,[a,b],dir,[input.frame.to_world(from.at),input.frame.to_world(to.at)]));
+        candidates.push((index,[a,b],dir,[input.frame.to_world(from.at),input.frame.to_world(to.at)],false));
+        model.dimensions.push(dimension);
+    }
+    // A native size feature owns its two actual plane anchors, never a
+    // cylinder extent. Use the same native measurement/ladder as locations.
+    for (index,r) in required.iter().enumerate(){
+        let Some(binding)=hole_size_binding(input,r)else{continue};
+        let Some(faces)=depth_face_indices(&binding,r)else{continue};
+        if faces.iter().chain(binding.stage.iter()).any(|&f|f>=part.faces.len()||f>=brep.faces.len()){
+            return Err("原版深度面索引越界".into());
+        }
+        let origin=input.frame.to_world([0.;3]);
+        let dir=geom::sub(input.frame.to_world(binding.hole.direction),origin);
+        use quiddity::kernel::measure;
+        if dir.iter().any(|v|!v.is_finite())||(geom::dot(dir,dir)-1.).abs()>1e-7||
+            !faces.iter().all(|&f|measure::plane(part,f).is_some_and(|p|measure::parallel(p.normal,dir))){
+            result[index]=omitted(r,"depth_end_not_native_axis_normal_plane");continue;
+        }
+        let Some(axis)=measure::axis(part,binding.stage[0])else{continue};
+        if !measure::parallel(axis.direction,dir)||!binding.stage.iter().all(|&f|
+            measure::axis(part,f).is_some_and(|other|measure::same_axis(&axis,&other))){continue;}
+        let tolerance=match &r.tolerance{
+            Tolerance::Untoleranced=>pmi::DimTolerance::None,
+            Tolerance::Basic=>pmi::DimTolerance::Basic,
+            _=>continue,
+        };
+        let feature=pmi::FeatureId(model.features.len());
+        model.features.push(pmi::Feature::Items(faces.iter().map(|&f|pmi::Anchor::Face(pmi::FaceIndex(f))).collect()));
+        let mut dimension=pmi::Dimension::new(r.dimension_kind(|_|feature),tolerance);
+        let decimal=pmi::Decimal::parse(&r.nominal.to_string()).map_err(|e|format!("原版深度数值转换失败：{e:?}"))?;
+        dimension.nominal=Some(pmi::Value::length(decimal,pmi::LengthUnit::Millimetre));
+        if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
+        let stations=[binding.ends[0].station,binding.ends[1].station]
+            .map(|station|input.frame.to_world(binding.hole.direction.map(|v|v*station)));
+        candidates.push((index,faces,dir,stations,true));
         model.dimensions.push(dimension);
     }
     let measured=if candidates.is_empty(){Vec::new()}else{presentation::linear::measurements_for_part(part,&model)};
@@ -104,28 +152,34 @@ pub(crate) fn place(
     let mut ladder=presentation::linear::Ladder::new(part.bounds());
     let mut layout=presentation::placement::Layout::new(part.bounds());
     for i in order{
-        let (index,faces,direction,stations)=candidates[i];
+        let (index,faces,direction,stations,is_depth)=candidates[i];
         let r=&required[index];
         let Some(m)=&measured[i]else{result[index]=omitted(r,"native_measurement_unavailable");continue};
         // Cross-check against the independently published planner direction,
         // both support stations, and nominal. Never replace a native value.
         let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
+        let direct=[0,1].iter().all(|&j|geom::dot(geom::sub(m.feet[j],stations[j]),direction).abs()<=tol);
+        let reverse=is_depth&&[0,1].iter().all(|&j|geom::dot(geom::sub(m.feet[j],stations[1-j]),direction).abs()<=tol);
         if direction.iter().chain(m.direction.iter()).any(|v|!v.is_finite())||
             !m.length().is_finite()||(m.length()-r.nominal).abs()>tol||
             (geom::dot(m.direction,direction).abs()-1.).abs()>1e-7||
             m.feet.iter().flatten().any(|v|!v.is_finite())||
-            ![0,1].iter().all(|&j|geom::dot(geom::sub(m.feet[j],stations[j]),direction).abs()<=tol){
+            !(direct||reverse){
             result[index]=omitted(r,"native_witness_disagrees_with_planner");continue;
         }
         let callout=presentation::dimension(&model.dimensions[i]);
         let placed=ladder.draw(m,&callout);
         // Select a true-size orthographic view on the same side as the
         // original annotation plane, not a mirrored or foreshortened view.
-        let eligible=links[index]["nominal_consistent_views"].as_array().ok_or("尺寸视图候选缺失")?;
+        let eligible=links[index][if is_depth{"native_depth_visible_views"}else{"nominal_consistent_views"}].as_array().ok_or("尺寸视图候选缺失")?;
         let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|&view|
             eligible.iter().any(|v|v.as_str()==Some(view.label()))&&
             geom::dot(placed.placed.normal,view.camera().0)>1.-1e-8);
-        let Some(view)=view else{result[index]=omitted(r,"native_annotation_plane_not_visible");continue};
+        let Some(view)=view else{
+            result[index]=omitted(r,if is_depth{"native_depth_measured_requires_visible_section"}else{"native_annotation_plane_not_visible"});
+            if is_depth{result[index]["native_measured_mm"]=serde_json::json!(m.length());result[index]["witnesses_mm"]=serde_json::json!(m.feet);}
+            continue
+        };
         let (toward,up)=view.camera();
         let camera=quiddity::kernel::hlr::View::new(toward,up).ok_or("PMI 投影相机无效")?;
         let polylines=placed.placed.lines.iter().filter(|line|line.len()>=2)
@@ -135,12 +189,18 @@ pub(crate) fn place(
         }
         layout.reserve(&placed.placed.lines);
         result[index]=serde_json::json!({
-            "requirement_id":r.id,"status":"native_linear_placed","view":view.label(),
+            "requirement_id":r.id,"status":if is_depth{"native_depth_placed"}else{"native_linear_placed"},"view":view.label(),
             "nominal":r.nominal,"text":presentation::dimension_text(&model.dimensions[i]),
             "face_topology_ids":faces.map(|f|brep.faces[f].id.0),
+            "witness_face_topology_ids":if reverse&&!direct{[brep.faces[faces[1]].id.0,brep.faces[faces[0]].id.0]}else{faces.map(|f|brep.faces[f].id.0)},
             "witnesses_mm":m.feet,"dimension_ends_mm":placed.dimension,
             "annotation_normal":placed.placed.normal,"polylines_mm":polylines,
         });
+        if is_depth{
+            let binding=hole_size_binding(input,r).ok_or("原版深度绑定丢失")?;
+            result[index]["stage_face_topology_ids"]=serde_json::json!(binding.stage.iter().map(|&f|brep.faces[f].id.0).collect::<Vec<_>>());
+            if let Kind::Size{role,..}=&r.kind{result[index]["role"]=serde_json::json!(role);}
+        }
     }
     place_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;
     Ok(result)

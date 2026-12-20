@@ -265,3 +265,16 @@ must belong to that stage. The selected view must contain that stage's visible
 projection, not merely some other face of the same compound hole. A cone,
 thread, pattern, or unresolved stage remains unplaced. Split cylindrical
 stages preserve all original face IDs, not just the chosen callout rim.
+
+### Phase 3: native planar depth witnesses
+
+For a non-threaded native hole size only, the explicit `DepthEnd::Faces`
+start/end pair and original stage are bound to a native PMI size feature.
+Unknown/through bore bottoms, ambiguous or nonplanar ends, and multi-member
+claims remain unplaced. Haecceity measures the two actual faces and draws
+through the shared native linear ladder, provided the native signed stations,
+nominal, axis, end faces and true-size visible orthographic view agree. When
+measurement is valid but the original endpoint projection is not visible, the
+report keeps the native measurement and unplaced reason (section required),
+not a misleading depth line on an ordinary drawing. The SVG publication
+checks the ordered start/end IDs and the stage ID set independently.

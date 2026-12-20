@@ -214,7 +214,7 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         let id=row["requirement_id"].as_str().ok_or("PMI 要求 ID 缺失")?;
         if req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份不一致".into());}
         if row["status"]=="unplaced"{continue;}
-        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"))||row["nominal"]!=req["nominal"]{
+        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"))||row["nominal"]!=req["nominal"]{
             return Err("原版 PMI 状态或名义值不一致".into());
         }
         let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版 PMI 视图不支持")?;
@@ -224,6 +224,16 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         if actual.len()!=face_ids.len()||actual.is_empty(){return Err("原版 PMI 面引用重复或缺失".into());}
         if row["status"]=="native_linear_placed"{
             if face_ids.len()!=2{return Err("原版 PMI 线性面引用数量不符".into());}
+        }else if row["status"]=="native_depth_placed"{
+            let link=&inventory["requirement_links"][index];
+            let ends=&link["native_depth_end_binding"];
+            let a=ends["from"]["face_topology_ids"][0].as_u64().ok_or("原版深度起点缺失")?;
+            let b=ends["to"]["face_topology_ids"][0].as_u64().ok_or("原版深度终点缺失")?;
+            let stage=serde_json::from_value::<std::collections::BTreeSet<u64>>(link["native_stage_binding"]["face_topology_ids"].clone()).map_err(|e|format!("原版深度阶段失效：{e}"))?;
+            let placed_stage=serde_json::from_value::<std::collections::BTreeSet<u64>>(row["stage_face_topology_ids"].clone()).map_err(|e|format!("原版深度阶段失效：{e}"))?;
+            if face_ids!=[a,b]||stage.is_empty()||stage!=placed_stage||row["role"]!=link["links"]["role"]||link["requirement_id"].as_str()!=Some(id){
+                return Err("原版深度起止面或阶段身份不一致".into());
+            }
         }else{
             let link=&inventory["requirement_links"][index];
             let expected=serde_json::from_value::<std::collections::BTreeSet<u64>>(link["native_stage_binding"]["face_topology_ids"].clone())
@@ -505,6 +515,26 @@ mod tests {
         assert!(native_dimensions(&split).is_ok());
         split["native_pmi_placement"][0]["mouth_face_topology_id"]=serde_json::json!(9);
         assert!(native_dimensions(&split).is_err());
+    }
+    #[test]
+    fn depth_pmi_rejects_other_stage_or_swapped_endpoint(){
+        let report=serde_json::json!({
+            "required":[{"id":"counterbore/depth","nominal":5.}],
+            "requirement_links":[{"requirement_id":"counterbore/depth","links":{"role":"counterbore.depth"},
+                "native_stage_binding":{"face_topology_ids":[30,31]},
+                "native_depth_end_binding":{"from":{"face_topology_ids":[11]},"to":{"face_topology_ids":[12]}}}],
+            "native_pmi_placed_count":1,"native_pmi_placement":[
+                {"requirement_id":"counterbore/depth","status":"native_depth_placed","view":ProjectionView::Front.label(),
+                "nominal":5.,"text":"5","role":"counterbore.depth","face_topology_ids":[11,12],
+                "stage_face_topology_ids":[31,30],"polylines_mm":[[[0.,0.],[5.,0.]]]}
+            ]});
+        assert!(native_dimensions(&report).is_ok());
+        let mut stale=report.clone();
+        stale["native_pmi_placement"][0]["stage_face_topology_ids"]=serde_json::json!([40]);
+        assert!(native_dimensions(&stale).is_err());
+        let mut swapped=report;
+        swapped["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([12,11]);
+        assert!(native_dimensions(&swapped).is_err());
     }
     #[test]
     fn production_annotation_validation(){

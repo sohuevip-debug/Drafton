@@ -307,6 +307,24 @@ pub(crate) fn requirement_inventory(
             None=>serde_json::Value::Null,
         };
         let native_stage_visible_views=visible_views(&stage_binding);
+        let mut native_depth_visible_views=Vec::new();
+        let mut native_depth_end_binding=serde_json::Value::Null;
+        if let Some(binding)=crate::native_pmi::hole_size_binding(&input,requirement){
+            if let Some([a,b])=crate::native_pmi::depth_face_indices(&binding,requirement){
+                let from=bind_faces(&[a])?;
+                let to=bind_faces(&[b])?;
+                let from_views=visible_views(&from);
+                let to_views=visible_views(&to);
+                let d=quiddity::kernel::geom::sub(source_point(binding.hole.direction)?,source_point([0.;3])?);
+                for view in crate::machining::legacy_quiddity::ProjectionView::ORTHOGRAPHIC{
+                    if from_views.iter().any(|v|v==view.label())&&to_views.iter().any(|v|v==view.label())&&
+                        quiddity::kernel::geom::dot(view.camera().0,d).abs()<=1e-7{
+                        native_depth_visible_views.push(view.label());
+                    }
+                }
+                native_depth_end_binding=serde_json::json!({"from":from,"to":to});
+            }
+        }
         let from_visible=visible_views(&links["from"]);
         let to_visible=visible_views(&links["to"]);
         let common_visible:Vec<_>=from_visible.iter().filter(|v|to_visible.contains(v)).collect();
@@ -384,6 +402,7 @@ pub(crate) fn requirement_inventory(
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "native_stage_binding":stage_binding,"native_stage_visible_views":native_stage_visible_views,
+            "native_depth_end_binding":native_depth_end_binding,"native_depth_visible_views":native_depth_visible_views,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
             "nominal_consistent_views":nominal_consistent_views,
@@ -403,7 +422,7 @@ pub(crate) fn requirement_inventory(
         *candidate_status_counts.entry(status.to_owned()).or_default()+=1;
     }
     let native_placement=crate::native_pmi::place(brep,part,&input,&required,&requirement_links)?;
-    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"))).count();
+    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"))).count();
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
@@ -466,12 +485,12 @@ mod tests{
         }
         let placement=report["native_pmi_placement"].as_array().unwrap();
         assert_eq!(placement.len(),required);
-        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"))).count();
+        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"))).count();
         assert_eq!(report["native_pmi_placed_count"].as_u64(),Some(placed as u64));
         assert!(placed>0,"cube must have at least one original PMI linear placement: {placement:?}");
         for (row,req) in placement.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(row["requirement_id"],req["id"]);
-            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed")){
+            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed")){
                 assert_eq!(row["nominal"],req["nominal"]);
                 assert!(row["polylines_mm"].as_array().is_some_and(|v|!v.is_empty()));
                 for face in row["face_topology_ids"].as_array().unwrap(){
