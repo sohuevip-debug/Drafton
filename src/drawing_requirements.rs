@@ -171,22 +171,22 @@ pub(crate) fn requirement_inventory(
     let mut depth_supports=Vec::new();
     for hole in &input.holes {
         depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":"bore.depth",
-            "ends":bind_ends(&hole.ends)?,"start":bind_faces(&hole.start)?,"stage":bind_faces(&hole.stage)?}));
+            "nominal_mm":hole.depth,"ends":bind_ends(&hole.ends)?,"start":bind_faces(&hole.start)?,"stage":bind_faces(&hole.stage)?}));
         if let Some(drill)=&hole.drill {
             depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":"threaded_drill.depth",
-                "ends":bind_ends(&drill.ends)?,"start":bind_faces(&drill.start)?,"stage":bind_faces(&hole.stage)?}));
+                "nominal_mm":drill.depth,"ends":bind_ends(&drill.ends)?,"start":bind_faces(&drill.start)?,"stage_status":"not_supplied_by_native_drill"}));
         }
         for detail in &hole.details {
             if !detail.ends.is_empty(){
                 depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":detail.role,
-                    "ends":bind_ends(&detail.ends)?,"start":bind_faces(&detail.start)?,"stage":bind_faces(&detail.stage)?}));
+                    "nominal_mm":detail.nominal,"ends":bind_ends(&detail.ends)?,"start":bind_faces(&detail.start)?,"stage":bind_faces(&detail.stage)?}));
             }
         }
     }
     for feature in &input.sizes {
         if !feature.size.ends.is_empty(){
             depth_supports.push(serde_json::json!({"feature":feature.support.feature,
-                "role":feature.size.role,"ends":bind_ends(&feature.size.ends)?,
+                "role":feature.size.role,"nominal_mm":feature.size.nominal,"ends":bind_ends(&feature.size.ends)?,
                 "start":bind_faces(&feature.size.start)?,"stage":bind_faces(&feature.size.stage)?}));
         }
     }
