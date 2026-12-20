@@ -7222,7 +7222,23 @@ impl eframe::App for MyCadApp {
         egui::CentralPanel::default().show(ui, |ui| {
             self.drawing_workspace.tabs(ui);
             if self.drawing_workspace.active.is_some(){
-                self.drawing_workspace.draw(ui);
+                if let Some((geometry,source))=self.drawing_workspace.selected_source(){
+                    if ui.button("在三维模型中定位所选图元").clicked(){
+                        let mut candidates=self.geometry_topology_results.iter().enumerate().filter(|(_,t)|t.geometry_id==Some(geometry));
+                        let first=candidates.next().map(|(i,_)|i);
+                        let index=if candidates.next().is_none(){first}else{None};
+                        if let Some(index)=index{
+                            let topology=&self.geometry_topology_results[index];
+                            let known=match source{
+                                ProjectionSource::Face(id)=>topology.native_face_ids.contains_key(&id)||topology.topo_features.iter().any(|f|f.entity_kind=="Face"&&f.entity_id==id),
+                                ProjectionSource::Edge(id)=>topology.native_edge_ids.contains_key(&id)||topology.topo_features.iter().any(|f|f.entity_kind=="Edge"&&f.entity_id==id),
+                            };
+                            if known{self.select_projection_source(index,source);self.drawing_workspace.active=None;}
+                            else{self.status="当前图元缺少已验证拓扑映射".into();}
+                        }else{self.status="图纸几何身份缺失或对应多个构件，拒绝猜测三维关联".into();}
+                    }
+                }
+                if self.drawing_workspace.active.is_some(){self.drawing_workspace.draw(ui);}else{self.draw_viewport(ui);}
             }else{self.draw_viewport(ui);}
         });
     }

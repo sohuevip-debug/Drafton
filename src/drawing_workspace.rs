@@ -76,6 +76,10 @@ impl Workspace{
         if !self.export_status.is_empty(){ui.label(&self.export_status);}
         ui.separator();
     }
+    pub(crate) fn selected_source(&self)->Option<(cad_ir::GeometryId,ProjectionSource)>{
+        let sheet=self.sheets.iter().find(|s|Some(s.id)==self.active)?;
+        Some((sheet.geometry?,sheet.selection?))
+    }
     pub(crate) fn draw(&mut self,ui:&mut egui::Ui){
         let Some(id)=self.active else{return};
         let Some(sheet)=self.sheets.iter_mut().find(|s|s.id==id)else{self.active=None;return};
