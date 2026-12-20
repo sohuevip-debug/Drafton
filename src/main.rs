@@ -15,6 +15,7 @@ mod machining;
 mod drawing_engine;
 mod drawing_sheet;
 mod drawing_requirements;
+mod native_pmi;
 mod upstream_hlr;
 mod step_snapshot;
 mod step_upstream;
@@ -2125,7 +2126,7 @@ impl MyCadApp {
     fn export_selected_drawing(&mut self, ctx:&egui::Context) {
         if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
         let include_plan=self.drawing_options.annotations;
-        let result=(||->Result<(String,usize,Option<cad_ir::GeometryId>,Vec<serde_json::Value>),String>{
+        let result=(||->Result<(String,usize,Option<cad_ir::GeometryId>,Vec<serde_json::Value>,Arc<Vec<ModelProjectionView>>),String>{
             let topology=self.selected_drawing_topology()?;
             if include_plan&&(topology.recognizer_failure_count!=0||topology.geometry_id.is_none()){
                 return Err("原版识别不完整或几何身份缺失；不能附加尺寸规划。可选择仅导出投影。".into());
@@ -2144,9 +2145,9 @@ impl MyCadApp {
                     for curve in &input.drawing.curves {cached.push(drawing_requirements::projection_row(curve)?);}
                 }
             }
-            Ok((svg,topology.model_index,topology.geometry_id,cached))
+            Ok((svg,topology.model_index,topology.geometry_id,cached,topology.projection_views.clone()))
         })();
-        let (svg,model_index,geometry_id,cached)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
+        let (svg,model_index,geometry_id,cached,projection_views)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
         let label=geometry_id.map_or_else(||"selected".into(),|id|id.0.to_string());
         let Some(path)=rfd::FileDialog::new().add_filter("SVG 工程图",&["svg"])
             .set_file_name(&format!("geometry_{label}.svg")).save_file()else{return;};
@@ -2161,6 +2162,8 @@ impl MyCadApp {
         let document=self.ir_document.clone();
         let solid=self.models.get(model_index).and_then(|model|model.solid.clone());
         let source_path=self.current_file.clone();
+        let options=self.drawing_options.clone();
+        let title=self.models.get(model_index).map_or_else(||"构件".into(),|model|model.name.clone());
         let (sender,receiver)=mpsc::channel();
         self.drawing_job_receiver=Some(receiver);
         let ctx=ctx.clone();
@@ -2169,9 +2172,12 @@ impl MyCadApp {
                 let (inventory,required,conveyed)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
                     |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry_id))?;
                 drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
+                let native=drawing_sheet::native_dimensions(&inventory)?;
+                let inputs:Vec<_>=projection_views.iter().map(|p|SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend:"Haecceity",section:None}).collect();
+                let svg=drawing_sheet::export_svg_with_native(&inputs,&options,&title,None,&native)?;
                 let svg=drawing_sheet::attach_native_dimension_plan(svg,&inventory,geometry_id.0)?;
                 std::fs::write(&path,svg).map_err(|e|format!("写入 SVG 失败：{e}"))?;
-                Ok(format!("投影和 Quiddity 原版尺寸清单已导出：{required} 项要求 / {conveyed} 项已表达或延后；尚未放置尺寸线：{}",path.display()))
+                Ok(format!("原版尺寸要求 {required} 项；Haecceity 已绘制 {} 项线性尺寸，未放置 {} 项；已表达或延后 {conveyed} 项：{}",native.len(),required.saturating_sub(native.len()),path.display()))
             })();
             let _=sender.send(result);
             ctx.request_repaint();
@@ -6488,8 +6494,8 @@ impl eframe::App for MyCadApp {
                                         popup.add(egui::Slider::new(&mut self.drawing_options.thin_mm,0.09..=0.5).text("细线 mm"));
                                     });
                                     ribbon_popup_group(ui, "标注", "↔", |popup| {
-                                        popup.checkbox(&mut self.drawing_options.annotations,"SVG 附带 Quiddity 原版尺寸清单");
-                                        popup.label("尺寸线及中心线：待原版 PMI 落点验证，不使用本地推测。");
+                                        popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及已验证线性标注");
+                                        popup.label("Haecceity 原版笔画；未确认的孔径、中心线等保留为未放置要求。");
                                         popup.separator();
                                         if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("导出原版尺寸规划 JSON")).on_hover_text("调用 Quiddity 原版要求规划，保留 Face/Edge 身份及已表达/延后项；不自动确定设计基准或公差").clicked(){
                                             self.start_dimension_requirement_export(popup.ctx());popup.close();

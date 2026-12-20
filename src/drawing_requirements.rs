@@ -394,13 +394,16 @@ pub(crate) fn requirement_inventory(
         let status=link["candidate_status"].as_str().ok_or("尺寸候选状态缺失")?;
         *candidate_status_counts.entry(status.to_owned()).or_default()+=1;
     }
+    let native_placement=crate::native_pmi::place(brep,part,&input,&required,&requirement_links)?;
+    let placed_count=native_placement.iter().filter(|row|row["status"]=="native_linear_placed").count();
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
         "geometry_id":geometry_id.0,"status":"draft_requirements_not_final_dimensions",
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
-        "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":"not_resolved",
+        "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":if placed_count>0{"native_partial"}else{"not_resolved"},
+        "native_pmi_placement":native_placement,"native_pmi_placed_count":placed_count,
         "candidate_status_counts":candidate_status_counts,
         "unresolved_size_count":unresolved_size_count,"ambiguous_size_count":ambiguous_size_count,
     });
@@ -453,7 +456,21 @@ mod tests{
         for view in crate::machining::legacy_quiddity::ProjectionView::ALL {
             assert!(projections.iter().any(|row|row["view"].as_str()==Some(view.label())));
         }
-        assert_eq!(report["dimension_anchor_status"],"not_resolved");
+        let placement=report["native_pmi_placement"].as_array().unwrap();
+        assert_eq!(placement.len(),required);
+        let placed=placement.iter().filter(|r|r["status"]=="native_linear_placed").count();
+        assert_eq!(report["native_pmi_placed_count"].as_u64(),Some(placed as u64));
+        for (row,req) in placement.iter().zip(report["required"].as_array().unwrap()){
+            assert_eq!(row["requirement_id"],req["id"]);
+            if row["status"]=="native_linear_placed"{
+                assert_eq!(row["nominal"],req["nominal"]);
+                assert!(row["polylines_mm"].as_array().is_some_and(|v|!v.is_empty()));
+                for face in row["face_topology_ids"].as_array().unwrap(){
+                    assert!(snapshot.brep.faces.iter().any(|f|Some(f.id.0)==face.as_u64()));
+                }
+            }else{assert_eq!(row["status"],"unplaced");}
+        }
+        assert_eq!(report["dimension_anchor_status"],if placed>0{"native_partial"}else{"not_resolved"});
         let links=report["requirement_links"].as_array().unwrap();
         assert_eq!(links.len(),required);
         assert!(required>0,"cube must produce native dimension requirements");

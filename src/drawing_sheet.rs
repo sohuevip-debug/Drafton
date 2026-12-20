@@ -97,14 +97,15 @@ pub(crate) fn attach_native_dimension_plan(mut svg:String, inventory:&serde_json
     if inventory["schema"]!="drafton.quiddity-dimension-requirements.v1"
         || inventory["geometry_id"].as_u64()!=Some(geometry_id)
         || inventory["status"]!="draft_requirements_not_final_dimensions"
-        || inventory["dimension_anchor_status"]!="not_resolved"
+        || !matches!(inventory["dimension_anchor_status"].as_str(),Some("not_resolved"|"native_partial"))
         || !inventory["required"].is_array() || !inventory["conveyed"].is_array(){
         return Err("原版尺寸规划身份或契约不匹配".into());
     }
     let end=svg.rfind("</svg>").ok_or("SVG 结构不完整")?;
     if svg.contains("id=\"quiddity-dimension-plan\""){return Err("SVG 已包含原版尺寸规划".into());}
     let json=serde_json::to_string(inventory).map_err(|e|format!("尺寸规划序列化失败：{e}"))?;
-    let metadata=format!("<metadata id=\"quiddity-dimension-plan\" data-status=\"unplaced-native-requirements\">{}</metadata>\n",xml(&json));
+    let status=if inventory["dimension_anchor_status"]=="native_partial"{"partial-native-placement"}else{"unplaced-native-requirements"};
+    let metadata=format!("<metadata id=\"quiddity-dimension-plan\" data-status=\"{status}\">{}</metadata>\n",xml(&json));
     svg.insert_str(end,&metadata);
     Ok(svg)
 }
@@ -193,7 +194,49 @@ fn svg_curve_path(points:&[[f64;2]],exact:Option<&Exact>,scale:f64,map:impl Fn([
     Ok((path,representation,metadata))
 }
 
+/// Native strokes are already laid out by Haecceity, including text glyphs.
+/// The sheet only maps model coordinates to paper and applies line style.
+#[derive(Clone, Debug)]
+pub(crate) struct NativeDimension {
+    pub(crate) view:ProjectionView,
+    pub(crate) id:String,
+    pub(crate) text:String,
+    pub(crate) face_ids:[u64;2],
+    pub(crate) polylines:Vec<Vec<[f64;2]>>,
+}
+
+pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<NativeDimension>,String>{
+    let rows=inventory["native_pmi_placement"].as_array().ok_or("原版 PMI 布局结果缺失")?;
+    let required=inventory["required"].as_array().ok_or("原版尺寸要求缺失")?;
+    if rows.len()!=required.len(){return Err("原版 PMI 布局结果数不一致".into());}
+    let mut dimensions=Vec::new();
+    for (row,req) in rows.iter().zip(required){
+        let id=row["requirement_id"].as_str().ok_or("PMI 要求 ID 缺失")?;
+        if req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份不一致".into());}
+        if row["status"]=="unplaced"{continue;}
+        if row["status"]!="native_linear_placed"||row["nominal"]!=req["nominal"]{
+            return Err("原版 PMI 状态或名义值不一致".into());
+        }
+        let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版 PMI 视图不支持")?;
+        let text=row["text"].as_str().filter(|t|!t.is_empty()).ok_or("原版 PMI 文字缺失")?;
+        let face_ids=serde_json::from_value::<[u64;2]>(row["face_topology_ids"].clone()).map_err(|e|format!("原版 PMI 面引用无效：{e}"))?;
+        let polylines=serde_json::from_value::<Vec<Vec<[f64;2]>>>(row["polylines_mm"].clone()).map_err(|e|format!("原版 PMI 笔画无效：{e}"))?;
+        if polylines.is_empty()||polylines.iter().any(|l|l.len()<2)||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){
+            return Err("原版 PMI 笔画不完整".into());
+        }
+        dimensions.push(NativeDimension{view,id:id.into(),text:text.into(),face_ids,polylines});
+    }
+    if inventory["native_pmi_placed_count"].as_u64()!=Some(dimensions.len() as u64){
+        return Err("原版 PMI 已布局计数不一致".into());
+    }
+    Ok(dimensions)
+}
+
 pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, section_label:Option<&str>)->Result<String,String>{
+    export_svg_with_native(inputs,options,title,section_label,&[])
+}
+
+pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, section_label:Option<&str>,native:&[NativeDimension])->Result<String,String>{
     let [width,height]=options.paper.dimensions(options.landscape);
     if [options.outline_mm,options.thin_mm,options.annotation_text_mm].iter().any(|n|!n.is_finite()||*n<=0.) ||
         options.thin_mm>options.outline_mm || options.outline_mm>2. || options.annotation_text_mm>10. {
@@ -251,6 +294,10 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
             b.include(mapped(input.view,a.anchor))?;
             for &p in &a.geometry{b.include(mapped(input.view,p))?;}
             label_reserve=label_reserve.max(a.text.chars().count() as f64*options.annotation_text_mm*0.7);
+        }
+        for dimension in native.iter().filter(|d|d.view==input.view){
+            if input.backend!="Haecceity"{return Err("不能在备用投影中绘制原版 PMI".into());}
+            for &point in dimension.polylines.iter().flatten(){b.include(mapped(input.view,point))?;}
         }
         bounds.push(b);
     }
@@ -346,6 +393,15 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
             if !a.text.is_empty(){let [x,y]=map(a.anchor);let _=write!(svg,r#"<text x="{x:.6}" y="{y:.6}" text-anchor="middle" font-family="sans-serif" font-size="{}">{}</text>"#,options.annotation_text_mm,xml(&a.text));}
             svg.push_str("</g>");
         }
+        for dimension in native.iter().filter(|d|d.view==input.view){
+            let _=write!(svg,r#"<g data-native-pmi="Haecceity" data-requirement-id="{}" data-face-ids="{} {}" aria-label="{}">"#,
+                xml(&dimension.id),dimension.face_ids[0],dimension.face_ids[1],xml(&dimension.text));
+            for points in &dimension.polylines{
+                let (path,_,_)=svg_curve_path(points,None,scale,&map)?;
+                let _=write!(svg,r#"<path d="{path}" fill="none" stroke="black" stroke-width="{}"/>"#,options.thin_mm);
+            }
+            svg.push_str("</g>");
+        }
         svg.push_str("</g>");
     }
     svg.push_str("</svg>");
@@ -393,6 +449,27 @@ mod tests {
         assert!(!svg.contains("<line"));
         assert!(attach_native_dimension_plan(svg,&inventory,7).is_err());
         assert!(attach_native_dimension_plan("<svg></svg>".into(),&inventory,8).is_err());
+    }
+    #[test]
+    fn native_pmi_strokes_are_rendered_once_with_identity(){
+        let views=ProjectionView::ALL.map(view);
+        let inputs:Vec<_>=views.iter().map(|v|SheetInput{view:v.view.unwrap(),drawing:v,annotations:&[],backend:"Haecceity",section:None}).collect();
+        let plan=serde_json::json!({
+            "required":[{"id":"location/1","nominal":20.}],
+            "native_pmi_placed_count":1,
+            "native_pmi_placement":[{"requirement_id":"location/1","status":"native_linear_placed","view":ProjectionView::Front.label(),
+                "nominal":20.,"text":"20","face_topology_ids":[11,12],"polylines_mm":[[[0.,15.],[20.,15.]]]}]
+        });
+        let native=native_dimensions(&plan).unwrap();
+        let options=SheetOptions{annotations:true,..Default::default()};
+        let svg=export_svg_with_native(&inputs,&options,"test",None,&native).unwrap();
+        assert_eq!(svg.matches("data-native-pmi=\"Haecceity\"").count(),1);
+        assert!(svg.contains("data-requirement-id=\"location/1\""));
+        assert!(svg.contains("data-face-ids=\"11 12\""));
+        assert!(!svg.contains(">20</text>"));
+        let mut stale=plan.clone();
+        stale["native_pmi_placement"][0]["nominal"]=serde_json::json!(21.);
+        assert!(native_dimensions(&stale).is_err());
     }
     #[test]
     fn production_annotation_validation(){

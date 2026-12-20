@@ -230,3 +230,18 @@ the parent pattern and the property view shows the native member IDs.
   Never represent the requirements inventory as a complete dimensioned
   manufacturing drawing. Windows compilation and model-level accuracy
   regression are separate acceptance gates.
+
+### Phase 3: original Haecceity linear PMI presentation
+
+The pinned 0.7.3 `presentation` feature is enabled (no additional dependency).
+`Required::dimension_kind`, native PMI face anchors, `measurements_for_part`,
+`dimension` and `Ladder::draw` now drive a first constrained placement path.
+Only a single unambiguous planar face at each end of a single location claim
+is lowered. Witness stations, native measured nominal, direction, and the
+front-facing true-size HLR view must agree with the Quiddity requirement.
+Others retain an explicit unplaced reason; no dimensions are invented.
+SVG uses native stroke polylines, including text and arrow glyphs, once, and
+fits their bounds with the drawing. The report retains every required and
+conveyed claim and reports native placement separately. This is not a complete
+manufacturing drawing or a claim of model-level accuracy. Native size, pattern,
+centreline, and datum/tolerance bindings remain a separate acceptance gate.
