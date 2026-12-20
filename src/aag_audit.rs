@@ -147,8 +147,9 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
         json!({"view":v.label(),"haecceity":a_stats,"occt":b_stats,
             "native_publication_preserved":publication_pass,
             "native_publication_error":publication.err(),
-            "source_visibility_agreement":a_keys==b_keys,
-            "source_class_agreement":a_class==b_class,
+            "reference_nonempty":!b.is_empty(),
+            "source_visibility_agreement":!a.is_empty() && !b.is_empty() && a_keys==b_keys,
+            "source_class_agreement":!a.is_empty() && !b.is_empty() && a_class==b_class,
             "matched_source_visibility_count":a_keys.intersection(&b_keys).count(),
             "max_absolute_bounds_delta_mm":bounds_delta,
             "haecceity_only_source_visibility":a_keys.difference(&b_keys).map(|v|format!("{v:?}")).collect::<Vec<_>>(),
@@ -179,6 +180,7 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
         "native_publication_preserved":rows.iter().all(|r|r["native_publication_preserved"]==true),
         "all_source_visibility_agreement":rows.iter().all(|r|r["source_visibility_agreement"]==true),
         "all_source_class_agreement":rows.iter().all(|r|r["source_class_agreement"]==true),
+        "all_reference_nonempty":rows.iter().all(|r|r["reference_nonempty"]==true),
         "views":rows,"section":section,"accuracy_pass":null})
 }
 
@@ -416,6 +418,8 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
     let mut hlr_compared=0usize;
     let mut hlr_preserved=0usize;
     let mut hlr_source_agreement=0usize;
+    let mut hlr_class_agreement=0usize;
+    let mut hlr_reference_nonempty=0usize;
     let (mut recognized,mut recognized_topology,mut step_total,mut step_placement_verified,mut step_recognized)=(0usize,0usize,0usize,0usize,0usize);
     let mut failed_recognition_cases=0usize;
     for (case_id, path) in jobs {
@@ -428,6 +432,8 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
                 hlr_compared += rows.iter().filter(|row|row["hlr_comparison"]["status"]=="compared" && row["hlr_comparison"]["section"]["status"]=="available").count();
                 hlr_preserved += rows.iter().filter(|r|r["hlr_comparison"]["native_publication_preserved"]==true).count();
                 hlr_source_agreement += rows.iter().filter(|r|r["hlr_comparison"]["all_source_visibility_agreement"]==true).count();
+                hlr_class_agreement += rows.iter().filter(|r|r["hlr_comparison"]["all_source_class_agreement"]==true).count();
+                hlr_reference_nonempty += rows.iter().filter(|r|r["hlr_comparison"]["all_reference_nonempty"]==true).count();
                 passed += rows.iter().filter(|row| row["structure_pass"].as_bool() == Some(true)).count();
                 native_verified += rows.iter().filter(|row| row["native_identity_verified"].as_bool() == Some(true)).count();
                 native_adjacency += rows.iter().filter(|row| row["native_adjacency_complete"].as_bool() == Some(true)).count();
@@ -473,6 +479,11 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
         "all_hlr_available":compare_projection && total>0 && failed_cases==0 && hlr_compared==total,
         "hlr_native_publication_preserved":hlr_preserved,
         "hlr_source_visibility_agreement":hlr_source_agreement,
+        "hlr_source_class_agreement":hlr_class_agreement,
+        "hlr_reference_nonempty":hlr_reference_nonempty,
+        "all_hlr_source_visibility_agreement":compare_projection && total>0 && failed_cases==0 && hlr_source_agreement==total,
+        "all_hlr_source_class_agreement":compare_projection && total>0 && failed_cases==0 && hlr_class_agreement==total,
+        "all_hlr_reference_nonempty":compare_projection && total>0 && failed_cases==0 && hlr_reference_nonempty==total,
         "all_hlr_native_publication_preserved":compare_projection && total>0 && failed_cases==0 && hlr_preserved==total,
         "occt_hlr_removal_ready":false,
         "failure_coverage":if total>0 {(total.saturating_sub(passed)) as f64/total as f64} else {1.0},
@@ -482,6 +493,6 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(output).map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(&mut file, &result).map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
-    if failed_cases == 0 && failed_recognition_cases==0 && passed == total && native_adjacency == total && total > 0 && (!compare_projection || (hlr_compared==total && hlr_preserved==total)) { Ok(()) }
+    if failed_cases == 0 && failed_recognition_cases==0 && passed == total && native_adjacency == total && total > 0 && (!compare_projection || (hlr_compared==total && hlr_preserved==total && hlr_reference_nonempty==total)) { Ok(()) }
     else { Err("AAG structure, recognition, native evidence or requested HLR comparison incomplete; inspect audit JSON".into()) }
 }
