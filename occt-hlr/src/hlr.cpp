@@ -71,7 +71,6 @@ static void append_extracted(
     uint8_t source_kind,
     size_t source_index,
     uint8_t curve_class,
-    const gp_Ax2& frame,
     double chord_tolerance,
     double angular_tolerance)
 {
@@ -91,9 +90,10 @@ static void append_extracted(
             coords.reserve(static_cast<size_t>(count) * 2);
             for (int i = 1; i <= count; ++i) {
                 const gp_Pnt point = samples.Value(i);
-                const gp_Vec delta(frame.Location(), point);
-                const double x = delta.Dot(gp_Vec(frame.XDirection()));
-                const double y = delta.Dot(gp_Vec(frame.YDirection()));
+                // HLRToShape's 2D compounds already lie in the projector XY plane.
+                // Applying the world-to-view frame again collapses orthographic views.
+                const double x = point.X();
+                const double y = point.Y();
                 if (!std::isfinite(x) || !std::isfinite(y)) {
                     coords.clear();
                     break;
@@ -211,17 +211,17 @@ rust::Vec<double> project_brep(
         out.push_back(static_cast<double>(source_faces.size()));
         for (size_t index = 0; index < source_edges.size(); ++index) {
             const TopoDS_Shape& source = source_edges[index];
-            append_extracted(out, filters.VCompound(source), 0, index, 0, frame, chord_tolerance, angular_tolerance);
-            append_extracted(out, filters.HCompound(source), 0, index, 1, frame, chord_tolerance, angular_tolerance);
-            append_extracted(out, filters.Rg1LineVCompound(source), 0, index, 2, frame, chord_tolerance, angular_tolerance);
-            append_extracted(out, filters.Rg1LineHCompound(source), 0, index, 3, frame, chord_tolerance, angular_tolerance);
-            append_extracted(out, filters.RgNLineVCompound(source), 0, index, 6, frame, chord_tolerance, angular_tolerance);
-            append_extracted(out, filters.RgNLineHCompound(source), 0, index, 7, frame, chord_tolerance, angular_tolerance);
+            append_extracted(out, filters.VCompound(source), 0, index, 0, chord_tolerance, angular_tolerance);
+            append_extracted(out, filters.HCompound(source), 0, index, 1, chord_tolerance, angular_tolerance);
+            append_extracted(out, filters.Rg1LineVCompound(source), 0, index, 2, chord_tolerance, angular_tolerance);
+            append_extracted(out, filters.Rg1LineHCompound(source), 0, index, 3, chord_tolerance, angular_tolerance);
+            append_extracted(out, filters.RgNLineVCompound(source), 0, index, 6, chord_tolerance, angular_tolerance);
+            append_extracted(out, filters.RgNLineHCompound(source), 0, index, 7, chord_tolerance, angular_tolerance);
         }
         for (size_t face_index = 0; face_index < source_faces.size(); ++face_index) {
             const TopoDS_Shape& source = source_faces[face_index];
-            append_extracted(out, filters.OutLineVCompound(source), 1, face_index, 4, frame, chord_tolerance, angular_tolerance);
-            append_extracted(out, filters.OutLineHCompound(source), 1, face_index, 5, frame, chord_tolerance, angular_tolerance);
+            append_extracted(out, filters.OutLineVCompound(source), 1, face_index, 4, chord_tolerance, angular_tolerance);
+            append_extracted(out, filters.OutLineHCompound(source), 1, face_index, 5, chord_tolerance, angular_tolerance);
         }
             return out;
     } catch (const Standard_Failure& failure) {

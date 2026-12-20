@@ -176,6 +176,25 @@ mod tests {
     }
 
     #[test]
+    fn orthographic_projector_coordinates_are_not_projected_twice() {
+        let block=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::new(4.,6.,8.));
+        let mut payload=Vec::new();
+        cadrum::Solid::write_brep([&block],&mut payload).unwrap();
+        for (direction,up,expected) in [
+            ([0.,1.,0.],[0.,0.,1.],[4.,8.]),
+            ([0.,0.,1.],[0.,1.,0.],[4.,6.]),
+            ([1.,0.,0.],[0.,0.,1.],[6.,8.]),
+        ] {
+            let result=project(&payload,&[],direction,up,0.01,0.05).unwrap();
+            let mut low=[f64::INFINITY;2];let mut high=[f64::NEG_INFINITY;2];
+            for point in result.curves.iter().flat_map(|curve|curve.points.iter()) {
+                for i in 0..2 {low[i]=low[i].min(point[i]);high[i]=high[i].max(point[i]);}
+            }
+            for i in 0..2 {assert!((high[i]-low[i]-expected[i]).abs()<1e-6,"orthographic span: {direction:?} {low:?} {high:?}");}
+        }
+    }
+
+    #[test]
     fn extracts_exact_visible_outline_from_spherical_face() {
         let sphere = cadrum::Solid::sphere(10.0);
         let mut payload = Vec::new();
