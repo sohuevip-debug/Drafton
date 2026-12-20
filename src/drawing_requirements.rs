@@ -264,13 +264,25 @@ pub(crate) fn requirement_inventory(
         let from_visible=visible_views(&links["from"]);
         let to_visible=visible_views(&links["to"]);
         let common_visible:Vec<_>=from_visible.iter().filter(|v|to_visible.contains(v)).collect();
+        let size_visible:Vec<String>=links["supports"].as_array().into_iter().flatten()
+            .flat_map(|support|visible_views(&support["binding"]))
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let candidate_status=match &requirement.kind {
+            Kind::Location{..} if common_visible.is_empty()=>"no_common_visible_evidence",
+            Kind::Location{..}=>"common_visible_evidence",
+            Kind::Size{..} if links["support_status"]=="ambiguous"=>"ambiguous_support",
+            Kind::Size{..} if size_visible.is_empty()=>"no_visible_size_evidence",
+            Kind::Size{..}=>"visible_size_evidence",
+            _=>"unsupported_requirement",
+        };
         let start=bind_faces(&requirement.start)?;
         let start_visible=visible_views(&start);
         requirement_links.push(serde_json::json!({
             "requirement_id":requirement.id,"links":links,
             "start":start,"start_visible_views":start_visible,
             "from_visible_views":from_visible,"to_visible_views":to_visible,
-            "common_visible_views":common_visible,
+            "common_visible_views":common_visible,"size_visible_views":size_visible,
+            "candidate_status":candidate_status,
             "anchor_status":"candidate_only"
         }));
     }
@@ -280,6 +292,11 @@ pub(crate) fn requirement_inventory(
     }
     let unresolved_size_count=requirement_links.iter().filter(|r|r["links"]["support_status"]=="unresolved").count();
     let ambiguous_size_count=requirement_links.iter().filter(|r|r["links"]["support_status"]=="ambiguous").count();
+    let mut candidate_status_counts=std::collections::BTreeMap::<String,usize>::new();
+    for link in &requirement_links {
+        let status=link["candidate_status"].as_str().ok_or("尺寸候选状态缺失")?;
+        *candidate_status_counts.entry(status.to_owned()).or_default()+=1;
+    }
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
@@ -287,6 +304,7 @@ pub(crate) fn requirement_inventory(
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
         "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":"not_resolved",
+        "candidate_status_counts":candidate_status_counts,
         "unresolved_size_count":unresolved_size_count,"ambiguous_size_count":ambiguous_size_count,
     });
     // serde_json converts nonfinite floats to null; required nominals are
@@ -329,6 +347,15 @@ mod tests{
         assert_eq!(report["dimension_anchor_status"],"not_resolved");
         let links=report["requirement_links"].as_array().unwrap();
         assert_eq!(links.len(),required);
+        let counts=report["candidate_status_counts"].as_object().unwrap();
+        assert_eq!(counts.values().map(|v|v.as_u64().unwrap()).sum::<u64>(),required as u64);
+        for link in links {
+            let from=link["from_visible_views"].as_array().unwrap();
+            let to=link["to_visible_views"].as_array().unwrap();
+            let common=link["common_visible_views"].as_array().unwrap();
+            assert!(common.iter().all(|v|from.contains(v)&&to.contains(v)));
+            assert_eq!(common.len(),from.iter().filter(|v|to.contains(v)).count());
+        }
         for (link,requirement) in links.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(link["requirement_id"],requirement["id"]);
             assert_eq!(link["anchor_status"],"candidate_only");
