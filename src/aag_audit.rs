@@ -439,6 +439,7 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
     let mut hlr_source_agreement=0usize;
     let mut hlr_class_agreement=0usize;
     let mut hlr_reference_nonempty=0usize;
+    let mut hlr_section_hatch_certified=0usize;
     let (mut recognized,mut recognized_topology,mut step_total,mut step_placement_verified,mut step_recognized)=(0usize,0usize,0usize,0usize,0usize);
     let mut failed_recognition_cases=0usize;
     for (case_id, path) in jobs {
@@ -453,6 +454,7 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
                 hlr_source_agreement += rows.iter().filter(|r|r["hlr_comparison"]["all_source_visibility_agreement"]==true).count();
                 hlr_class_agreement += rows.iter().filter(|r|r["hlr_comparison"]["all_source_class_agreement"]==true).count();
                 hlr_reference_nonempty += rows.iter().filter(|r|r["hlr_comparison"]["all_reference_nonempty"]==true).count();
+                hlr_section_hatch_certified += rows.iter().filter(|r|r["hlr_comparison"]["section"]["hatch_certified"]==true).count();
                 passed += rows.iter().filter(|row| row["structure_pass"].as_bool() == Some(true)).count();
                 native_verified += rows.iter().filter(|row| row["native_identity_verified"].as_bool() == Some(true)).count();
                 native_adjacency += rows.iter().filter(|row| row["native_adjacency_complete"].as_bool() == Some(true)).count();
@@ -500,6 +502,8 @@ pub(crate) fn run(manifest: &Path, output: &Path, compare_projection:bool) -> Re
         "hlr_source_visibility_agreement":hlr_source_agreement,
         "hlr_source_class_agreement":hlr_class_agreement,
         "hlr_reference_nonempty":hlr_reference_nonempty,
+        "hlr_section_hatch_certified":hlr_section_hatch_certified,
+        "all_hlr_section_hatch_certified":compare_projection && total>0 && failed_cases==0 && hlr_section_hatch_certified==total,
         "all_hlr_source_visibility_agreement":compare_projection && total>0 && failed_cases==0 && hlr_source_agreement==total,
         "all_hlr_source_class_agreement":compare_projection && total>0 && failed_cases==0 && hlr_class_agreement==total,
         "all_hlr_reference_nonempty":compare_projection && total>0 && failed_cases==0 && hlr_reference_nonempty==total,
