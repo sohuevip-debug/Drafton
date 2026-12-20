@@ -257,7 +257,10 @@ fn show_startup_error(message: &str) {
 pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepRecognition,
     geometry_id: cad_ir::GeometryId) -> serde_json::Value {
     let features: Vec<_> = recognition.features.iter().map(|f| serde_json::json!({
-        "family": f.family, "evidence_index": f.evidence_index,
+        "family": f.family, "evidence_index": f.native_recognition_id.is_none().then_some(f.evidence_index),
+        "adapter_record_index": f.evidence_index,
+        "native_recognition_id": f.native_recognition_id,
+        "native_recognition_member_ids": f.native_recognition_member_ids,
         "family_record_index": f.family_record_index,
         "defining_face_indices": f.defining_face_indices,
         "constituent_face_indices": f.constituent_face_indices,
@@ -272,7 +275,8 @@ pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepReco
         "parameters": f.parameters,
         "native_member_evidence_indices": f.native_member_evidence_indices,
         "relations":f.relations.iter().map(|r|serde_json::json!({"kind":format!("{:?}",r.kind),
-            "related_evidence_indices":r.related_feature_indices.iter().filter_map(|i|recognition.features.get(*i).map(|f|f.evidence_index)).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "related_evidence_indices":r.related_feature_indices.iter().filter_map(|i|recognition.features.get(*i).and_then(|f|f.native_recognition_id.is_none().then_some(f.evidence_index))).collect::<Vec<_>>(),
+            "related_native_recognition_ids":r.related_feature_indices.iter().filter_map(|i|recognition.features.get(*i).and_then(|f|f.native_recognition_id.as_deref())).collect::<Vec<_>>() })).collect::<Vec<_>>(),
     })).collect();
     let support:Vec<_>=recognition.supporting_evidence.iter().map(|f|serde_json::json!({
         "family":f.family,"evidence_index":f.evidence_index,"family_record_index":f.family_record_index,
@@ -289,8 +293,12 @@ pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepReco
         "related_entity_ids":f.related_entity_ids.iter().map(|id|id.0).collect::<Vec<_>>(),
     })).collect();
     serde_json::json!({"schema":"drafton.quiddity-inventory.v1","engine":"quiddity",
-        "geometry_id":geometry_id.0,"complete":recognition.original_inventory_parity.is_some() && recognition.recognizer_failure_count==0,
+        "geometry_id":geometry_id.0,"complete":recognition.original_inventory_parity.is_some() && recognition.recognizer_failure_count==0
+            && recognition.native_supplemental_parity.as_ref().and_then(|r|r.get("complete")).and_then(serde_json::Value::as_bool)==Some(true),
+        "evidence_complete":recognition.original_inventory_parity.is_some() && recognition.recognizer_failure_count==0,
         "original_inventory_parity":recognition.original_inventory_parity,
+        "native_supplemental_parity": recognition.native_supplemental_parity,
+        "native_supplemental_publication_complete": recognition.native_supplemental_parity.as_ref().and_then(|r|r.get("complete")).and_then(serde_json::Value::as_bool).unwrap_or(false),
         "original_inventory_parity_verified":recognition.original_inventory_parity.is_some(),
         "features":features,"supporting_evidence":support,"topology_features":topology,
         "candidate_count":recognition.candidate_count,
@@ -4280,8 +4288,8 @@ impl MyCadApp {
                                         ui.label(egui::RichText::new(format!("识别器定义边：{}", refs.join(", "))).small().weak());
                                     }
                                     ui.label(egui::RichText::new(format!(
-                                        "识别证据：Quiddity #{} · {}[{}] · 局部公差 {:.4} mm",
-                                        item.feature.evidence_index,
+                                        "识别证据：Quiddity {} · {}[{}] · 局部公差 {:.4} mm",
+                                        item.feature.native_recognition_id.as_ref().map(|id|format!("recognition/6 {id}")).unwrap_or_else(|| format!("evidence/1 #{}",item.feature.evidence_index)),
                                         item.feature.family,
                                         item.feature.family_record_index,
                                         item.feature.geometry_tolerance_mm,

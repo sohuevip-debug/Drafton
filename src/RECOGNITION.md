@@ -143,3 +143,32 @@ included in the headless inventory. The exact source-member order and each
 forward/backward mapped relation are audited before claiming Evidence parity.
 An unknown member-bearing family, missing member or altered order is not
 silently published as a complete combination.
+
+### Phase 2: verified recognition/6 supplement in interactive recognition
+
+The existing evidence/1 result is audited first, as before. On an ordered
+CAD-IR/Haecceity mapping, the separate original recognition/6 API now supplies
+the following additional families: cylindrical profiles, annular/face/round
+grooves, tapers, V-grooves, semicircular blind slots, V-channels, rectangular
+through notches, prismatic through cuts, gusset/slot/pocket/section-recess
+patterns. Only native Verified records are considered. The adapter preserves
+native record IDs, unmodified parameters, defining/constituent face indices
+and mapped CAD-IR IDs. Native pattern membership is resolved in record order
+against uniquely matching verified records with exact face identities; the
+original record's constituent domain must contain all member constituent
+faces. Unresolved members refuse the supplemental pattern rather than
+inventing a match. In particular a legacy pocket source is not assumed to
+equal an aggregated section recess. No extra geometric recognizer is used.
+
+No evidence/1 index is claimed for a recognition/6 feature. The UI and batch
+export identify both original namespaces and expose the supplement's
+separate publication status and rejected-record reasons. Legacy recess
+sources represented by section_recesses and oriented pattern aliases merged
+by recognition/6 are not repeated as independent menu counters.
+
+Interactive recognition currently invokes both native APIs: evidence/1
+unframed for stable existing placement and recognition/6 for the missing
+families. This is a temporary performance cost, not an alternative local
+algorithm. The headless evaluator reuses the full native document (no third
+recognition). Completion of all supplemental families is not a real-model
+accuracy or Windows build claim.

@@ -216,10 +216,10 @@ pub const MACHINING_MENU_GROUPS: &[(&str, &[&str])] = &[
 ("孔类", &["holes", "hole_through", "hole_blind", "hole_counterbore", "hole_countersink", "hole_spotface", "hole_additional_steps", "hole_unknown_bottom", "countersinks", "double_d_bores", "circular_blind_steps", "modelled_threads"]),
 ("轴类", &["turned_bodies", "turned_external_cone", "turned_internal_cone", "turned_with_bores", "turned_steps", "cylindrical_profiles", "flats", "grooves", "annular_grooves", "face_grooves", "round_grooves", "tapers", "v_grooves", "helical_springs"]),
 ("槽类", &["slots", "oriented_slots", "recess_channel", "recess_rectangular_channel", "recess_obround_channel", "semicircular_blind_slots", "v_channels", "rectangular_through_notches"]),
-("型腔类", &["section_recesses", "recess_pocket", "recess_rectangular_pocket", "recess_circular_pocket", "recess_obround_pocket", "recess_polygonal_pocket", "recess_edge_open", "recess_passage", "section_passages", "prismatic_through_cuts", "interior_voids", "cylindrical_pockets", "cylindrical_passages", "cylindrical_channels", "cylindrical_seats"]),
+("型腔类", &["section_recesses", "recess_pocket", "recess_rectangular_pocket", "recess_circular_pocket", "recess_obround_pocket", "recess_polygonal_pocket", "recess_edge_open", "recess_passage", "prismatic_through_cuts", "interior_voids"]),
 ("凸台/台阶", &["bosses", "polygonal_bosses", "polygonal_stock", "pads", "through_steps", "local_steps", "angled_steps", "paired_ramp_steps", "oblique_through_steps", "polygonal_oblique_through_steps", "gusset_ribs", "plates"]),
 ("倒角/圆角", &["chamfers", "chamfer_turned", "oriented_chamfers", "internal_bevels", "fillets", "fillet_convex", "fillet_concave", "fillet_turned", "blends", "fillet_chains", "fillet_groups"]),
-("阵列/重复", &["hole_patterns", "hole_pattern_linear", "hole_pattern_grid", "hole_pattern_rectangle", "hole_pattern_circle", "slot_patterns", "pocket_patterns", "circular_face_patterns", "oriented_slot_patterns", "section_recess_patterns", "gusset_rib_patterns"]),
+("阵列/重复", &["hole_patterns", "hole_pattern_linear", "hole_pattern_grid", "hole_pattern_rectangle", "hole_pattern_circle", "slot_patterns", "pocket_patterns", "circular_face_patterns", "section_recess_patterns", "gusset_rib_patterns"]),
 ("薄壁/其他", &["thin_wall_bodies", "sheet_metal_bodies", "freeform_surfaces"]),
 ];
 
@@ -432,8 +432,11 @@ pub struct FeatureRelation {
 
 #[derive(Clone, Debug)]
 pub struct RecognizedFeature {
-    /// Position in Quiddity's run-wide EvidenceDocument.features array.
+    /// EvidenceDocument position for evidence records; a disjoint adapter slot for recognition-only records.
     pub evidence_index: usize,
+    /// Original recognition/6 record identity, present only for supplemental native publication.
+    pub native_recognition_id: Option<String>,
+    pub native_recognition_member_ids: Vec<String>,
     /// Position within the published family array.
     pub family_record_index: usize,
     pub family: String,
@@ -607,6 +610,9 @@ pub struct BRepRecognition {
     pub recognizer_failure_count: usize,
     /// Present only after a successful native EvidenceDocument inventory audit.
     pub original_inventory_parity: Option<Value>,
+    /// Independent native recognition/6 output, reused by headless evaluation.
+    pub native_recognition_document: Option<quiddity::recognition::RecognitionDocument>,
+    pub native_supplemental_parity: Option<Value>,
     /// Exact per-edge adjacency classes computed from the same converted B-rep
     /// used by the machining recognisers.
     pub edge_adjacencies: BTreeMap<TopologyId, EdgeAdjacencyKind>,
@@ -850,6 +856,8 @@ pub(crate) fn recognize_brep_with_frames(brep:&BRepTopology,graph:&BrepAag,unit_
                 rejected_candidate_count: 0,
                 recognizer_failure_count: 1,
                 original_inventory_parity: None,
+            native_recognition_document: None,
+            native_supplemental_parity: None,
                 edge_adjacencies: BTreeMap::new(),
             });
         }
@@ -879,6 +887,8 @@ pub(crate) fn recognize_mapped_part(brep:&BRepTopology,graph:&BrepAag,part:&Part
             rejected_candidate_count: 0,
             recognizer_failure_count: 0,
             original_inventory_parity: None,
+            native_recognition_document: None,
+            native_supplemental_parity: None,
             edge_adjacencies,
         });
     }
@@ -912,6 +922,8 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
             rejected_candidate_count: 0,
             recognizer_failure_count: 0,
             original_inventory_parity: None,
+            native_recognition_document: None,
+            native_supplemental_parity: None,
             edge_adjacencies: BTreeMap::new(),
         });
     }
@@ -999,6 +1011,8 @@ fn recognize_part(
         rejected_candidate_count: evidence.rejected_candidates.len(),
         recognizer_failure_count: evidence.failures.len(),
         original_inventory_parity: None,
+            native_recognition_document: None,
+            native_supplemental_parity: None,
         edge_adjacencies: BTreeMap::new(),
     };
 
@@ -1158,6 +1172,8 @@ fn recognize_part(
         }
         result.features.push(RecognizedFeature {
             evidence_index,
+            native_recognition_id: None,
+            native_recognition_member_ids: Vec::new(),
             family_record_index: record.index,
             family: record.family.to_string(),
             category: FeatureCategory::from_family(record.family),
@@ -1272,6 +1288,9 @@ fn recognize_part(
     // locally dropped accepted record must never look like an engine success.
     verify_evidence_inventory(&evidence, &result, source_brep)?;
     result.original_inventory_parity = Some(inventory_parity_summary(&evidence, &result));
+    if let Some(brep) = source_brep {
+        append_full_native_recognition(part, brep, unit_scale_to_mm, evidence.features.len(), &mut result);
+    }
     if result.features.is_empty() {
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
     }
@@ -1315,26 +1334,212 @@ fn inventory_parity_summary(
         "original_rejected_candidate_count": original.rejected_candidates.len()})
 }
 
+/// These recognition/6 families are not published as accepted features by
+/// evidence/1 in the pinned 0.7.3 API. Recess source aliases are intentionally
+/// not duplicated: evidence/1 consolidates them into section_recesses.
+const FULL_NATIVE_ONLY_FAMILIES: &[&str] = &[
+    "cylindrical_profiles", "annular_grooves", "face_grooves", "round_grooves",
+    "tapers", "v_grooves", "semicircular_blind_slots", "v_channels",
+    "rectangular_through_notches", "prismatic_through_cuts",
+    "gusset_rib_patterns", "slot_patterns", "pocket_patterns", "section_recess_patterns",
+];
+
+#[cfg(test)]
+#[test]
+fn full_native_catalog_mapped_from_pinned_original_publication() {
+    use quiddity::evidence_view::PHYSICAL_FAMILIES;
+    let menu: BTreeSet<&str> = MACHINING_MENU_GROUPS.iter()
+        .flat_map(|(_,selectors)| selectors.iter().copied()).collect();
+    for &family in FULL_NATIVE_ONLY_FAMILIES {
+        assert!(quiddity::recognition::record_types(family).is_some(), "not a recognition/6 family: {family}");
+        assert!(!PHYSICAL_FAMILIES.contains(&family), "duplicate evidence family: {family}");
+        assert!(menu.contains(family), "missing UI mapping: {family}");
+        assert_eq!(quiddity_record_role(family,&serde_json::json!({})),QuiddityRecordRole::Feature);
+    }
+}
+
+fn load_full_native_document(part: &Part) -> Result<quiddity::recognition::RecognitionDocument, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let recognition = quiddity::recognise_with(part, &quiddity::RecognitionOptions::default());
+        quiddity::recognition::document(&recognition, part.faces.len())
+    })).map_err(|_| "original recognition/6 document panicked".to_string())
+}
+
+fn complete_native_document(doc: &quiddity::recognition::RecognitionDocument, face_count: usize) -> bool {
+    doc.complete != Some(false) && doc.failures.is_empty()
+        && doc.schema_version == "quiddity-rust/recognition/6"
+        && doc.coordinate_space == "file" && doc.face_count == face_count
+}
+
+fn append_full_native_recognition(
+    part: &Part, brep: &BRepTopology, scale: f64, evidence_len: usize, mapped: &mut BRepRecognition,
+) {
+    let document = match load_full_native_document(part) {
+        Ok(doc) => doc,
+        Err(reason) => {
+            mapped.diagnostics.push(format!("Quiddity 完整识别接口不可用：{reason}"));
+            mapped.native_supplemental_parity = Some(serde_json::json!({"complete":false,"error":reason}));
+            return;
+        }
+    };
+    if !complete_native_document(&document, part.faces.len()) {
+        mapped.diagnostics.push("Quiddity recognition/6 不完整或契约不符，未发布补充特征。".into());
+        mapped.native_supplemental_parity = Some(serde_json::json!({"complete":false,"error":"native document incomplete or incompatible"}));
+    } else {
+        let report = append_verified_native_records(&document.records, brep, part.edges.len(), scale, evidence_len, mapped);
+        mapped.native_supplemental_parity = Some(report);
+    }
+    mapped.native_recognition_document = Some(document);
+}
+
+fn exact_face_indices(a: &[usize], b: &[usize]) -> bool {
+    let mut left = a.to_vec(); left.sort_unstable();
+    let mut right = b.to_vec(); right.sort_unstable();
+    left == right
+}
+
+/// Resolve an original recognition/6 member to one existing published feature.
+/// The only aliases here are the upstream publication's explicit merges of
+/// oriented slots/chamfers. Never guess a member from position or geometry.
+fn native_member_result_index(
+    member: &quiddity::recognition::Record, features: &[RecognizedFeature],
+) -> Result<usize, String> {
+    use quiddity::features::evidence::EvidenceStatus;
+    if member.is_refusal() || member.evidence_status != EvidenceStatus::Verified || member.faces.is_empty() {
+        return Err(format!("member {} is not a verified native occurrence", member.id));
+    }
+    let mut matching = features.iter().enumerate().filter(|(_, f)| {
+        let same_family = f.family == member.family
+            || (member.family == "slots" && f.family == "oriented_slots")
+            || (member.family == "chamfers" && f.family == "oriented_chamfers");
+        same_family && exact_face_indices(&member.faces, &f.defining_face_indices)
+            && exact_face_indices(&member.constituent_faces, &f.constituent_face_indices)
+            && f.native_recognition_id.as_ref().is_none_or(|id| id == &member.id)
+    }).map(|(i,_)| i);
+    let first = matching.next().ok_or_else(|| format!("member {} has no exact mapped feature", member.id))?;
+    if matching.next().is_some() {
+        return Err(format!("member {} has ambiguous mapped identity", member.id));
+    }
+    Ok(first)
+}
+
+fn append_verified_native_records(
+    records: &[quiddity::recognition::Record], brep: &BRepTopology, native_edge_count: usize,
+    scale: f64, evidence_len: usize, mapped: &mut BRepRecognition,
+) -> Value {
+    use quiddity::features::evidence::EvidenceStatus;
+    let face_ids: Vec<_> = brep.faces.iter().map(|f| f.id).collect();
+    let edge_ids: Vec<_> = brep.edges.iter().take(native_edge_count).map(|e| e.id).collect();
+    let by_id: BTreeMap<_,_> = records.iter().map(|r| (r.id.as_str(), r)).collect();
+    if by_id.len() != records.len() || edge_ids.len() != native_edge_count {
+        return serde_json::json!({"complete":false,"error":"duplicate native record ID or incompatible edge domain"});
+    }
+    let evidence_families: BTreeSet<_> = mapped.features.iter().map(|f| f.family.clone()).collect();
+    let mut counts: BTreeMap<String,[usize;4]> = BTreeMap::new();
+    let mut rejected = Vec::new();
+    // Independent records first, then derived records. A failed member lookup
+    // refuses only that supplemental record, without mutating accepted results.
+    for derived in [false, true] {
+        for (ordinal, r) in records.iter().enumerate() {
+            if !FULL_NATIVE_ONLY_FAMILIES.contains(&r.family.as_str())
+                || member_relation_kind(&r.family).is_some() != derived { continue; }
+            let row = counts.entry(r.family.clone()).or_default();
+            if r.is_refusal() || r.evidence_status != EvidenceStatus::Verified {
+                row[2] += 1; continue;
+            }
+            row[0] += 1;
+            let build = (|| -> Result<(RecognizedFeature,Vec<usize>),String> {
+                if evidence_families.contains(&r.family) {
+                    return Err("family already published by evidence/1; refused duplicate namespace".into());
+                }
+                if r.faces.is_empty() || !r.faces.iter().all(|f| r.constituent_faces.contains(f)) {
+                    return Err("native defining faces missing from constituent set".into());
+                }
+                let prefix = format!("{}/",r.family);
+                let family_record_index = r.id.strip_prefix(prefix.as_str())
+                    .and_then(|index| index.parse::<usize>().ok()).ok_or("invalid native record ID")?;
+                let mut members = Vec::new();
+                let mut groups = Vec::new();
+                if derived && r.members.is_empty() { return Err("derived record has no native members".into()); }
+                if !derived && !r.members.is_empty() { return Err("unmapped native member relation".into()); }
+                for id in &r.members {
+                    let member = by_id.get(id.as_str()).ok_or("native member ID absent from document")?;
+                    let result_index = native_member_result_index(member,&mapped.features)?;
+                    if members.contains(&result_index) { return Err("duplicate native member".into()); }
+                    if !member.constituent_faces.iter().all(|face| r.constituent_faces.contains(face)) {
+                        return Err("native member constituent faces outside the owner record".into());
+                    }
+                    members.push(result_index);
+                    groups.push(member.constituent_faces.clone());
+                }
+                validate_feature_face_indices(&r.faces,&r.constituent_faces,&[],&groups,face_ids.len())?;
+                let parameters = Value::Object(r.parameters.clone());
+                let defining_edge_indices = parse_edge_indices(&parameters)?;
+                let defining_edges = map_edge_indices(&defining_edge_indices,&edge_ids)?;
+                let record = RecognizedFeature {
+                    evidence_index: evidence_len.checked_add(ordinal).ok_or("native adapter index overflow")?,
+                    native_recognition_id: Some(r.id.clone()),
+                    native_recognition_member_ids: r.members.clone(),
+                    family_record_index, family:r.family.clone(), category:FeatureCategory::from_family(&r.family),
+                    parameters, defining_face_indices:r.faces.clone(), constituent_face_indices:r.constituent_faces.clone(),
+                    host_face_indices:Vec::new(), instance_face_group_indices:groups.clone(),
+                    defining_faces:map_face_indices(&r.faces,&face_ids)?,
+                    constituent_faces:map_face_indices(&r.constituent_faces,&face_ids)?,
+                    host_faces:Vec::new(), instance_face_groups:map_face_groups(&groups,&face_ids)?,
+                    geometry_tolerance_mm:feature_geometry_tolerance_mm(Some(brep),&r.constituent_faces,&defining_edge_indices,scale),
+                    defining_edge_indices, defining_edges, boundary_edges:Vec::new(), boundary_chains:Vec::new(),
+                    native_member_evidence_indices:Vec::new(), relations:Vec::new(),
+                };
+                Ok((record,members))
+            })();
+            match build {
+                Ok((mut feature, members)) => {
+                    if let Some(kind) = member_relation_kind(&r.family) {
+                        let owner = mapped.features.len();
+                        feature.relations.push(FeatureRelation {kind,related_feature_indices:members.clone(),
+                            detail:"Quiddity recognition/6 原版成员。".into()});
+                        for member in members {
+                            mapped.features[member].relations.push(FeatureRelation {kind,related_feature_indices:vec![owner],
+                                detail:format!("属于 Quiddity 原版 {}",r.id)});
+                        }
+                    }
+                    mapped.features.push(feature);
+                    row[1] += 1;
+                }
+                Err(reason) => {
+                    row[3] += 1;
+                    rejected.push(serde_json::json!({"id":r.id,"family":r.family,"reason":reason}));
+                    mapped.diagnostics.push(format!("Quiddity recognition/6 {} 未发布：{reason}",r.id));
+                }
+            }
+        }
+    }
+    let families: BTreeMap<_,_> = counts.into_iter().map(|(family,c)| (family,serde_json::json!({
+        "native_verified":c[0],"published":c[1],"native_unproved_or_refused":c[2],"adapter_refused":c[3]
+    }))).collect();
+    serde_json::json!({"complete":rejected.is_empty(),"source_schema":"quiddity-rust/recognition/6",
+        "families":families,"rejected":rejected})
+}
+
 /// Independent full native recognition reference for headless evaluation.
 /// The production EvidenceDocument adapter is deliberately unchanged here:
 /// recognition/6 and evidence/1 are different publication contracts.
 pub fn native_recognition_reference(part: &Part, mapped: &BRepRecognition) -> Value {
-    let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let recognition = quiddity::recognise_with(part, &quiddity::RecognitionOptions::default());
-        quiddity::recognition::document(&recognition, part.faces.len())
-    }));
-    let Ok(native) = native else {
-        return serde_json::json!({"complete":false,"error":"original recognition document panicked"});
+    let owned;
+    let native = if let Some(doc) = mapped.native_recognition_document.as_ref() { doc } else {
+        owned = match load_full_native_document(part) {
+            Ok(doc) => doc,
+            Err(error) => return serde_json::json!({"complete":false,"error":error}),
+        };
+        &owned
     };
-    let complete = native.complete != Some(false) && native.failures.is_empty()
-        && native.schema_version == "quiddity-rust/recognition/6"
-        && native.coordinate_space == "file" && native.face_count == part.faces.len();
+    let complete = complete_native_document(native, part.faces.len());
     let comparison = if complete && mapped.original_inventory_parity.is_some() {
         Some(compare_native_reference_records(&native.records, &mapped.features))
     } else { None };
     serde_json::json!({"complete":complete,"comparison":comparison,
         "reference_document":native,
-        "scope":"native recognition/6 vs Drafton evidence/1; exact record values, no geometric reclassification"})
+        "scope":"native recognition/6 vs Drafton combined publication; exact record values, no geometric reclassification"})
 }
 
 /// Match only a unique original verified family + defining-face set. The
@@ -1398,7 +1603,8 @@ fn compare_native_reference_records(
         exact &= outcome == "exact";
         details.push(serde_json::json!({"family":k.0,"defining_face_indices":k.1,
             "native_record_ids":originals.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),
-            "drafton_evidence_indices":published.iter().map(|f|f.evidence_index).collect::<Vec<_>>(),
+            "drafton_evidence_indices":published.iter().map(|f|f.native_recognition_id.is_none().then_some(f.evidence_index)).collect::<Vec<_>>(),
+            "drafton_native_recognition_ids":published.iter().map(|f|f.native_recognition_id.as_deref()).collect::<Vec<_>>(),
             "outcome":outcome,"constituent_faces_exact":constituent_equal,"parameters_exact":parameters_equal}));
     }
     let families: BTreeMap<_,_> = counts.into_iter().map(|(family,c)| (family,
@@ -3279,6 +3485,8 @@ mod tests {
     fn empty_recognized_feature(family: &str, parameters: Value) -> RecognizedFeature {
         RecognizedFeature {
             evidence_index: 0,
+            native_recognition_id: None,
+            native_recognition_member_ids: Vec::new(),
             family_record_index: 0,
             family: family.into(),
             category: FeatureCategory::from_family(family),
@@ -3299,6 +3507,50 @@ mod tests {
             native_member_evidence_indices: Vec::new(),
             relations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn supplemental_native_records_preserve_identity_and_refuse_unproved_or_missing_members() {
+        use quiddity::recognition::Record;
+        use quiddity::features::evidence::EvidenceStatus;
+        let solid = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::new(2.,3.,4.));
+        let snapshot = crate::step_snapshot::extract(&solid).expect("native snapshot");
+        let brep = &snapshot.brep;
+        let record = |id: &str, family: &str, ty: &str, faces: Vec<usize>| {
+            let mut r=Record::new(id.into(),family.into(),ty.into(),faces.clone(),serde_json::Map::new());
+            r.constituent_faces=faces; r.evidence_status=EvidenceStatus::Verified; r
+        };
+        let mut original=vec![
+            record("tapers/0","tapers","Taper",vec![0]),
+            record("round_grooves/0","round_grooves","RoundGroove",vec![1]),
+            record("section_recesses/0","section_recesses","SectionRecess",vec![2]),
+            record("section_recesses/1","section_recesses","SectionRecess",vec![3]),
+            record("section_recess_patterns/0","section_recess_patterns","SectionRecessArray",vec![2,3]),
+            record("slot_patterns/0","slot_patterns","SlotArray",vec![4]),
+        ];
+        original[1].evidence_status=EvidenceStatus::Unproved;
+        original[4].members=vec!["section_recesses/1".into(),"section_recesses/0".into()];
+        original[5].members=vec!["slots/99".into()];
+        let mut mapped=BRepRecognition::default();
+        for index in [2,3] {
+            let mut f=empty_recognized_feature("section_recesses",serde_json::json!({}));
+            f.evidence_index=index; f.defining_face_indices=vec![index]; f.constituent_face_indices=vec![index];
+            mapped.features.push(f);
+        }
+        let report=append_verified_native_records(&original,brep,brep.edges.len(),1.0,6,&mut mapped);
+        assert_eq!(mapped.features.len(),4);
+        let taper=&mapped.features[2];
+        assert_eq!(taper.native_recognition_id.as_deref(),Some("tapers/0"));
+        assert_eq!(taper.defining_faces,vec![brep.faces[0].id]);
+        assert_eq!(taper.evidence_index,6);
+        let pattern=&mapped.features[3];
+        assert_eq!(pattern.native_recognition_member_ids,vec!["section_recesses/1".to_string(),"section_recesses/0".to_string()]);
+        assert_eq!(pattern.instance_face_groups,vec![vec![brep.faces[3].id],vec![brep.faces[2].id]]);
+        assert_eq!(pattern.relations[0].related_feature_indices,vec![1,0]);
+        assert_eq!(mapped.features[0].relations[0].related_feature_indices,vec![3]);
+        assert_eq!(report["families"]["round_grooves"]["native_unproved_or_refused"],1);
+        assert_eq!(report["families"]["slot_patterns"]["adapter_refused"],1);
+        assert_eq!(report["complete"],false);
     }
 
     #[test]
