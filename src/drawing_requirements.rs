@@ -285,6 +285,30 @@ pub(crate) fn requirement_inventory(
             Kind::Size{..}=>"visible_size_evidence",
             _=>"unsupported_requirement",
         };
+        // A location dimension can only be shown true-size in a camera
+        // whose image plane contains the native measurement direction.
+        // This is a drawing eligibility test, not a new recognition rule.
+        let mut true_size_views=Vec::new();
+        if let Kind::Location{direction,..}=&requirement.kind {
+            let origin=source_point([0.;3])?;
+            let tip=source_point(*direction)?;
+            let d=[tip[0]-origin[0],tip[1]-origin[1],tip[2]-origin[2]];
+            let length=d.iter().map(|v|v*v).sum::<f64>().sqrt();
+            if !length.is_finite() || (length-1.).abs()>1e-7 {
+                return Err("原生尺寸方向不是单位向量".into());
+            }
+            for &view in &views {
+                let (toward,up)=view.camera();
+                let camera=quiddity::kernel::hlr::View::new(toward,up).ok_or("尺寸投影相机无效")?;
+                let a=camera.map(origin);
+                let b=camera.map(tip);
+                let projected_length=(b[0]-a[0]).hypot(b[1]-a[1]);
+                if (projected_length-length).abs()<=1e-7 &&
+                    common_visible.iter().any(|v|v.as_str()==view.label()){
+                    true_size_views.push(view.label());
+                }
+            }
+        }
         let start=bind_faces(&requirement.start)?;
         let start_visible=visible_views(&start);
         requirement_links.push(serde_json::json!({
@@ -293,6 +317,7 @@ pub(crate) fn requirement_inventory(
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "candidate_status":candidate_status,
+            "true_size_visible_views":true_size_views,
             "anchor_status":"candidate_only"
         }));
     }
@@ -367,6 +392,8 @@ mod tests{
             let common=link["common_visible_views"].as_array().unwrap();
             assert!(common.iter().all(|v|from.contains(v)&&to.contains(v)));
             assert_eq!(common.len(),from.iter().filter(|v|to.contains(v)).count());
+            let eligible=link["true_size_visible_views"].as_array().unwrap();
+            assert!(eligible.iter().all(|v|common.contains(v)));
         }
         for (link,requirement) in links.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(link["requirement_id"],requirement["id"]);
