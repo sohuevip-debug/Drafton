@@ -114,7 +114,7 @@ fn source(source:ProjectionSource)->(&'static str,u64) {match source {Projection
 /// SVG supports exact straight lines and elliptical arcs. The rational spline
 /// payload is preserved as original parameters, while SVG displays the engine's
 /// sampled points; never advertise a polyline as an exact spline.
-fn exact_metadata(exact:&Exact)->Result<serde_json::Value,String>{
+pub(crate) fn exact_metadata(exact:&Exact)->Result<serde_json::Value,String>{
     let value=match exact{
         Exact::Line(a,b)=>serde_json::json!({"type":"line","start":a,"end":b}),
         Exact::Conic{centre,radii,x_axis,y_axis,t0,t1}=>serde_json::json!({

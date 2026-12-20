@@ -43,6 +43,41 @@ pub(crate) fn with_part<T>(
     }
 }
 
+/// Shared projection publication contract for cached drawings and fresh plans.
+pub(crate) fn projection_row(curve:&crate::drawing_engine::DrawingCurve)->Result<serde_json::Value,String>{
+    use crate::machining::legacy_quiddity::ProjectionSource;
+    let (kind,id)=match curve.source {
+        ProjectionSource::Edge(id)=>("edge",id),
+        ProjectionSource::Face(id)=>("face",id),
+    };
+    let segment=curve.source_segments.first().ok_or("原版投影片段身份缺失")?;
+    if curve.source_segments.len()!=1 || curve.points.len()<2 ||
+        curve.points.iter().flatten().any(|v|!v.is_finite()){
+        return Err("原版投影片段或坐标不完整".into());
+    }
+    let exact=curve.exact.as_ref().map(crate::drawing_sheet::exact_metadata).transpose()?;
+    Ok(serde_json::json!({
+        "exact":exact,"view":curve.view.label(),"source_kind":kind,"topology_id":id.0,
+        "segment_index":segment.segment_index,"hidden":curve.line_class.is_hidden(),
+        "has_exact_curve":curve.exact.is_some(),"points_mm":curve.points,
+        "line_class":format!("{:?}",curve.line_class)
+    }))
+}
+
+pub(crate) fn verify_projection_snapshot(cached:&[serde_json::Value],inventory:&serde_json::Value)->Result<(),String>{
+    let fresh=inventory["projection_index"].as_array().ok_or("尺寸规划投影索引缺失")?;
+    // Compare complete rows as multisets; order alone is not identity.
+    let canonical=|rows:&[serde_json::Value]|{
+        let mut rows=rows.iter().map(serde_json::Value::to_string).collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows
+    };
+    if cached.is_empty()||canonical(cached)!=canonical(fresh){
+        return Err("当前图纸与原版尺寸规划投影不一致；请重新导入及识别，避免关联旧拓扑。".into());
+    }
+    Ok(())
+}
+
 /// The native planner, including its own inferred frame and explicitly
 /// conveyed/deferred dimensions, is the authority. This is a draft requirement
 /// inventory, not a final manufacturable dimension/tolerance scheme.
@@ -101,12 +136,7 @@ pub(crate) fn requirement_inventory(
                 ProjectionSource::Face(id)=>face_ids.contains(&id.0),
             };
             if !known{return Err(format!("尺寸规划投影来源不存在：{kind} {}",id.0));}
-            projection_index.push(serde_json::json!({
-                "view":view.label(),"source_kind":kind,"topology_id":id.0,
-                "segment_index":curve.source_segments[0].segment_index,
-                "hidden":curve.line_class.is_hidden(),"has_exact_curve":curve.exact.is_some(),
-                "points_mm":curve.points,"line_class":format!("{:?}",curve.line_class)
-            }));
+            projection_index.push(projection_row(&curve)?);
         }
     }
     // Resolve only explicit native face references, never infer an anchor from
@@ -382,6 +412,17 @@ pub(crate) fn requirement_inventory(
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn cached_projection_must_match_native_plan(){
+        let a=serde_json::json!({"view":"front","topology_id":1,"points_mm":[[0,0],[1,0]]});
+        let b=serde_json::json!({"view":"front","topology_id":2,"points_mm":[[0,0],[0,1]]});
+        let report=serde_json::json!({"projection_index":[b.clone(),a.clone()]});
+        assert!(verify_projection_snapshot(&[a.clone(),b.clone()],&report).is_ok());
+        assert!(verify_projection_snapshot(&[a.clone()],&report).is_err());
+        let mut stale=b;
+        stale["points_mm"]=serde_json::json!([[0,0],[0,2]]);
+        assert!(verify_projection_snapshot(&[a,stale],&report).is_err());
+    }
     #[test]
     fn original_dimension_planner_retains_face_namespace(){
         let solid=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::new(4.,6.,8.));

@@ -1431,6 +1431,7 @@ fn inventory_parity_summary(
         "coordinate_space": original.coordinate_space, "families": families,
         "exact_record_parameters_and_face_edge_indices_verified": true,
         "exact_member_links_verified": true,
+        "original_recognizer_failure_count":original.failures.len(),
         "original_candidate_count": original.candidates.len(),
         "original_rejected_candidate_count": original.rejected_candidates.len()})
 }

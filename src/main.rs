@@ -298,7 +298,7 @@ pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepReco
     serde_json::json!({"schema":"drafton.quiddity-inventory.v1","engine":"quiddity",
         "geometry_id":geometry_id.0,"complete":recognition.original_inventory_parity.is_some() && recognition.recognizer_failure_count==0
             && recognition.native_supplemental_parity.as_ref().and_then(|r|r.get("complete")).and_then(serde_json::Value::as_bool)==Some(true),
-        "evidence_complete":recognition.original_inventory_parity.is_some() && recognition.recognizer_failure_count==0,
+        "evidence_complete":recognition.original_inventory_parity.as_ref().and_then(|r|r["original_recognizer_failure_count"].as_u64())==Some(0),
         "original_inventory_parity":recognition.original_inventory_parity,
         "native_supplemental_parity": recognition.native_supplemental_parity,
         "native_supplemental_publication_complete": recognition.native_supplemental_parity.as_ref().and_then(|r|r.get("complete")).and_then(serde_json::Value::as_bool).unwrap_or(false),
@@ -512,7 +512,7 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             export["native_only_pole_edge_count"]=serde_json::json!(mapped.brep.edges.len()-mapped.part.edges.len());
             // Complete means the adapter also passed the raw Evidence inventory audit.
             // This is mapping parity, not ground-truth machining accuracy.
-            export["original_inventory_parity_verified"]=serde_json::json!(recognition.original_inventory_parity.is_some() && recognition.recognizer_failure_count==0);
+            export["original_inventory_parity_verified"]=serde_json::json!(recognition.original_inventory_parity.is_some());
             export["dataset_face_alignment_verified"]=serde_json::json!(false);
             export["diagnostics"]=serde_json::json!(recognition.diagnostics);
             Ok(export)
@@ -2125,7 +2125,7 @@ impl MyCadApp {
     fn export_selected_drawing(&mut self, ctx:&egui::Context) {
         if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
         let include_plan=self.drawing_options.annotations;
-        let result=(||->Result<(String,usize,Option<cad_ir::GeometryId>),String>{
+        let result=(||->Result<(String,usize,Option<cad_ir::GeometryId>,Vec<serde_json::Value>),String>{
             let topology=self.selected_drawing_topology()?;
             if include_plan&&(topology.recognizer_failure_count!=0||topology.geometry_id.is_none()){
                 return Err("原版识别不完整或几何身份缺失；不能附加尺寸规划。可选择仅导出投影。".into());
@@ -2137,9 +2137,16 @@ impl MyCadApp {
                 SheetInput{view:projection.view,drawing:&projection.drawing,annotations:&[],backend,section:None}
             }).collect();
             let svg=drawing_sheet::export_svg(&inputs,&self.drawing_options,title,None)?;
-            Ok((svg,topology.model_index,topology.geometry_id))
+            let mut cached=Vec::new();
+            if include_plan {
+                for input in &inputs {
+                    if input.backend!="Haecceity" {return Err("备用 OCCT 投影不能绑定原版尺寸规划".into());}
+                    for curve in &input.drawing.curves {cached.push(drawing_requirements::projection_row(curve)?);}
+                }
+            }
+            Ok((svg,topology.model_index,topology.geometry_id,cached))
         })();
-        let (svg,model_index,geometry_id)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
+        let (svg,model_index,geometry_id,cached)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
         let label=geometry_id.map_or_else(||"selected".into(),|id|id.0.to_string());
         let Some(path)=rfd::FileDialog::new().add_filter("SVG 工程图",&["svg"])
             .set_file_name(&format!("geometry_{label}.svg")).save_file()else{return;};
@@ -2161,6 +2168,7 @@ impl MyCadApp {
             let result=(||->Result<String,String>{
                 let (inventory,required,conveyed)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
                     |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry_id))?;
+                drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
                 let svg=drawing_sheet::attach_native_dimension_plan(svg,&inventory,geometry_id.0)?;
                 std::fs::write(&path,svg).map_err(|e|format!("写入 SVG 失败：{e}"))?;
                 Ok(format!("投影和 Quiddity 原版尺寸清单已导出：{required} 项要求 / {conveyed} 项已表达或延后；尚未放置尺寸线：{}",path.display()))
