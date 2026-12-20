@@ -137,8 +137,10 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
             Some(delta)
         })();
         let publication=crate::drawing_engine::preserve_native_curves(a,*v);
-        let publication_pass=publication.as_ref().is_ok_and(|(curves,_)|
+        let publication_pass=!a.is_empty() && publication.as_ref().is_ok_and(|(curves,_)|
             curves.len()==a.len() && curves.iter().zip(a).all(|(mapped,raw)|
+                mapped.source==raw.source && mapped.view==*v &&
+                mapped.source_entities.as_slice()==[raw.source] &&
                 mapped.source_segments.as_slice()==[raw.id] && mapped.points==raw.points &&
                 mapped.line_class.is_hidden()==!raw.visible &&
                 mapped.exact.is_some()==raw.exact.is_some()));
