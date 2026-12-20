@@ -227,7 +227,7 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         let id=row["requirement_id"].as_str().ok_or("PMI 要求 ID 缺失")?;
         if req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份不一致".into());}
         if row["status"]=="unplaced"{continue;}
-        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"))||row["nominal"]!=req["nominal"]{
+        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"|"native_bolt_circle_placed"))||row["nominal"]!=req["nominal"]{
             return Err("原版 PMI 状态或名义值不一致".into());
         }
         let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版 PMI 视图不支持")?;
@@ -317,15 +317,29 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
             if face_ids!=[a,b]||stage.is_empty()||stage!=placed_stage||row["role"]!=link["links"]["role"]||link["requirement_id"].as_str()!=Some(id){
                 return Err("原版深度起止面或阶段身份不一致".into());
             }
-        }else if row["status"]=="native_group_diameter_placed"{
+        }else if row["status"]=="native_group_diameter_placed"||row["status"]=="native_bolt_circle_placed"{
+            let bolt_circle=row["status"]=="native_bolt_circle_placed";
             let link=&inventory["requirement_links"][index];
             let members=link["native_group_members"].as_array().ok_or("原版计数孔成员缺失")?;
             let sites=row["member_sites"].as_array().ok_or("原版计数孔口位置缺失")?;
             let covers=req["covers"].as_array().ok_or("原版计数孔覆盖身份缺失")?;
             if members.len()<2||members.len()!=sites.len()||members.len()!=covers.len()||
-                row["count"]!=req["count"]||row["count"].as_u64()!=Some(members.len() as u64)||
-                link["requirement_id"].as_str()!=Some(id)||row["role"]!="bore.diameter"||link["links"]["role"]!="bore.diameter"{
+                row["count"]!=req["count"]||row["count"].as_u64()!=Some(if bolt_circle{1}else{members.len() as u64})||
+                link["requirement_id"].as_str()!=Some(id)||row["role"]!=(if bolt_circle{"bolt_circle.diameter"}else{"bore.diameter"})||row["role"]!=link["links"]["role"]{
                 return Err("原版计数孔数量或要求不一致".into());
+            }
+            if bolt_circle{
+                let bolt=&link["native_bolt_circle_binding"];
+                let centre=serde_json::from_value::<[f64;3]>(row["centre_source_mm"].clone()).map_err(|e|format!("原版分布圆中心无效：{e}"))?;
+                let record_ids=members.iter().map(|m|m["record_id"].as_str()).collect::<Option<std::collections::BTreeSet<_>>>().ok_or("原版圆阵列成员身份缺失")?;
+                let expected_ids=bolt["member_record_ids"].as_array().ok_or("原版圆阵列成员身份缺失")?;
+                if members.len()<3||row["pattern_id"]!=bolt["pattern_id"]||row["pattern_record_id"]!=bolt["record_id"]||
+                    row["centre_source_mm"]!=bolt["centre_source_mm"]||centre.iter().any(|v|!v.is_finite())||
+                    row["nominal"]!=bolt["diameter_mm"]||!text.starts_with("PCD ")||
+                    expected_ids.len()!=record_ids.len()||expected_ids.iter().any(|v|!v.as_str().is_some_and(|id|record_ids.contains(id)))||
+                    record_ids.len()!=members.len(){
+                    return Err("原版分布圆尺寸、中心或成员不一致".into());
+                }
             }
             let mut expected=std::collections::BTreeSet::new();
             let mut seen=std::collections::BTreeSet::new();
@@ -793,6 +807,33 @@ mod tests {
         let mut stale=report.clone();
         stale["requirement_links"][0]["nominal_consistent_views"]=serde_json::json!([]);
         assert!(native_dimensions(&stale).is_err());
+    }
+    #[test]
+    fn native_bolt_circle_is_one_virtual_diameter_not_three_bore_sizes(){
+        let view=ProjectionView::Top.label();
+        let report=serde_json::json!({"required":[{"id":"bolt/pcd","nominal":40.,"count":1,"covers":["a","b","c"]}],
+            "requirement_links":[{"requirement_id":"bolt/pcd","links":{"role":"bolt_circle.diameter"},
+                "native_bolt_circle_binding":{"pattern_id":"pattern[a,b,c]","record_id":"hole_patterns/0","diameter_mm":40.,
+                    "centre_source_mm":[0.,0.,0.],"member_record_ids":["holes/0","holes/1","holes/2"]},
+                "native_group_members":[{"feature":"a","record_id":"holes/0","visible_views":[view],"binding":{"face_topology_ids":[7]}},
+                    {"feature":"b","record_id":"holes/1","visible_views":[view],"binding":{"face_topology_ids":[8]}},
+                    {"feature":"c","record_id":"holes/2","visible_views":[view],"binding":{"face_topology_ids":[9]}}]}],
+            "native_pmi_placed_count":1,"native_pmi_placement":[{"requirement_id":"bolt/pcd",
+                "status":"native_bolt_circle_placed","view":view,"nominal":40.,"count":1,"role":"bolt_circle.diameter","text":"PCD ⌀40",
+                "pattern_id":"pattern[a,b,c]","pattern_record_id":"hole_patterns/0","centre_source_mm":[0.,0.,0.],
+                "face_topology_ids":[7,8,9],"member_sites":[{"feature":"a","site_face_topology_id":7,"site_mm":[1.,0.,0.]},
+                    {"feature":"b","site_face_topology_id":8,"site_mm":[2.,0.,0.]},{"feature":"c","site_face_topology_id":9,"site_mm":[3.,0.,0.]}],
+                "polylines_mm":[[[0.,0.],[1.,1.]]]}]});
+        assert!(native_dimensions(&report).is_ok());
+        let mut invalid=report.clone();
+        invalid["native_pmi_placement"][0]["count"]=serde_json::json!(3);
+        assert!(native_dimensions(&invalid).is_err());
+        let mut invalid=report.clone();
+        invalid["native_pmi_placement"][0]["centre_source_mm"]=serde_json::json!([1.,0.,0.]);
+        assert!(native_dimensions(&invalid).is_err());
+        let mut invalid=report.clone();
+        invalid["requirement_links"][0]["native_group_members"][0]["record_id"]=serde_json::json!("holes/99");
+        assert!(native_dimensions(&invalid).is_err());
     }
     #[test]
     fn counted_bore_pmi_rejects_wrong_member_count_or_unseen_mouth(){

@@ -84,15 +84,19 @@ pub(crate) fn hole_size_binding<'a>(input:&'a Input,r:&Required)->Option<HoleSiz
 pub(crate) fn grouped_bore_members<'a>(input:&'a Input,r:&Required)->Option<Vec<(&'a str,&'a [usize])>>{
     use quiddity::dimensioning::SizeKind;
     let Kind::Size{feature,role,kind:SizeKind::Diameter,..}=&r.kind else{return None};
-    if role!="bore.diameter"||r.count<2||r.pattern.is_some()||r.count!=r.covers.len()||
-        !r.nominal.is_finite()||r.nominal<=0.{return None;}
+    let bolt_circle=role=="bolt_circle.diameter";
+    if !r.nominal.is_finite()||r.nominal<=0.{return None;}
+    if bolt_circle{
+        if r.count!=1||!matches!(&r.pattern,Some(quiddity::dimensioning::PatternRole::Centre))||r.covers.len()<3{return None;}
+    }else if role!="bore.diameter"||r.count<2||r.pattern.is_some()||r.count!=r.covers.len(){return None;}
     let ids:std::collections::BTreeSet<_>=r.covers.iter().map(String::as_str).collect();
-    if ids.len()!=r.count{return None;}
+    if ids.len()!=r.covers.len(){return None;}
     let mut patterns=input.patterns.iter().filter(|p|p.id()==*feature);
     if let Some(pattern)=patterns.next(){
         if patterns.next().is_some()||pattern.members.len()!=ids.len()||
             pattern.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()!=ids{return None;}
-    }else if !feature.starts_with("multiple["){return None;}
+        if bolt_circle&&!matches!(&pattern.arrangement,quiddity::dimensioning::Arrangement::BoltCircle{diameter,..} if (*diameter-r.nominal).abs()<=1e-7_f64.max(r.nominal.abs()*1e-9)){return None;}
+    }else if bolt_circle||!feature.starts_with("multiple["){return None;}
     let mut members=Vec::new();
     let mut all_faces=std::collections::BTreeSet::new();
     let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
@@ -100,7 +104,7 @@ pub(crate) fn grouped_bore_members<'a>(input:&'a Input,r:&Required)->Option<Vec<
         let mut holes=input.holes.iter().filter(|h|h.support.feature.as_str()==id);
         let h=holes.next()?;
         if holes.next().is_some()||input.is_threaded(h)||!h.diameter.is_finite()||
-            (h.diameter-r.nominal).abs()>tol||h.stage.is_empty()||
+            (!bolt_circle&&(h.diameter-r.nominal).abs()>tol)||h.stage.is_empty()||
             h.stage.iter().any(|f|!h.support.faces.contains(f)||!all_faces.insert(*f)){return None;}
         members.push((h.support.feature.as_str(),h.stage.as_slice()));
     }
@@ -463,6 +467,13 @@ fn place_grouped_bore_diameters(
     let mut caster=None;
     for (index,r) in required.iter().enumerate(){
         let Some(members)=grouped_bore_members(input,r)else{continue};
+        let bolt=&links[index]["native_bolt_circle_binding"];
+        let bolt_circle=matches!(&r.kind,Kind::Size{role,..} if role=="bolt_circle.diameter");
+        let circle_centre=if bolt_circle{
+            let Ok(centre)=serde_json::from_value::<[f64;3]>(bolt["centre_source_mm"].clone())else{continue};
+            if centre.iter().any(|v|!v.is_finite())||!bolt["diameter_mm"].as_f64().is_some_and(|d|(d-r.nominal).abs()<=1e-7_f64.max(r.nominal.abs()*1e-9)){continue;}
+            Some(centre)
+        }else{None};
         let Some(bindings)=links[index]["native_group_members"].as_array()else{continue};
         if bindings.len()!=members.len(){continue;}
         let tolerance=match &r.tolerance{
@@ -484,10 +495,17 @@ fn place_grouped_bore_diameters(
                 valid=false;break;
             }
             let Some(axis)=measure::axis(part,faces[0])else{valid=false;break};
-            if (2.*axis.radius-r.nominal).abs()>tol||!axis.radius.is_finite()||
+            if (!bolt_circle&&(2.*axis.radius-r.nominal).abs()>tol)||!axis.radius.is_finite()||
                 !faces.iter().all(|&f|measure::axis(part,f).is_some_and(|other|
-                    measure::coaxial(&axis,&other)&&(2.*other.radius-r.nominal).abs()<=tol)){
+                    measure::coaxial(&axis,&other)&&(bolt_circle||(2.*other.radius-r.nominal).abs()<=tol))){
                 valid=false;break;
+            }
+            if let Some(centre)=circle_centre{
+                // Original pattern diameter is published to 2 dp. Verify
+                // each native cylinder axis against the original centre and
+                // diameter, never solve a new circle from the axes.
+                let distance=geom::norm(geom::cross(geom::sub(centre,axis.point),axis.direction));
+                if !distance.is_finite()||(2.*distance-r.nominal).abs()>0.0052{valid=false;break;}
             }
             axes.push(axis);
             all_ids.extend(mapped);
@@ -507,7 +525,11 @@ fn place_grouped_bore_diameters(
         let decimal=pmi::Decimal::parse(&r.nominal.to_string()).map_err(|e|format!("原版计数孔径数值转换失败：{e:?}"))?;
         dimension.nominal=Some(pmi::Value::length(decimal,pmi::LengthUnit::Millimetre));
         if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
-        let callout=presentation::dimension_in(&dimension,&model);
+        let callout=if bolt_circle{
+            // One virtual pitch circle, not N bore diameters. The label
+            // explicitly designates PCD; no physical circle is fabricated.
+            presentation::label(&format!("PCD {}",presentation::dimension_text(&dimension)))
+        }else{presentation::dimension_in(&dimension,&model)};
         let ray=caster.get_or_insert_with(||RayCaster::for_faces(part,(0..part.faces.len()).collect()));
         let extent=part.bounds().diagonal().max(1.);
         let mut selected=None;
@@ -537,9 +559,14 @@ fn place_grouped_bore_diameters(
         if polylines.is_empty()||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){continue;}
         let sites=members.iter().zip(sites).map(|((feature,_),(point,_,face))|
             serde_json::json!({"feature":feature,"site_face_topology_id":brep.faces[face].id.0,"site_mm":point})).collect::<Vec<_>>();
-        result[index]=serde_json::json!({"requirement_id":r.id,"status":"native_group_diameter_placed","view":view.label(),
-            "nominal":r.nominal,"role":"bore.diameter","count":r.count,"text":callout.notation(),
+        result[index]=serde_json::json!({"requirement_id":r.id,"status":if bolt_circle{"native_bolt_circle_placed"}else{"native_group_diameter_placed"},"view":view.label(),
+            "nominal":r.nominal,"role":if bolt_circle{"bolt_circle.diameter"}else{"bore.diameter"},"count":r.count,"text":callout.notation(),
             "face_topology_ids":all_ids,"member_sites":sites,"polylines_mm":polylines});
+        if bolt_circle{
+            result[index]["pattern_id"]=bolt["pattern_id"].clone();
+            result[index]["pattern_record_id"]=bolt["record_id"].clone();
+            result[index]["centre_source_mm"]=bolt["centre_source_mm"].clone();
+        }
     }
     Ok(())
 }

@@ -365,15 +365,40 @@ fn requirement_inventory_impl(
                     let Some(h)=input.holes.iter().find(|h|h.support.feature==feature)else{group_valid=false;break};
                     let mut core=h.support.faces.clone();core.sort_unstable();
                     let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
-                    if !found.next().is_some_and(|r|!r.is_refusal()&&r.evidence_status==quiddity::recognition::EvidenceStatus::Verified)||found.next().is_some(){
+                    let Some(record)=found.next()else{group_valid=false;break};
+                    if record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified||found.next().is_some(){
                         group_valid=false;break;
                     }
                     let binding=bind_faces(stage)?;
-                    native_group_members.push(serde_json::json!({"feature":feature,"visible_views":visible_views(&binding),"binding":binding}));
+                    native_group_members.push(serde_json::json!({"feature":feature,"record_id":record.id,"visible_views":visible_views(&binding),"binding":binding}));
                 }
                 if !group_valid{native_group_members.clear();}
             }
         }
+        // Original bolt-circle grouping and centre are authoritative. Match
+        // the exact verified pattern record, not a circle fitted to hole positions.
+        let native_bolt_circle_binding=(||->Option<_>{
+            let Kind::Size{feature,role,..}=&requirement.kind else{return None};
+            if role!="bolt_circle.diameter"||native_group_members.len()<3{return None;}
+            let pattern=input.patterns.iter().find(|p|p.id()==*feature)?;
+            let quiddity::dimensioning::Arrangement::BoltCircle{centre,diameter}=&pattern.arrangement else{return None};
+            let member_ids=native_group_members.iter().map(|r|r["record_id"].as_str()).collect::<Option<std::collections::BTreeSet<_>>>()?;
+            if member_ids.len()!=native_group_members.len(){return None;}
+            let mut patterns=records.records.iter().filter(|r|r.family=="hole_patterns"&&r.record_type=="BoltCircle"&&
+                r.members.len()==member_ids.len()&&r.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()==member_ids);
+            let record=patterns.next()?;
+            if patterns.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
+            let native_diameter=record.parameters.get("diameter")?.as_f64()?;
+            let native_centre=serde_json::from_value::<[f64;3]>(record.parameters.get("center")?.clone()).ok()?;
+            let centre_source=source_point(*centre).ok()?;
+            if !native_diameter.is_finite()||!diameter.is_finite()||
+                (native_diameter-*diameter).abs()>1e-7_f64.max(diameter.abs()*1e-9)||
+                native_centre.iter().any(|v|!v.is_finite())||
+                quiddity::kernel::geom::norm(quiddity::kernel::geom::sub(native_centre,centre_source))>0.0001{return None;}
+            Some(serde_json::json!({"pattern_id":feature,"record_id":record.id,"diameter_mm":diameter,"centre_source_mm":centre_source,
+                "member_record_ids":member_ids}))
+        })().unwrap_or(serde_json::Value::Null);
+        if links["role"]=="bolt_circle.diameter"&&native_bolt_circle_binding.is_null(){native_group_members.clear();}
         // Native plane-to-axis location: the planner's carried face must be
         // that verified hole's original single bore cylinder, not a nearby one.
         let native_axis_location=(||->Option<_>{
@@ -566,7 +591,7 @@ fn requirement_inventory_impl(
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "native_stage_binding":stage_binding,"native_stage_visible_views":native_stage_visible_views,
-            "native_cone_binding":native_cone_binding,"native_group_members":native_group_members,"native_axis_location_binding":native_axis_location_binding,"native_pitch_binding":native_pitch_binding,
+            "native_cone_binding":native_cone_binding,"native_group_members":native_group_members,"native_bolt_circle_binding":native_bolt_circle_binding,"native_axis_location_binding":native_axis_location_binding,"native_pitch_binding":native_pitch_binding,
             "native_depth_end_binding":native_depth_end_binding,"native_depth_visible_views":native_depth_visible_views,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
@@ -607,7 +632,7 @@ fn requirement_inventory_impl(
         serde_json::json!({"view":sec.view.label(),"origin_mm":sec.origin,"normal":sec.normal,
             "cut_face_topology_ids":sec.cut_face_ids()})
     }else{serde_json::Value::Null};
-    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"))).count();
+    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"|"native_bolt_circle_placed"))).count();
     let mut placement_status_counts=std::collections::BTreeMap::<String,usize>::new();
     let mut unplaced_reason_counts=std::collections::BTreeMap::<String,usize>::new();
     for row in &native_placement{
@@ -705,14 +730,14 @@ mod tests{
         }
         let placement=report["native_pmi_placement"].as_array().unwrap();
         assert_eq!(placement.len(),required);
-        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"))).count();
+        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"|"native_bolt_circle_placed"))).count();
         assert_eq!(report["native_pmi_placed_count"].as_u64(),Some(placed as u64));
         assert_eq!(report["native_pmi_status_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),required as u64);
         assert_eq!(report["native_pmi_unplaced_reason_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),(required-placed) as u64);
         assert!(placed>0,"cube must have at least one original PMI linear placement: {placement:?}");
         for (row,req) in placement.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(row["requirement_id"],req["id"]);
-            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed")){
+            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"|"native_bolt_circle_placed")){
                 assert_eq!(row["nominal"],req["nominal"]);
                 assert!(row["polylines_mm"].as_array().is_some_and(|v|!v.is_empty()));
                 for face in row["face_topology_ids"].as_array().unwrap(){
