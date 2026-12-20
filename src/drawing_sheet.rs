@@ -584,18 +584,22 @@ pub(crate) fn native_reference_dimensions(inventory:&serde_json::Value)->Result<
     let bindings=inventory["native_feature_reference_bindings"].as_array().ok_or("原版参考标注关联缺失")?;
     let rows=inventory["native_feature_reference_placement"].as_array().ok_or("原版参考标注布局缺失")?;
     let conveyed=inventory["conveyed"].as_array().ok_or("原版延后尺寸清单缺失")?;
+    let projections=inventory["projection_index"].as_array().ok_or("原版参考投影索引缺失")?;
     if !inventory["section_context"].is_null()||rows.len()!=bindings.len(){return Err("原版参考标注作用域或数量不一致".into());}
     let mut dimensions=Vec::new();
     let mut seen=std::collections::BTreeSet::new();
+    let mut deferred_seen=std::collections::BTreeSet::new();
     for (binding,row) in bindings.iter().zip(rows){
         let id=binding["reference_id"].as_str().ok_or("原版参考 ID 缺失")?;
         if row["reference_id"].as_str()!=Some(id)||!seen.insert(id){return Err("原版参考身份重复或不符".into());}
+        let deferred=binding["deferred_id"].as_str().filter(|s|!s.is_empty()).ok_or("原版延后项 ID 缺失")?;
+        if !deferred_seen.insert(deferred){return Err("原版延后项重复关联".into());}
         if row["status"]=="unplaced"{continue;}
-        let deferred=binding["deferred_id"].as_str().ok_or("原版延后项 ID 缺失")?;
         let record=binding["record_id"].as_str().filter(|s|!s.is_empty()).ok_or("原版参考特征身份缺失")?;
         if id.strip_prefix("ref:")!=Some(record){return Err("原版参考记录身份不一致".into());}
         if row["status"]!="native_reference_placed"||row["deferred_id"].as_str()!=Some(deferred)||
             row["record_id"]!=binding["record_id"]||row["text"]!=binding["text"]||
+            conveyed.iter().filter(|c|c["id"].as_str()==Some(deferred)).count()!=1||
             !conveyed.iter().any(|c|c["id"].as_str()==Some(deferred)&&c["by"].as_array().is_some_and(Vec::is_empty)&&
                 c["why"].as_str().is_some_and(|s|s.starts_with("deferred:"))){
             return Err("原版参考标注与延后记录不一致".into());
@@ -609,8 +613,8 @@ pub(crate) fn native_reference_dimensions(inventory:&serde_json::Value)->Result<
         if face_ids.is_empty()||face_ids!=expected||face_ids.iter().collect::<std::collections::BTreeSet<_>>().len()!=face_ids.len()||
             !face_ids.contains(&site)||point.iter().any(|v|!v.is_finite())||
             !binding["sites"].as_array().is_some_and(|sites|sites.iter().any(|f|
-                f["binding"]["face_topology_ids"][0].as_u64()==Some(site)&&
-                f["binding"]["projection_candidates"].as_array().is_some_and(|ps|ps.iter().any(|p|p["view"].as_str()==Some(view.label())&&p["hidden"]==false)))){
+                f["binding"]["face_topology_ids"].as_array().is_some_and(|ids|ids.len()==1&&ids[0].as_u64()==Some(site))&&
+                f["binding"]["projection_candidates"].as_array().is_some_and(|ps|ps.iter().any(|p|p["view"].as_str()==Some(view.label())&&p["hidden"]==false&&projections.contains(p))))){
             return Err("原版参考标注面、位置或可见投影不一致".into());
         }
         let polylines=serde_json::from_value::<Vec<Vec<[f64;2]>>>(row["polylines_mm"].clone()).map_err(|e|format!("原版参考笔画无效：{e}"))?;
@@ -950,6 +954,7 @@ mod tests {
         let view=ProjectionView::Top.label();
         let report=serde_json::json!({"required":[],"native_pmi_placement":[],"native_pmi_placed_count":0,
             "conveyed":[{"id":"deferred:slots:1","by":[],"why":"deferred: owned by slots"}],
+            "projection_index":[{"view":view,"hidden":false}],
             "native_feature_reference_bindings":[{"reference_id":"ref:slots/0","record_id":"slots/0","deferred_id":"deferred:slots:1",
                 "text":"SLOT W 6 L 20 REF","binding":{"face_topology_ids":[7]},
                 "sites":[{"binding":{"face_topology_ids":[7],"projection_candidates":[{"view":view,"hidden":false}]}}]}],
@@ -958,6 +963,12 @@ mod tests {
                 "site_face_topology_id":7,"site_mm":[1.,2.,3.],"polylines_mm":[[[0.,0.],[1.,1.]]]}],
             "native_feature_reference_placed_count":1});
         assert!(native_dimensions(&report).unwrap().is_empty());
+        let mut stale=report.clone();
+        stale["projection_index"]=serde_json::json!([]);
+        assert!(native_reference_dimensions(&stale).is_err());
+        let mut stale=report.clone();
+        stale["native_feature_reference_bindings"][0]["sites"][0]["binding"]["face_topology_ids"]=serde_json::json!([7,8]);
+        assert!(native_reference_dimensions(&stale).is_err());
         let refs=native_reference_dimensions(&report).unwrap();
         assert_eq!(refs.len(),1);
         assert!(refs[0].reference_only);
