@@ -883,6 +883,37 @@ mod tests {
     }
 
     #[test]
+    fn native_publication_preserves_all_classes_and_exact_geometry() {
+        let classes = [
+            (ProjectionCurveClass::Sharp, DrawingLineClass::VisibleSharp, DrawingLineClass::HiddenSharp),
+            (ProjectionCurveClass::Smooth, DrawingLineClass::VisibleSmooth, DrawingLineClass::HiddenSmooth),
+            (ProjectionCurveClass::Outline, DrawingLineClass::VisibleOutline, DrawingLineClass::HiddenOutline),
+            (ProjectionCurveClass::Other, DrawingLineClass::VisibleOther, DrawingLineClass::HiddenOther),
+        ];
+        for (class, visible_class, hidden_class) in classes {
+            for (visible, expected) in [(true, visible_class), (false, hidden_class)] {
+                for source in [ProjectionSource::Edge(TopologyId(7)), ProjectionSource::Face(TopologyId(7))] {
+                    let raw = BRepProjectedCurve {
+                        id: ProjectionCurveId { view: ProjectionView::Front, source, segment_index: 0 },
+                        source, segment_index: 0, visible, class,
+                        points: vec![[0., 0.], [2., 0.]],
+                        exact: Some(Exact::Line([0., 0.], [2., 0.])),
+                    };
+                    let (published, diagnostics) = preserve_native_curves(
+                        std::slice::from_ref(&raw), ProjectionView::Front).unwrap();
+                    assert_eq!(diagnostics.output_curves, 1);
+                    assert_eq!(published[0].line_class, expected);
+                    assert_eq!(published[0].source_entities, vec![source]);
+                    assert_eq!(published[0].source_topology_ids, vec![TopologyId(7)]);
+                    assert_eq!(published[0].source_segments, vec![raw.id]);
+                    assert_eq!(published[0].exact, raw.exact);
+                    assert_eq!(published[0].points, raw.points);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn native_occt_hlr_maps_projected_curves_back_to_cad_ir_topology_ids() {
         let solids = vec![
             cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::splat(10.0)),
