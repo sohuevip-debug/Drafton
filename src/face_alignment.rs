@@ -74,22 +74,6 @@ pub fn align(source:&Value,reference:&Value,case:&str,gid:u64,limit:usize)->R<Va
                 if !valid{remove.push((i,j));}
             }
         }
-        // A singleton owns its reference face in every possible bijection.
-        // Propagate that constraint without guessing unresolved assignments.
-        let mut owners=BTreeMap::new();
-        for (&i,js) in &options{
-            if js.len()==1{
-                let j=*js.first().ok_or("empty candidate set")?;
-                if owners.insert(j,i).is_some(){return Err("non-bijective label mapping".into());}
-            }
-        }
-        for (&i,js) in &options{
-            for &j in js{
-                if work>=limit{return Err("alignment work budget exceeded".into());}
-                work+=1;
-                if owners.get(&j).is_some_and(|&owner|owner!=i){remove.push((i,j));}
-            }
-        }
         // The inverse constraint is equally necessary: every reference
         // face must be covered, and a reference with one possible source
         // forces that source's assignment.
@@ -107,6 +91,22 @@ pub fn align(source:&Value,reference:&Value,case:&str,gid:u64,limit:usize)->R<Va
         for (&j,&(i,n)) in &inverse{
             if n==1&&forced.insert(i,j).is_some(){
                 return Err("multiple reference faces require the same source".into());
+            }
+        }
+        // A singleton owns its reference face in every possible bijection.
+        // Propagate that constraint without guessing unresolved assignments.
+        let mut owners=BTreeMap::new();
+        for (&i,js) in &options{
+            if js.len()==1{
+                let j=*js.first().ok_or("empty candidate set")?;
+                if owners.insert(j,i).is_some(){return Err("non-bijective label mapping".into());}
+            }
+        }
+        for (&i,js) in &options{
+            for &j in js{
+                if work>=limit{return Err("alignment work budget exceeded".into());}
+                work+=1;
+                if owners.get(&j).is_some_and(|&owner|owner!=i){remove.push((i,j));}
             }
         }
         for (&i,&j) in &forced{
