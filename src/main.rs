@@ -6494,6 +6494,12 @@ impl eframe::App for MyCadApp {
                                         popup.checkbox(&mut self.drawing_options.title_block,"绘制标题栏");
                                         popup.label("图号");popup.text_edit_singleline(&mut self.drawing_options.drawing_number);
                                         popup.label("制图人");popup.text_edit_singleline(&mut self.drawing_options.author);
+                                        popup.label("审核人");popup.text_edit_singleline(&mut self.drawing_options.checker);
+                                        popup.label("材料（手动填写）");popup.text_edit_singleline(&mut self.drawing_options.material);
+                                        popup.label("版本");popup.text_edit_singleline(&mut self.drawing_options.revision);
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.binding_margin_mm,5.0..=40.0).text("装订边 mm"));
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.frame_margin_mm,5.0..=30.0).text("其余留边 mm"));
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.frame_line_mm,0.18..=1.0).text("图框线宽 mm"));
                                     });
                                     ribbon_popup_group(ui, "视图", "▥", |popup| {
 
@@ -6507,10 +6513,14 @@ impl eframe::App for MyCadApp {
                                         popup.checkbox(&mut self.drawing_options.smooth,"光顺边");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.outline_mm,0.18..=1.0).text("粗线 mm"));
                                         popup.add(egui::Slider::new(&mut self.drawing_options.thin_mm,0.09..=0.5).text("细线 mm"));
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.hidden_dash_mm,1.0..=10.0).text("隐藏线划长 mm"));
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.hidden_gap_mm,0.5..=5.0).text("隐藏线间隔 mm"));
                                     });
                                     ribbon_popup_group(ui, "标注", "↔", |popup| {
                                         popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及可验证标注");
-                                        popup.label("原版 PMI：线性尺寸、孔深、孔/轴直径、计数孔径、基准到孔轴线距离。剖视图仅放置已核验孔深。");
+                                        popup.label("原版 PMI：线性尺寸、孔深、孔/轴直径、计数孔径、孔轴位置、孔阵列节距、沉头孔大径及全锥角。剖视图仅放置已核验孔深。");
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.annotation_stroke_mm,0.09..=0.5).text("PMI 标注线宽 mm"));
+                                        popup.label("原版标注字形及布局由 Haecceity 生成，当前随图纸比例缩放。");
                                         popup.label("未放置原因及原版延后特征可在尺寸规划 JSON 中查看。");
                                         popup.separator();
                                         if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("导出原版尺寸规划 JSON")).on_hover_text("调用 Quiddity 原版要求规划，保留 Face/Edge 身份、已表达/延后项及未放置原因；不自动确定设计基准或公差").clicked(){

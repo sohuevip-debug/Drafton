@@ -19,14 +19,14 @@ impl Paper {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SheetScale { Auto, Ten, Five, Two, One, Half, Fifth, Tenth, Twentieth, Fiftieth, Hundredth }
+pub(crate) enum SheetScale { Auto, Ten, Five, Two, One, Half, Fifth, Tenth, Twentieth, Fiftieth, Hundredth, TwoHundredth, FiveHundredth, Thousandth }
 impl SheetScale {
-    pub(crate) const ALL: [Self;11] = [Self::Auto,Self::Ten,Self::Five,Self::Two,Self::One,Self::Half,Self::Fifth,Self::Tenth,Self::Twentieth,Self::Fiftieth,Self::Hundredth];
+    pub(crate) const ALL: [Self;14] = [Self::Auto,Self::Ten,Self::Five,Self::Two,Self::One,Self::Half,Self::Fifth,Self::Tenth,Self::Twentieth,Self::Fiftieth,Self::Hundredth,Self::TwoHundredth,Self::FiveHundredth,Self::Thousandth];
     pub(crate) fn label(self) -> &'static str {
-        match self {Self::Auto=>"自动适配",Self::Ten=>"10:1",Self::Five=>"5:1",Self::Two=>"2:1",Self::One=>"1:1",Self::Half=>"1:2",Self::Fifth=>"1:5",Self::Tenth=>"1:10",Self::Twentieth=>"1:20",Self::Fiftieth=>"1:50",Self::Hundredth=>"1:100"}
+        match self {Self::Auto=>"自动适配",Self::Ten=>"10:1",Self::Five=>"5:1",Self::Two=>"2:1",Self::One=>"1:1",Self::Half=>"1:2",Self::Fifth=>"1:5",Self::Tenth=>"1:10",Self::Twentieth=>"1:20",Self::Fiftieth=>"1:50",Self::Hundredth=>"1:100",Self::TwoHundredth=>"1:200",Self::FiveHundredth=>"1:500",Self::Thousandth=>"1:1000"}
     }
     fn ratio(self) -> Option<f64> {
-        match self {Self::Auto=>None,Self::Ten=>Some(10.),Self::Five=>Some(5.),Self::Two=>Some(2.),Self::One=>Some(1.),Self::Half=>Some(0.5),Self::Fifth=>Some(0.2),Self::Tenth=>Some(0.1),Self::Twentieth=>Some(0.05),Self::Fiftieth=>Some(0.02),Self::Hundredth=>Some(0.01)}
+        match self {Self::Auto=>None,Self::Ten=>Some(10.),Self::Five=>Some(5.),Self::Two=>Some(2.),Self::One=>Some(1.),Self::Half=>Some(0.5),Self::Fifth=>Some(0.2),Self::Tenth=>Some(0.1),Self::Twentieth=>Some(0.05),Self::Fiftieth=>Some(0.02),Self::Hundredth=>Some(0.01),Self::TwoHundredth=>Some(0.005),Self::FiveHundredth=>Some(0.002),Self::Thousandth=>Some(0.001)}
     }
 }
 
@@ -38,6 +38,12 @@ pub(crate) struct SheetOptions {
     pub(crate) title_block: bool,
     pub(crate) drawing_number: String,
     pub(crate) author: String,
+    pub(crate) revision: String,
+    pub(crate) material: String,
+    pub(crate) checker: String,
+    pub(crate) binding_margin_mm: f64,
+    pub(crate) frame_margin_mm: f64,
+    pub(crate) frame_line_mm: f64,
     pub(crate) scale: SheetScale,
     pub(crate) first_angle: bool,
     pub(crate) isometric: bool,
@@ -46,6 +52,9 @@ pub(crate) struct SheetOptions {
     pub(crate) outline_mm: f64,
     pub(crate) thin_mm: f64,
     pub(crate) annotation_text_mm: f64,
+    pub(crate) annotation_stroke_mm: f64,
+    pub(crate) hidden_dash_mm: f64,
+    pub(crate) hidden_gap_mm: f64,
     pub(crate) annotations: bool,
     pub(crate) centerlines: bool,
     pub(crate) hatch: bool,
@@ -55,9 +64,10 @@ pub(crate) struct SheetOptions {
 }
 impl Default for SheetOptions {
     fn default() -> Self {
-        Self {paper:Paper::A3,landscape:true,frame:true,title_block:true,drawing_number:String::new(),author:String::new(),
+        Self {paper:Paper::A3,landscape:true,frame:true,title_block:true,drawing_number:String::new(),author:String::new(),revision:String::new(),material:String::new(),checker:String::new(),
+            binding_margin_mm:20.,frame_margin_mm:10.,frame_line_mm:0.5,
             scale:SheetScale::Auto,first_angle:true,isometric:true,hidden:true,smooth:false,outline_mm:0.5,thin_mm:0.25,
-            annotation_text_mm:3.5,annotations:false,centerlines:false,hatch:true,hatch_spacing_mm:3.,hatch_angle_deg:45.,allow_reference_backend:false}
+            annotation_text_mm:3.5,annotation_stroke_mm:0.25,hidden_dash_mm:3.,hidden_gap_mm:1.5,annotations:false,centerlines:false,hatch:true,hatch_spacing_mm:3.,hatch_angle_deg:45.,allow_reference_backend:false}
     }
 }
 
@@ -365,6 +375,8 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
         options.thin_mm>options.outline_mm || options.outline_mm>2. || options.annotation_text_mm>10. {
         return Err("线宽或标注字高无效".into());
     }
+    if ![options.binding_margin_mm,options.frame_margin_mm,options.frame_line_mm,options.annotation_stroke_mm,options.hidden_dash_mm,options.hidden_gap_mm].iter().all(|v|v.is_finite()&&*v>0.)||
+        options.binding_margin_mm>40.||options.frame_margin_mm>30.||options.frame_line_mm>2.||options.annotation_stroke_mm>options.outline_mm||options.hidden_dash_mm>20.||options.hidden_gap_mm>10.{return Err("图框留边、标注线宽或隐藏线参数无效".into());}
     if !options.hatch_spacing_mm.is_finite()||!(0.5..=20.).contains(&options.hatch_spacing_mm)||!options.hatch_angle_deg.is_finite(){return Err("剖面线间距或角度无效".into());}
     let mut ordered=Vec::new();
     if section_label.is_some(){
@@ -434,8 +446,8 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
         bounds[0].min[1]=z.min[1];bounds[0].max[1]=z.max[1];
         bounds[2].min[1]=z.min[1];bounds[2].max[1]=z.max[1];
     }
-    let left=if options.frame{20.}else{8.};let right=10.;
-    let top=10.;let bottom=if options.title_block{34.}else{10.};
+    let left=if options.frame{options.binding_margin_mm}else{8.};let right=options.frame_margin_mm;
+    let top=options.frame_margin_mm;let bottom=options.frame_margin_mm+if options.title_block{30.}else{0.};
     let grid=if section_label.is_some(){1.}else{2.};
     let cell_w=(width-left-right)/grid;let cell_h=(height-top-bottom)/grid;
     let margin_x=6.+label_reserve*0.5;
@@ -457,14 +469,25 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
         let _=write!(svg,r#"<defs><pattern id="section-hatch" patternUnits="userSpaceOnUse" width="{spacing}" height="{spacing}" patternTransform="rotate({angle})"><path d="M 0 0 V {spacing}" stroke="black" stroke-width="{}"/></pattern></defs>"#,options.thin_mm*0.65);
     }
     if options.frame{
-        let _=write!(svg,r#"<rect x="{left}" y="{top}" width="{}" height="{}" fill="none" stroke="black" stroke-width="0.5"/>"#,width-left-right,height-top-10.);
+        let _=write!(svg,r#"<rect x="{left}" y="{top}" width="{}" height="{}" fill="none" stroke="black" stroke-width="{}"/>"#,width-left-right,height-top-options.frame_margin_mm,options.frame_line_mm);
     }
     if options.title_block{
-        let x=(width-right-155.).max(left);let y=height-32.;
-        let _=write!(svg,r#"<g fill="none" stroke="black" stroke-width="0.35"><rect x="{x}" y="{y}" width="{}" height="22"/><path d="M {x} {} H {} M {x} {} H {}"/></g>"#,width-right-x,y+8.,width-right,y+15.,width-right);
+        let x=(width-right-180.).max(left);let y=height-options.frame_margin_mm-28.;
+        let w=width-right-x;
+        let _=write!(svg,r#"<g data-title-block="drafton" fill="none" stroke="black" stroke-width="0.35"><rect x="{x}" y="{y}" width="{w}" height="28"/>"#);
+        for row in 1..4{let at=y+row as f64*7.;let _=write!(svg,r#"<path d="M {x} {at} H {}"/>"#,width-right);}
+        svg.push_str("</g>");
         let projection=if section_label.is_some(){"剖视"}else if options.first_angle{"第一角法"}else{"第三角法"};
-        for (row,line) in [format!("{}  |  {}",title,options.drawing_number),format!("{}  比例 {}  单位 mm  {}",projection,scale_label,options.paper.label()),format!("制图：{}  ·  Drafton",options.author)].iter().enumerate(){
-            let _=write!(svg,r#"<text x="{}" y="{}" font-size="3.5" font-family="sans-serif">{}</text>"#,x+2.,y+5.5+row as f64*7.,xml(line));
+        let rows=[format!("{}  |  图号：{}",title,options.drawing_number),
+            format!("{}  比例 {}  单位 mm  {}",projection,scale_label,options.paper.label()),
+            format!("材料：{}  |  版本：{}",options.material,options.revision),
+            format!("制图：{}  |  审核：{}",options.author,options.checker)];
+        for (row,line) in rows.iter().enumerate(){
+            // Preserve the entire supplied field in the SVG text; use
+            // textLength only when conservative glyph width exceeds the cell.
+            let estimated=line.chars().map(|c|if c.is_ascii(){2.1}else{3.5}).sum::<f64>();
+            let fit=if estimated>w-4.{format!(r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,w-4.)}else{String::new()};
+            let _=write!(svg,r#"<text x="{}" y="{}" font-size="3.5" font-family="sans-serif"{fit}>{}</text>"#,x+2.,y+5.5+row as f64*7.,xml(line));
         }
     }
     for ((input,col,row),b) in ordered.iter().zip(bounds){
@@ -496,7 +519,7 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
             let ids=c.source_topology_ids.iter().map(|id|id.0.to_string()).collect::<Vec<_>>().join(" ");
             let kinds=c.source_entities.iter().map(|s|source(*s).0).collect::<Vec<_>>().join(",");
             let stroke=if matches!(c.line_class,DrawingLineClass::VisibleOutline|DrawingLineClass::VisibleSharp){options.outline_mm}else{options.thin_mm};
-            let dash=if c.line_class.is_hidden(){r#" stroke-dasharray="3 1.5""#}else{""};
+            let dash=if c.line_class.is_hidden(){format!(r#" stroke-dasharray="{} {}""#,options.hidden_dash_mm,options.hidden_gap_mm)}else{String::new()};
             let _=write!(svg,r#"<path d="{path}" data-source-topology-ids="{ids}" data-source-kinds="{kinds}" data-source-segments="{segments}" data-rendering="{representation}"{exact_attr} fill="none" stroke="black" stroke-width="{stroke}"{dash}/>"#);
         }
         if let Some(section)=input.section{
@@ -522,7 +545,7 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
                 xml(&dimension.id),ids,xml(&dimension.text));
             for points in &dimension.polylines{
                 let (path,_,_)=svg_curve_path(points,None,scale,&map)?;
-                let _=write!(svg,r#"<path d="{path}" fill="none" stroke="black" stroke-width="{}"/>"#,options.thin_mm);
+                let _=write!(svg,r#"<path d="{path}" fill="none" stroke="black" stroke-width="{}"/>"#,options.annotation_stroke_mm);
             }
             svg.push_str("</g>");
         }
@@ -558,6 +581,24 @@ mod tests {
         assert!(!svg.contains("等轴测"));
         options.scale=SheetScale::Ten;
         assert!(export_svg(&inputs,&options,"",None).is_err());
+    }
+    #[test]
+    fn title_frame_hidden_line_and_scale_settings_reach_svg(){
+        let views=ProjectionView::ALL.map(view);
+        let inputs:Vec<_>=views.iter().map(|v|SheetInput{view:v.view.unwrap(),drawing:v,annotations:&[],backend:"Haecceity",section:None}).collect();
+        let mut options=SheetOptions{paper:Paper::A4,scale:SheetScale::TwoHundredth,material:"S&<".into(),
+            checker:"审核 A".into(),revision:"B".into(),binding_margin_mm:25.,frame_margin_mm:12.,
+            frame_line_mm:0.7,hidden_dash_mm:4.,hidden_gap_mm:2.,..Default::default()};
+        let svg=export_svg(&inputs,&options,"test",None).unwrap();
+        assert!(svg.contains("data-scale=\"1:200\""));
+        assert!(svg.contains("x=\"25\" y=\"12\""));
+        assert!(svg.contains("stroke-width=\"0.7\""));
+        assert!(svg.contains("stroke-dasharray=\"4 2\""));
+        assert!(svg.contains("S&amp;&lt;"));
+        assert!(svg.contains("审核 A"));
+        assert!(svg.contains("版本：B"));
+        options.hidden_gap_mm=f64::NAN;
+        assert!(export_svg(&inputs,&options,"test",None).is_err());
     }
     #[test]
     fn native_dimension_plan_is_embedded_without_inventing_anchors(){

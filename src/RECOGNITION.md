@@ -331,3 +331,26 @@ quantities; they are not rendered as ambiguous generic size callouts yet.
 The report publishes exact native deferred face bindings and counts by
 placement state and refusal reason. These counts are adapter coverage,
 not independent feature-recognition accuracy or drawing completeness.
+
+
+### Phase 3: original countersink projection and native pattern pitch
+
+Single-seat countersink diameter and included-angle requirements retain the
+original verified nested record. Only the original cone's unique major
+circular edge, matching the published diameter, position and cone angle,
+can be used. Its original HLR edge projection must be an exact visible
+circle in an end-on orthographic view; a native visibility ray must also
+agree. Native PMI values and native presentation strokes provide the
+diameter and full-angle notation, explicitly labelled CSK. A multi-seat,
+split, hidden or ambiguous rim is not guessed.
+
+Native grid/line pitch claims preserve the planner's covered-member IDs,
+adjacent pair, direction, nominal and interval count. The actual two bore
+axes are measured by Haecceity, with native witness and layout output;
+the leader spans one adjacent pitch, not the total pattern span.
+
+Paper settings now include explicit scales through 1:1000, configurable
+frame margins and thickness, hidden-line dash/gap, native PMI stroke width,
+and user-entered material, revision and checker. Native annotation text
+height remains engine-owned and scales with the geometry; no false paper
+font-height setting is exposed. These are sheet settings, not recognisers.
