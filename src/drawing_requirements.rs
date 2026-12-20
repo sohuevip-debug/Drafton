@@ -84,6 +84,18 @@ pub(crate) fn verify_projection_snapshot(cached:&[serde_json::Value],inventory:&
 pub(crate) fn requirement_inventory(
     brep:&BRepTopology,part:&Part,geometry_id:GeometryId,
 )->Result<(serde_json::Value,usize,usize),String>{
+    requirement_inventory_impl(brep,part,geometry_id,None)
+}
+
+pub(crate) fn section_requirement_inventory(
+    brep:&BRepTopology,part:&Part,geometry_id:GeometryId,section:&crate::native_pmi::SectionContext<'_>,
+)->Result<(serde_json::Value,usize,usize),String>{
+    requirement_inventory_impl(brep,part,geometry_id,Some(section))
+}
+
+fn requirement_inventory_impl(
+    brep:&BRepTopology,part:&Part,geometry_id:GeometryId,section:Option<&crate::native_pmi::SectionContext<'_>>,
+)->Result<(serde_json::Value,usize,usize),String>{
     step_upstream::validate_ordered_domain(brep,part)?;
     if part.solids.is_empty(){return Err("开放壳体不能作为加工尺寸规划输入".into());}
     // Without a user-approved tolerance or datum, do not state an invented one.
@@ -114,11 +126,16 @@ pub(crate) fn requirement_inventory(
     // Publish native projection identities alongside the planner inventory.
     // Do not infer dimension anchors from proximity or invent feature matches.
     let views=crate::machining::legacy_quiddity::ProjectionView::ALL;
-    let projections=crate::upstream_hlr::project_part_views(brep,part,&views,&[])?;
-    if projections.len()!=views.len() || views.iter().any(|v|
-        projections.iter().filter(|(view,_)|view==v).count()!=1) {
-        return Err("尺寸规划关联缺少唯一原生投影视图".into());
-    }
+    // A section inventory describes only that original section projection.
+    // Do not repeat all ordinary HLR views or reuse their visibility.
+    let projections=if let Some(sec)=section{vec![(sec.view,sec.curves.to_vec())]}else{
+        let projected=crate::upstream_hlr::project_part_views(brep,part,&views,&[])?;
+        if projected.len()!=views.len()||views.iter().any(|v|
+            projected.iter().filter(|(view,_)|view==v).count()!=1){
+            return Err("尺寸规划关联缺少唯一原生投影视图".into());
+        }
+        projected
+    };
     let face_ids:std::collections::BTreeSet<_>=brep.faces.iter().map(|f|f.id.0).collect();
     let edge_ids:std::collections::BTreeSet<_>=brep.edges.iter().map(|e|e.id.0).collect();
     let mut projection_index=Vec::new();
@@ -423,7 +440,11 @@ pub(crate) fn requirement_inventory(
         let status=link["candidate_status"].as_str().ok_or("尺寸候选状态缺失")?;
         *candidate_status_counts.entry(status.to_owned()).or_default()+=1;
     }
-    let native_placement=crate::native_pmi::place(brep,part,&input,&required,&requirement_links)?;
+    let native_placement=crate::native_pmi::place(brep,part,&input,&required,&requirement_links,section)?;
+    let section_context=if let Some(sec)=section{
+        serde_json::json!({"view":sec.view.label(),"origin_mm":sec.origin,"normal":sec.normal,
+            "cut_face_topology_ids":sec.cut_face_ids()})
+    }else{serde_json::Value::Null};
     let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"))).count();
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
@@ -432,7 +453,7 @@ pub(crate) fn requirement_inventory(
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
         "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":if placed_count>0{"native_partial"}else{"not_resolved"},
-        "native_pmi_placement":native_placement,"native_pmi_placed_count":placed_count,
+        "native_pmi_placement":native_placement,"native_pmi_placed_count":placed_count,"section_context":section_context,
         "candidate_status_counts":candidate_status_counts,
         "unresolved_size_count":unresolved_size_count,"ambiguous_size_count":ambiguous_size_count,
     });

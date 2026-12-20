@@ -2191,6 +2191,7 @@ impl MyCadApp {
     fn start_section_export(&mut self,ctx:&egui::Context) {
         if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
         let (model_index,geometry_id)=match self.selected_drawing_topology(){
+            Ok(t) if self.drawing_options.annotations&&t.recognizer_failure_count!=0=>{self.status="原版识别不完整；取消自动尺寸后可单独导出剖视图".into();return;},
             Ok(t)=>match t.geometry_id{Some(id)=>(t.model_index,id),None=>{self.status="几何身份不可用".into();return;}},
             Err(error)=>{self.status=error;return;}
         };
@@ -2214,8 +2215,16 @@ impl MyCadApp {
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-haecceity-section".into()).spawn(move||{
             let result=(||->Result<String,String>{
-                let (curves,contours)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
-                    |brep,part|upstream_hlr::project_part_section(brep,part,1.0,view,axis.map(|v|v*offset),normal))?;
+                let (curves,contours,inventory)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
+                    |brep,part|{
+                        let origin=axis.map(|v|v*offset);
+                        let (curves,contours)=upstream_hlr::project_part_section(brep,part,1.0,view,origin,normal)?;
+                        let inventory=if options.annotations{
+                            let context=native_pmi::SectionContext{view,origin,normal,curves:&curves};
+                            Some(drawing_requirements::section_requirement_inventory(brep,part,geometry_id,&context)?.0)
+                        }else{None};
+                        Ok((curves,contours,inventory))
+                    })?;
                 if contours.is_empty(){return Err("原版 Haecceity 没有返回剖切轮廓；请调整局部坐标偏移".into());}
                 let contour_points=upstream_hlr::section_view_points(view,&contours)?;
                 let section=drawing_engine::prepare_section_contours(contour_points,DrawingTolerance::default().endpoint_mm)?;
@@ -2224,10 +2233,16 @@ impl MyCadApp {
                 let drawing=DrawingView{view:Some(view),curves,diagnostics,..Default::default()};
                 let input=[SheetInput{view,drawing:&drawing,annotations:&[],backend:"Haecceity",section:Some(&section)}];
                 let label=format!("剖视 A-A · 局部 {} = {:.3} mm",match view{ProjectionView::Right=>"X",ProjectionView::Front=>"Y",_=>"Z"},offset);
-                let svg=drawing_sheet::export_svg(&input,&options,&title,Some(&label))?;
+                let native=if let Some(report)=&inventory{
+                    let cached=drawing.curves.iter().map(drawing_requirements::projection_row).collect::<Result<Vec<_>,_>>()?;
+                    drawing_requirements::verify_projection_snapshot(&cached,report)?;
+                    drawing_sheet::native_dimensions(report)?
+                }else{Vec::new()};
+                let svg=drawing_sheet::export_svg_with_native(&input,&options,&title,Some(&label),&native)?;
+                let svg=if let Some(report)=&inventory{drawing_sheet::attach_native_dimension_plan(svg,report,geometry_id.0)?}else{svg};
                 std::fs::write(&path,svg).map_err(|e|format!("写入剖视图失败：{e}"))?;
                 let hatch=if !options.hatch{"未启用剖面线".into()}else if let Some(reason)=&section.hatch_refusal{format!("只绘制轮廓，未填充：{reason}")}else{format!("{} 个闭环已按奇偶规则填充",section.closed_loops.len())};
-                Ok(format!("Haecceity 剖视图已导出（{} 条原版剖切轮廓；{}）：{}",contours.len(),hatch,path.display()))
+                Ok(format!("Haecceity 剖视图已导出（{} 条原版剖切轮廓；{}；{} 项原版剖切尺寸）：{}",contours.len(),hatch,native.len(),path.display()))
             })();
             let _=sender.send(result);
             ctx.request_repaint();
@@ -6495,7 +6510,7 @@ impl eframe::App for MyCadApp {
                                     });
                                     ribbon_popup_group(ui, "标注", "↔", |popup| {
                                         popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及可验证标注");
-                                        popup.label("Haecceity 原版线性、孔深及孔/轴直径；未确认的标注保留为未放置要求。");
+                                        popup.label("Haecceity 原版线性、孔深及孔/轴直径；剖切时只放置已核验的剖切孔深。");
                                         popup.separator();
                                         if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("导出原版尺寸规划 JSON")).on_hover_text("调用 Quiddity 原版要求规划，保留 Face/Edge 身份及已表达/延后项；不自动确定设计基准或公差").clicked(){
                                             self.start_dimension_requirement_export(popup.ctx());popup.close();

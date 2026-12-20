@@ -202,6 +202,7 @@ pub(crate) struct NativeDimension {
     pub(crate) id:String,
     pub(crate) text:String,
     pub(crate) face_ids:Vec<u64>,
+    pub(crate) section_only:bool,
     pub(crate) polylines:Vec<Vec<[f64;2]>>,
 }
 
@@ -222,6 +223,11 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         let face_ids=serde_json::from_value::<Vec<u64>>(row["face_topology_ids"].clone()).map_err(|e|format!("原版 PMI 面引用无效：{e}"))?;
         let actual=face_ids.iter().copied().collect::<std::collections::BTreeSet<_>>();
         if actual.len()!=face_ids.len()||actual.is_empty(){return Err("原版 PMI 面引用重复或缺失".into());}
+        let section_only=!inventory["section_context"].is_null();
+        if section_only&&(row["status"]!="native_depth_placed"||row["section_bound"]!=true||inventory["section_context"]["view"].as_str()!=Some(view.label())){
+            return Err("剖视图 PMI 与剖切身份不一致".into());
+        }
+        if !section_only&&row["section_bound"]==true{return Err("剖视标注不能绑定普通视图".into());}
         if row["status"]=="native_linear_placed"{
             if face_ids.len()!=2{return Err("原版 PMI 线性面引用数量不符".into());}
         }else if row["status"]=="native_depth_placed"{
@@ -231,6 +237,10 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
             let b=ends["to"]["face_topology_ids"][0].as_u64().ok_or("原版深度终点缺失")?;
             let stage=serde_json::from_value::<std::collections::BTreeSet<u64>>(link["native_stage_binding"]["face_topology_ids"].clone()).map_err(|e|format!("原版深度阶段失效：{e}"))?;
             let placed_stage=serde_json::from_value::<std::collections::BTreeSet<u64>>(row["stage_face_topology_ids"].clone()).map_err(|e|format!("原版深度阶段失效：{e}"))?;
+            if section_only{
+                let cut=serde_json::from_value::<std::collections::BTreeSet<u64>>(inventory["section_context"]["cut_face_topology_ids"].clone()).map_err(|e|format!("剖切来源无效：{e}"))?;
+                if !cut.contains(&a)||!cut.contains(&b)||cut.is_disjoint(&stage){return Err("剖视 PMI 起止面或孔壁未被原版切中".into());}
+            }
             if face_ids!=[a,b]||stage.is_empty()||stage!=placed_stage||row["role"]!=link["links"]["role"]||link["requirement_id"].as_str()!=Some(id){
                 return Err("原版深度起止面或阶段身份不一致".into());
             }
@@ -248,7 +258,7 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         if polylines.is_empty()||polylines.iter().any(|l|l.len()<2)||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){
             return Err("原版 PMI 笔画不完整".into());
         }
-        dimensions.push(NativeDimension{view,id:id.into(),text:text.into(),face_ids,polylines});
+        dimensions.push(NativeDimension{view,id:id.into(),text:text.into(),face_ids,section_only,polylines});
     }
     if inventory["native_pmi_placed_count"].as_u64()!=Some(dimensions.len() as u64){
         return Err("原版 PMI 已布局计数不一致".into());
@@ -261,6 +271,9 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
 }
 
 pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, section_label:Option<&str>,native:&[NativeDimension])->Result<String,String>{
+    if native.iter().any(|d|d.section_only!=section_label.is_some()){
+        return Err("原版 PMI 的普通/剖视图作用域不一致".into());
+    }
     let [width,height]=options.paper.dimensions(options.landscape);
     if [options.outline_mm,options.thin_mm,options.annotation_text_mm].iter().any(|n|!n.is_finite()||*n<=0.) ||
         options.thin_mm>options.outline_mm || options.outline_mm>2. || options.annotation_text_mm>10. {
@@ -553,6 +566,31 @@ mod tests {
         let mut stale=report;
         stale["native_pmi_placement"][0]["role"]=serde_json::json!("bore.diameter");
         assert!(native_dimensions(&stale).is_err());
+    }
+    #[test]
+    fn section_depth_requires_both_cut_ends_and_a_cut_stage(){
+        let report=serde_json::json!({
+            "required":[{"id":"depth","nominal":5.}],
+            "section_context":{"view":ProjectionView::Front.label(),"cut_face_topology_ids":[11,12,31]},
+            "requirement_links":[{"requirement_id":"depth","links":{"role":"bore.depth"},
+                "native_stage_binding":{"face_topology_ids":[30,31]},
+                "native_depth_end_binding":{"from":{"face_topology_ids":[11]},"to":{"face_topology_ids":[12]}}}],
+            "native_pmi_placed_count":1,"native_pmi_placement":[
+                {"requirement_id":"depth","status":"native_depth_placed","view":ProjectionView::Front.label(),
+                "section_bound":true,"nominal":5.,"text":"5","role":"bore.depth","face_topology_ids":[11,12],
+                "stage_face_topology_ids":[31,30],"polylines_mm":[[[0.,0.],[5.,0.]]]}
+            ]});
+        let native=native_dimensions(&report).unwrap();
+        assert!(native[0].section_only);
+        let mut wrong=report.clone();
+        wrong["section_context"]["cut_face_topology_ids"]=serde_json::json!([11,12]);
+        assert!(native_dimensions(&wrong).is_err());
+        wrong=report.clone();
+        wrong["section_context"]["cut_face_topology_ids"]=serde_json::json!([11,31]);
+        assert!(native_dimensions(&wrong).is_err());
+        wrong=report;
+        wrong["section_context"]=serde_json::Value::Null;
+        assert!(native_dimensions(&wrong).is_err());
     }
     #[test]
     fn production_annotation_validation(){

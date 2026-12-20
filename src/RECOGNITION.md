@@ -289,3 +289,18 @@ annotation plane, visible original stage and native ray proof are required.
 No matching cylinders are added to the original feature; all its source face
 IDs are checked again at SVG publication. The drawing ribbon reports the
 extended hole/shaft capability, not complete dimensioning.
+
+### Phase 3: native section-bound hole depth
+
+When annotation export is enabled, the section command uses the same Part
+and the already returned `project_section_with_origin` curves to build its
+Quiddity requirement inventory. It does not redo ordinary HLR views. A visible
+Sharp Face origin is an original section trace in the pinned Haecceity API;
+Outline silhouettes and unclassified edge-following cuts do not certify an
+endpoint. The original cylinder axis must lie in the selected section plane,
+both native planar end faces and a stage face must be cut, and both original
+PMI witness feet must lie in the section plane. The native ladder's annotation
+plane must match the selected view. Unresolved cases stay unplaced. SVG
+publication independently checks cut identities and refuses section-bound
+annotations on ordinary sheets. No new section, recognition, or sizing
+algorithm is implemented.

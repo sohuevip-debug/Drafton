@@ -3,6 +3,33 @@ use cad_ir::topology::BRepTopology;
 use quiddity::{dimensioning::{Input,Kind,Required,Tolerance},kernel::{brep::Part,geom,pmi,presentation}};
 use crate::machining::legacy_quiddity::ProjectionView;
 
+/// Original section projection from the very same Part. On pinned
+/// Haecceity a Sharp Face origin is a cut trace; ordinary silhouettes are
+/// Outline. Edge-following cuts cannot be distinguished from ordinary edges.
+pub(crate) struct SectionContext<'a>{
+    pub(crate) view:ProjectionView,
+    pub(crate) origin:[f64;3],
+    pub(crate) normal:[f64;3],
+    pub(crate) curves:&'a [crate::machining::legacy_quiddity::BRepProjectedCurve],
+}
+impl SectionContext<'_>{
+    pub(crate) fn cut_face_ids(&self)->std::collections::BTreeSet<u64>{
+        use crate::machining::legacy_quiddity::{ProjectionCurveClass,ProjectionSource};
+        self.curves.iter().filter_map(|c|{
+            if c.id.view!=self.view||!c.visible||c.class!=ProjectionCurveClass::Sharp{return None;}
+            match c.source{ProjectionSource::Face(id)=>Some(id.0),_=>None}
+        }).collect()
+    }
+    fn valid(&self)->bool{
+        self.view!=ProjectionView::Isometric&&self.origin.iter().chain(self.normal.iter()).all(|v|v.is_finite())&&
+            (geom::dot(self.normal,self.view.camera().0)+1.).abs()<=1e-8&&(geom::dot(self.normal,self.normal)-1.).abs()<=1e-8
+            &&self.curves.iter().all(|c|c.id.view==self.view)
+    }
+    fn on_plane(&self,point:[f64;3],tol:f64)->bool{
+        point.iter().all(|v|v.is_finite())&&geom::dot(geom::sub(point,self.origin),self.normal).abs()<=tol
+    }
+}
+
 fn omitted(requirement:&Required,reason:&str)->serde_json::Value{
     serde_json::json!({"requirement_id":requirement.id,"status":"unplaced","reason":reason})
 }
@@ -91,7 +118,10 @@ pub(crate) fn depth_face_indices(binding:&HoleSizeBinding<'_>,r:&Required)->Opti
 /// the inventory until their native PMI feature semantics can be mapped.
 pub(crate) fn place(
     brep:&BRepTopology,part:&Part,input:&Input,required:&[Required],links:&[serde_json::Value],
+    section:Option<&SectionContext<'_>>,
 )->Result<Vec<serde_json::Value>,String>{
+    if section.is_some_and(|s|!s.valid()){return Err("原版剖切坐标或视图不一致".into());}
+    let cut_faces=section.map(SectionContext::cut_face_ids);
     if required.len()!=links.len(){return Err("尺寸规划与关联记录数不一致".into());}
     let mut result=required.iter().map(|r|omitted(r,"unsupported_native_pmi_binding")).collect::<Vec<_>>();
     let mut model=pmi::PartPmi::default();
@@ -100,6 +130,7 @@ pub(crate) fn place(
         if links[index]["requirement_id"].as_str()!=Some(r.id.as_str()){
             return Err("尺寸规划关联 ID 不一致".into());
         }
+        if section.is_some(){result[index]=omitted(r,"not_selected_for_section_pmi");continue;}
         let Kind::Location{from,to,direction,..}= &r.kind else{continue};
         if r.count!=1||r.pattern.is_some()||!from.plane||!to.plane||
             from.tangent.is_some()||to.tangent.is_some()||from.faces.len()!=1||to.faces.len()!=1||
@@ -147,6 +178,14 @@ pub(crate) fn place(
         let Some(axis)=measure::axis(part,binding.stage[0])else{continue};
         if !measure::parallel(axis.direction,dir)||!binding.stage.iter().all(|&f|
             measure::axis(part,f).is_some_and(|other|measure::same_axis(&axis,&other))){continue;}
+        if let (Some(sec),Some(cut))=(section,&cut_faces){
+            let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
+            if geom::dot(axis.direction,sec.normal).abs()>1e-8||!sec.on_plane(axis.point,tol)||
+                !faces.iter().all(|&f|cut.contains(&brep.faces[f].id.0))||
+                !binding.stage.iter().any(|&f|cut.contains(&brep.faces[f].id.0)){
+                result[index]=omitted(r,"section_does_not_cut_native_axis_and_depth_faces");continue;
+            }
+        }
         let tolerance=match &r.tolerance{
             Tolerance::Untoleranced=>pmi::DimTolerance::None,
             Tolerance::Basic=>pmi::DimTolerance::Basic,
@@ -186,14 +225,23 @@ pub(crate) fn place(
             !(direct||reverse){
             result[index]=omitted(r,"native_witness_disagrees_with_planner");continue;
         }
+        if let Some(sec)=section{
+            if !m.feet.iter().all(|&p|sec.on_plane(p,tol)){
+                result[index]=omitted(r,"native_depth_witnesses_not_on_selected_section");continue;
+            }
+        }
         let callout=presentation::dimension(&model.dimensions[i]);
         let placed=ladder.draw(m,&callout);
         // Select a true-size orthographic view on the same side as the
         // original annotation plane, not a mirrored or foreshortened view.
-        let eligible=links[index][if is_depth{"native_depth_visible_views"}else{"nominal_consistent_views"}].as_array().ok_or("尺寸视图候选缺失")?;
-        let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|&view|
-            eligible.iter().any(|v|v.as_str()==Some(view.label()))&&
-            geom::dot(placed.placed.normal,view.camera().0)>1.-1e-8);
+        let view=if let Some(sec)=section{
+            (geom::dot(placed.placed.normal,sec.view.camera().0)>1.-1e-8).then_some(sec.view)
+        }else{
+            let eligible=links[index][if is_depth{"native_depth_visible_views"}else{"nominal_consistent_views"}].as_array().ok_or("尺寸视图候选缺失")?;
+            ProjectionView::ORTHOGRAPHIC.into_iter().find(|&view|
+                eligible.iter().any(|v|v.as_str()==Some(view.label()))&&
+                geom::dot(placed.placed.normal,view.camera().0)>1.-1e-8)
+        };
         let Some(view)=view else{
             result[index]=omitted(r,if is_depth{"native_depth_measured_requires_visible_section"}else{"native_annotation_plane_not_visible"});
             if is_depth{result[index]["native_measured_mm"]=serde_json::json!(m.length());result[index]["witnesses_mm"]=serde_json::json!(m.feet);}
@@ -218,10 +266,11 @@ pub(crate) fn place(
         if is_depth{
             let binding=hole_size_binding(input,r).ok_or("原版深度绑定丢失")?;
             result[index]["stage_face_topology_ids"]=serde_json::json!(binding.stage.iter().map(|&f|brep.faces[f].id.0).collect::<Vec<_>>());
+            if section.is_some(){result[index]["section_bound"]=serde_json::json!(true);}
             if let Kind::Size{role,..}=&r.kind{result[index]["role"]=serde_json::json!(role);}
         }
     }
-    place_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;
+    if section.is_none(){place_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;}
     Ok(result)
 }
 
@@ -328,4 +377,30 @@ fn place_bore_diameters(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use cad_ir::topology::TopologyId;
+    use crate::machining::legacy_quiddity::{BRepProjectedCurve,ProjectionCurveClass,ProjectionCurveId,ProjectionSource};
+    #[test]
+    fn section_certificate_only_uses_visible_native_sharp_face_origins(){
+        let view=ProjectionView::Front;
+        let curve=|source,class,visible|BRepProjectedCurve{
+            id:ProjectionCurveId{view,source,segment_index:0},source,segment_index:0,
+            visible,class,points:vec![[0.,0.],[1.,0.]],exact:None,
+        };
+        let curves=[
+            curve(ProjectionSource::Face(TopologyId(1)),ProjectionCurveClass::Sharp,true),
+            curve(ProjectionSource::Face(TopologyId(2)),ProjectionCurveClass::Outline,true),
+            curve(ProjectionSource::Face(TopologyId(3)),ProjectionCurveClass::Sharp,false),
+            curve(ProjectionSource::Edge(TopologyId(4)),ProjectionCurveClass::Sharp,true),
+        ];
+        let section=SectionContext{view,origin:[0.,2.,0.],normal:[0.,1.,0.],curves:&curves};
+        assert!(section.valid());
+        assert_eq!(section.cut_face_ids(),std::collections::BTreeSet::from([1]));
+        assert!(section.on_plane([1.,2.,3.],1e-7));
+        assert!(!section.on_plane([1.,2.1,3.],1e-7));
+    }
 }
