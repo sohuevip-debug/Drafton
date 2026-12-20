@@ -4060,10 +4060,12 @@ impl MyCadApp {
             std::collections::HashSet::new()
         };
         let source_faces = match feature.entity_kind {
-            "Face" => std::iter::once(feature.entity_id)
-                .chain(feature.related_entity_ids.iter().copied()).collect::<Vec<_>>(),
-            "Edge" | "Loop" => feature.related_entity_ids.clone(),
-            _ => feature.related_entity_ids.clone(),
+            "Face" => vec![feature.entity_id],
+            "Edge" | "Loop" => feature.related_entity_ids.iter().copied().filter(|id| {
+                topology.topo_features.iter().any(|f| f.entity_kind == "Face" && f.entity_id == *id)
+                    && !topology.topo_features.iter().any(|f| f.entity_kind != "Face" && f.entity_id == *id)
+            }).collect(),
+            _ => Vec::new(),
         };
         let face_ids = self.resolve_highlight_triangles(model_index, geometry_id, source_faces);
         let mut linked_features = self.feature_results.iter().enumerate().filter(|(_, item)| {
@@ -4087,7 +4089,7 @@ impl MyCadApp {
         self.active_feature_category = linked_feature
             .and_then(|index| self.feature_results.get(index).map(|item| item.feature.category));
         self.selected_feature_result = linked_feature;
-        self.selected_topology_entity = Some((topology_index, feature.entity_id));
+        self.selected_topology_entity = if topology.topo_features.iter().any(|f| f.entity_id == feature.entity_id && f.entity_kind != feature.entity_kind) { None } else { Some((topology_index, feature.entity_id)) };
         self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
         self.feature_highlight_triangles.clear();
@@ -4140,7 +4142,7 @@ impl MyCadApp {
         let mut candidates=self.geometry_topology_results.iter().filter(|t|t.model_index==model);
         let Some(topology)=candidates.next()else{self.status="当前构件没有拓扑识别记录".into();return};
         if candidates.next().is_some(){self.status="当前构件对应多个几何，拒绝猜测图纸关联".into();return;}
-        let Some(geometry)=topology.geometry_id else{return};
+        let Some(geometry)=topology.geometry_id else{self.status="当前构件缺少稳定几何身份".into();return};
         let mut ids=std::collections::BTreeSet::new();
         if self.ir_document.is_none(){
             ids.extend(topology.native_face_ids.iter().filter_map(|(&id,&native)|(native==face).then_some(id)));
@@ -4151,8 +4153,11 @@ impl MyCadApp {
                 }else if exact.viewport_uses_source_mesh{
                     if let Some(cad_ir::GeometryData::Hybrid{triangle_face_map,..})=self.ir_document.as_deref().and_then(|doc|doc.geometries.get(&geometry)).map(|g|&g.data){
                         if let Some(mesh)=self.meshes.get(model){
-                            for (i,&id) in mesh.face_ids.iter().enumerate().filter(|(_,id)|**id==face){
-                                let _=id;
+                            let triangle_count=mesh.indices.len()/3;
+                            if mesh.indices.len()%3!=0||mesh.face_ids.len()!=triangle_count||triangle_face_map.len()!=triangle_count{
+                                self.status="网格三角面与原始面映射数量不一致".into();return;
+                            }
+                            for (i,_) in mesh.face_ids.iter().enumerate().filter(|(_,id)|**id==face){
                                 let Some(Some(source))=triangle_face_map.get(i)else{self.status="网格面映射不完整".into();return};
                                 ids.insert(*source);
                             }
@@ -4191,7 +4196,10 @@ impl MyCadApp {
             ProjectionSource::Face(id) => vec![id],
             ProjectionSource::Edge(id) => topology.topo_features.iter()
                 .find(|feature| feature.entity_kind == "Edge" && feature.entity_id == id)
-                .map(|feature| feature.related_entity_ids.clone())
+                .map(|feature| feature.related_entity_ids.iter().copied().filter(|id| {
+                    topology.topo_features.iter().any(|f| f.entity_kind == "Face" && f.entity_id == *id)
+                        && !topology.topo_features.iter().any(|f| f.entity_kind != "Face" && f.entity_id == *id)
+                }).collect())
                 .unwrap_or_default(),
         };
         let face_ids = self.resolve_highlight_triangles(model_index, geometry_id, source_faces);
@@ -4452,7 +4460,7 @@ impl MyCadApp {
                                                 if ui.selectable_label(
                                                     self.selected_topology_entity.is_some_and(|(selected_index, selected_id)| {
                                                         selected_index == topology_index
-                                                            && (selected_id == feature.entity_id || feature.related_entity_ids.contains(&selected_id))
+                                                            && selected_id == feature.entity_id
                                                     }),
                                                     label,
                                                 ).clicked() {
@@ -7267,9 +7275,15 @@ impl eframe::App for MyCadApp {
             if self.drawing_workspace.active.is_some(){
                 if let Some((geometry,source))=self.drawing_workspace.selected_source(){
                     if ui.button("在三维模型中定位所选图元").clicked(){
+                        // A definition sheet may describe many placed occurrences.
+                        // Prefer the explicitly selected occurrence, never creation order.
                         let mut candidates=self.geometry_topology_results.iter().enumerate().filter(|(_,t)|t.geometry_id==Some(geometry));
                         let first=candidates.next().map(|(i,_)|i);
-                        let index=if candidates.next().is_none(){first}else{None};
+                        let index=if candidates.next().is_none(){first}else{
+                            let mut selected=self.geometry_topology_results.iter().enumerate().filter(|(_,t)|t.geometry_id==Some(geometry)&&Some(t.model_index)==self.selected_model);
+                            let first=selected.next().map(|(i,_)|i);
+                            if selected.next().is_none(){first}else{None}
+                        };
                         if let Some(index)=index{
                             let topology=&self.geometry_topology_results[index];
                             let known=match source{
