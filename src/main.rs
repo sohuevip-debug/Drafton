@@ -6456,18 +6456,7 @@ impl eframe::App for MyCadApp {
                                     }
                                 }
                                 4 => {
-                                    ribbon_group(ui, "工程视图", |ui| {
-                                        ui.horizontal(|ui| {
-                                            if ribbon_button(ui, "📐\n导出工程图", "按当前图纸及标注参数导出 SVG") {
-                                                self.export_selected_drawing();
-                                            }
-                                            ui.label(egui::RichText::new(if self.can_export_selected_drawing(){
-                                                "投影就绪"
-                                            }else{"先选择已识别 B-Rep"}).small().weak());
-                                        });
-                                    });
-                                    ui.separator();
-                                    ribbon_popup_group(ui, "图框", "▣", |popup| {
+                                    ribbon_popup_group(ui, "图纸", "▣", |popup| {
                                         egui::ComboBox::from_id_salt("drawing_paper").selected_text(self.drawing_options.paper.label()).show_ui(popup,|ui|{
                                             for paper in Paper::ALL{ui.selectable_value(&mut self.drawing_options.paper,paper,paper.label());}
                                         });
@@ -6477,21 +6466,20 @@ impl eframe::App for MyCadApp {
                                         popup.label("图号");popup.text_edit_singleline(&mut self.drawing_options.drawing_number);
                                         popup.label("制图人");popup.text_edit_singleline(&mut self.drawing_options.author);
                                     });
-                                    ribbon_popup_group(ui, "布局/比例", "▥", |popup| {
-                                        popup.radio_value(&mut self.drawing_options.first_angle,true,"第一角法");
-                                        popup.radio_value(&mut self.drawing_options.first_angle,false,"第三角法");
+                                    ribbon_popup_group(ui, "视图", "▥", |popup| {
+
                                         popup.checkbox(&mut self.drawing_options.isometric,"等轴测视图");
                                         egui::ComboBox::from_id_salt("drawing_scale").selected_text(self.drawing_options.scale.label()).show_ui(popup,|ui|{
                                             for scale in SheetScale::ALL{ui.selectable_value(&mut self.drawing_options.scale,scale,scale.label());}
                                         });
                                     });
-                                    ribbon_popup_group(ui, "线型", "≋", |popup| {
+                                    ribbon_popup_group(ui, "制图参数", "≋", |popup| {
                                         popup.checkbox(&mut self.drawing_options.hidden,"隐藏线");
                                         popup.checkbox(&mut self.drawing_options.smooth,"光顺边");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.outline_mm,0.18..=1.0).text("粗线 mm"));
                                         popup.add(egui::Slider::new(&mut self.drawing_options.thin_mm,0.09..=0.5).text("细线 mm"));
                                     });
-                                    ribbon_popup_group(ui, "标注样式", "↔", |popup| {
+                                    ribbon_popup_group(ui, "标注", "↔", |popup| {
                                         popup.checkbox(&mut self.drawing_options.annotations,"原版识别关联标注候选");
                                         popup.checkbox(&mut self.drawing_options.centerlines,"中心线");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.annotation_text_mm,2.5..=7.0).text("字高 mm"));
@@ -6500,7 +6488,7 @@ impl eframe::App for MyCadApp {
                                             self.start_dimension_requirement_export(popup.ctx());popup.close();
                                         }
                                     });
-                                    ribbon_popup_group(ui, "剖视图", "◩", |popup| {
+                                    ribbon_popup_group(ui, "剖切详图", "◩", |popup| {
                                         popup.label("剖切面（几何局部坐标）");
                                         for (axis,label) in [(0,"X · 右视"),(1,"Y · 主视"),(2,"Z · 俯视")] {
                                             popup.radio_value(&mut self.section_axis,axis,label);
@@ -6513,7 +6501,9 @@ impl eframe::App for MyCadApp {
                                             self.start_section_export(popup.ctx());popup.close();
                                         }
                                     });
-                                    ribbon_popup_group(ui, "引擎/设置", "⚙", |popup| {
+                                    ribbon_popup_group(ui, "布局编辑", "⚙", |popup| {
+                                        popup.radio_value(&mut self.drawing_options.first_angle,true,"第一角法");
+                                        popup.radio_value(&mut self.drawing_options.first_angle,false,"第三角法");
                                         popup.label("默认：Haecceity 原版 HLR");
                                         popup.checkbox(&mut self.drawing_options.allow_reference_backend,"允许 OCCT 备用结果导出");
                                         if let Ok(topology)=self.selected_drawing_topology(){
@@ -6524,6 +6514,12 @@ impl eframe::App for MyCadApp {
                                             }
                                         }
                                         if popup.button("恢复出图默认设置").clicked(){self.drawing_options=SheetOptions::default();}
+                                    });
+                                    ribbon_popup_group(ui, "输出", "⇩", |popup| {
+                                        if popup.add_enabled(self.can_export_selected_drawing(),egui::Button::new("导出工程图 SVG")).clicked(){
+                                            self.export_selected_drawing();popup.close();
+                                        }
+                                        popup.label(if self.can_export_selected_drawing(){"投影就绪"}else{"先选择已识别 B-Rep"});
                                     });
                                 }
                                 5 => {
