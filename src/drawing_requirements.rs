@@ -320,6 +320,16 @@ pub(crate) fn requirement_inventory(
                 }
             }
         }
+        // Assign only an unambiguous eligible view. This is not an anchor
+        // certificate or a sheet layout decision.
+        let (selected_view,view_assignment_status)=match &requirement.kind {
+            Kind::Location{..}=>match nominal_consistent_views.as_slice(){
+                []=>(None,"no_eligible_view"),
+                [view]=>(Some(*view),"unique_eligible_view"),
+                _=>(None,"multiple_eligible_views"),
+            },
+            _=>(None,"not_supported"),
+        };
         let start=bind_faces(&requirement.start)?;
         let start_visible=visible_views(&start);
         requirement_links.push(serde_json::json!({
@@ -330,6 +340,7 @@ pub(crate) fn requirement_inventory(
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
             "nominal_consistent_views":nominal_consistent_views,
+            "selected_view":selected_view,"view_assignment_status":view_assignment_status,
             "anchor_status":"candidate_only"
         }));
     }
@@ -408,6 +419,15 @@ mod tests{
             assert!(eligible.iter().all(|v|common.contains(v)));
             let consistent=link["nominal_consistent_views"].as_array().unwrap();
             assert!(consistent.iter().all(|v|eligible.contains(v)));
+            match link["view_assignment_status"].as_str().unwrap(){
+                "unique_eligible_view"=>{
+                    assert_eq!(consistent.len(),1);
+                    assert_eq!(link["selected_view"],consistent[0]);
+                },
+                "multiple_eligible_views"=>{assert!(consistent.len()>1);assert!(link["selected_view"].is_null());},
+                "no_eligible_view"|"not_supported"=>{assert!(consistent.is_empty());assert!(link["selected_view"].is_null());},
+                _=>panic!("unknown view assignment status"),
+            }
         }
         for (link,requirement) in links.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(link["requirement_id"],requirement["id"]);
