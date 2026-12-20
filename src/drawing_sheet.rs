@@ -636,6 +636,18 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
 }
 
 pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, section_label:Option<&str>,native:&[NativeDimension],centerlines:&[NativeCenterline])->Result<String,String>{
+    render_sheet(inputs,options,title,section_label,native,centerlines,None)
+}
+
+/// Paper-space vector snapshot for the interactive viewport. The same
+/// validated layout and coordinate transform are used for SVG and preview.
+pub(crate) fn preview_projection_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions,title:&str)->Result<crate::drawing_workspace::Page,String>{
+    let mut page=crate::drawing_workspace::Page::default();
+    page.svg=render_sheet(inputs,options,title,None,&[],&[],Some(&mut page))?;
+    Ok(page)
+}
+
+fn render_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, section_label:Option<&str>,native:&[NativeDimension],centerlines:&[NativeCenterline],mut preview:Option<&mut crate::drawing_workspace::Page>)->Result<String,String>{
     if !centerlines.is_empty()&&(!options.centerlines||centerlines.iter().any(|m|m.section_only!=section_label.is_some())){return Err("中心线视图作用域不一致".into());}
     if native.iter().any(|d|d.section_only!=section_label.is_some()){
         return Err("原版 PMI 的普通/剖视图作用域不一致".into());
@@ -748,6 +760,11 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
         let &(ratio,label)=preferred.iter().find(|(ratio,_)|*ratio<=fit+1e-9).ok_or("自动比例超出支持范围 1:1000")?;
         (ratio,label.to_string())
     };
+    if let Some(page)=preview.as_deref_mut(){
+        page.size_mm=[width,height];
+        page.scale_label=scale_label.clone();
+        if options.frame{page.rectangle([left,top],[width-right,height-options.frame_margin_mm],options.frame_line_mm);}
+    }
     let mut svg=format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}mm" height="{height}mm" viewBox="0 0 {width} {height}" data-scale="{scale_label}"><rect width="100%" height="100%" fill="white"/>"#);
     if section_label.is_some()&&options.hatch{
         let spacing=options.hatch_spacing_mm;
@@ -760,6 +777,10 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
     if options.title_block{
         let x=(width-right-180.).max(left);let y=height-options.frame_margin_mm-28.;
         let w=width-right-x;
+        if let Some(page)=preview.as_deref_mut(){
+            page.rectangle([x,y],[width-right,y+28.],0.35);
+            for row in 1..4{let at=y+row as f64*7.;page.line(vec![[x,at],[width-right,at]],0.35,None,None);}
+        }
         let _=write!(svg,r#"<g data-title-block="drafton" fill="none" stroke="black" stroke-width="0.35"><rect x="{x}" y="{y}" width="{w}" height="28"/>"#);
         for row in 1..4{let at=y+row as f64*7.;let _=write!(svg,r#"<path d="M {x} {at} H {}"/>"#,width-right);}
         svg.push_str("</g>");
@@ -769,6 +790,7 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
             format!("材料：{}  |  版本：{}",options.material,options.revision),
             format!("制图：{}  |  审核：{}",options.author,options.checker)];
         for (row,line) in rows.iter().enumerate(){
+            if let Some(page)=preview.as_deref_mut(){page.labels.push(([x+2.,y+3.5+row as f64*7.],line.clone(),false));}
             // Preserve the entire supplied field in the SVG text; use
             // textLength only when conservative glyph width exceeds the cell.
             let estimated=line.chars().map(|c|if c.is_ascii(){2.1}else{3.5}).sum::<f64>();
@@ -780,6 +802,7 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
         let cx=left+(*col as f64+0.5)*cell_w;let cy=top+(*row as f64+0.5)*cell_h;
         let map=|p:[f64;2]|{let p=mapped(input.view,p);[cx+(p[0]-b.midpoint(0))*scale,cy-(p[1]-b.midpoint(1))*scale]};
         let label=section_label.unwrap_or(input.view.label());
+        if let Some(page)=preview.as_deref_mut(){page.labels.push(([cx,top+*row as f64*cell_h+3.],label.to_owned(),true));}
         let _=write!(svg,r#"<g data-view="{}" data-hlr-backend="{}"><text x="{}" y="{}" font-size="3.5" text-anchor="middle">{}</text>"#,xml(label),xml(input.backend),cx,top+*row as f64*cell_h+5.,xml(label));
         if let Some(section)=input.section{
             let state=if !options.hatch{"disabled"}else if section.hatch_refusal.is_some(){"refused-open-or-ambiguous"}else{"closed-evenodd"};
@@ -806,6 +829,10 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
             let kinds=c.source_entities.iter().map(|s|source(*s).0).collect::<Vec<_>>().join(",");
             let stroke=if matches!(c.line_class,DrawingLineClass::VisibleOutline|DrawingLineClass::VisibleSharp){options.outline_mm}else{options.thin_mm};
             let dash=if c.line_class.is_hidden(){format!(r#" stroke-dasharray="{} {}""#,options.hidden_dash_mm,options.hidden_gap_mm)}else{String::new()};
+            if let Some(page)=preview.as_deref_mut(){
+                page.line(c.points.iter().copied().map(&map).collect(),stroke,
+                    c.line_class.is_hidden().then_some([options.hidden_dash_mm,options.hidden_gap_mm]),Some(c.source));
+            }
             let _=write!(svg,r#"<path d="{path}" data-source-topology-ids="{ids}" data-source-kinds="{kinds}" data-source-segments="{segments}" data-rendering="{representation}"{exact_attr} fill="none" stroke="black" stroke-width="{stroke}"{dash}/>"#);
         }
         if let Some(section)=input.section{

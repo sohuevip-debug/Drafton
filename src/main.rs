@@ -14,6 +14,7 @@ mod topology;
 mod machining;
 mod drawing_engine;
 mod drawing_sheet;
+mod drawing_workspace;
 mod drawing_requirements;
 mod native_pmi;
 mod native_feature_notes;
@@ -1964,6 +1965,7 @@ struct MyCadApp {
     show_about_dialog: bool,
     ribbon_tab: usize,
     drawing_options: SheetOptions,
+    drawing_workspace: drawing_workspace::Workspace,
     section_axis: usize,
     section_offset_mm: f64,
     drawing_job_receiver: Option<mpsc::Receiver<Result<String,String>>>,
@@ -2050,6 +2052,7 @@ impl MyCadApp {
             show_about_dialog: false,
             ribbon_tab: 0,
             drawing_options: SheetOptions::default(),
+            drawing_workspace: drawing_workspace::Workspace::default(),
             section_axis: 1,
             section_offset_mm: 0.0,
             drawing_job_receiver: None,
@@ -2128,6 +2131,31 @@ impl MyCadApp {
             let required=if self.drawing_options.isometric{&ProjectionView::ALL[..]}else{&ProjectionView::ORTHOGRAPHIC[..]};
             required.iter().all(|kind|topology.projection_views.iter().any(|v|v.view==*kind&&!v.drawing.curves.is_empty()))
         })
+    }
+
+    fn create_projection_sheet(&mut self){
+        let result=(||->Result<_,String>{
+            let topology=self.selected_drawing_topology()?;
+            let title=self.models.get(topology.model_index).map_or("构件",|m|m.name.as_str()).to_owned();
+            let inputs:Vec<_>=topology.projection_views.iter().map(|p|{
+                let backend=p.drawing.diagnostics.messages.iter().find_map(|msg|
+                    msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
+                SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend,section:None}
+            }).collect();
+            let mut options=self.drawing_options.clone();
+            // This first viewport slice is projection-only. Do not imply
+            // that unchecked PMI or centerlines were generated.
+            options.annotations=false;options.feature_reference_notes=false;options.centerlines=false;
+            let page=drawing_sheet::preview_projection_sheet(&inputs,&options,&title)?;
+            Ok((title,topology.geometry_id,page))
+        })();
+        match result{
+            Ok((title,geometry,page))=>{
+                self.drawing_workspace.add(title,geometry,page);
+                self.status="已建立二维投影图纸（尚未附加自动标注）".into();
+            },
+            Err(error)=>self.status=error,
+        }
     }
 
     fn export_selected_drawing(&mut self, ctx:&egui::Context) {
@@ -2437,6 +2465,7 @@ impl MyCadApp {
             return;
         }
         self.current_file = Some(path.clone());
+        self.drawing_workspace = drawing_workspace::Workspace::default();
         // Release the previous document's exact B-Rep, OCCT solids and payload
         // references before the next loader thread starts. Holding two full
         // IR documents doubles peak memory and the second OCCT restore can
@@ -6507,6 +6536,10 @@ impl eframe::App for MyCadApp {
                                     }
                                 }
                                 4 => {
+                                    ribbon_popup_group(ui, "工作台", "▤", |popup| {
+                                        if popup.add_enabled(self.can_export_selected_drawing(),egui::Button::new("新建投影 Sheet")).clicked(){self.create_projection_sheet();popup.close();}
+                                        if popup.button("返回三维模型").clicked(){self.drawing_workspace.active=None;popup.close();}
+                                    });
                                     ribbon_popup_group(ui, "图纸", "▣", |popup| {
                                         egui::ComboBox::from_id_salt("drawing_paper").selected_text(self.drawing_options.paper.label()).show_ui(popup,|ui|{
                                             for paper in Paper::ALL{ui.selectable_value(&mut self.drawing_options.paper,paper,paper.label());}
@@ -7032,7 +7065,12 @@ impl eframe::App for MyCadApp {
                 });
             });
 
-        egui::CentralPanel::default().show(ui, |ui| self.draw_viewport(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.drawing_workspace.tabs(ui);
+            if self.drawing_workspace.active.is_some(){
+                self.drawing_workspace.draw(ui);
+            }else{self.draw_viewport(ui);}
+        });
     }
 }
 
