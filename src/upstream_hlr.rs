@@ -36,12 +36,9 @@ fn map_curves(brep: &BRepTopology, original_edge_count:usize, view: ProjectionVi
         if curve.points.len()<2 || curve.points.iter().flatten().any(|p|!p.is_finite()) {
             return Err(format!("Invalid Haecceity points for {source:?}"));
         }
-        if let Some(exact)=&curve.exact {
-            let (a,b)=exact.range();
-            if !a.is_finite() || !b.is_finite() ||
-                exact.at(a).iter().chain(exact.at(b).iter()).any(|p|!p.is_finite()) {
-                return Err(format!("Invalid exact projection interval for {source:?}"));
-            }
+        if let Some(exact)=&curve.exact{
+            crate::drawing_engine::validate_native_exact(exact,&curve.points)
+                .map_err(|e|format!("{e} for {source:?}"))?;
         }
         let segment_index=ordinals.entry(source).or_default();
         out.push(BRepProjectedCurve{

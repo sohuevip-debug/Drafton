@@ -354,3 +354,32 @@ frame margins and thickness, hidden-line dash/gap, native PMI stroke width,
 and user-entered material, revision and checker. Native annotation text
 height remains engine-owned and scales with the geometry; no false paper
 font-height setting is exposed. These are sheet settings, not recognisers.
+
+
+### Phase 3: deferred feature reference annotations, PCD and native HLR
+
+A separate optional REF layer reads only verified original machining records
+that exactly match a native deferred planner identity. Fillet radius, chamfer
+legs, slot width/length, pocket width/length/depth, channel width and boss
+diameter/height are displayed verbatim using native decimal notation, native
+trimmed-face site and visibility queries and native placement strokes. This
+layer is not a new dimension planner and is not included in established
+required-dimension placement counts. Ambiguous, superseded or unproved
+records and hidden sites are not placed. The ordinary-sheet ribbon explicitly
+enables this layer; section sheets still use only certified section PMI.
+
+The bolt-circle diameter is one native PCD requirement, not a repeated bore
+diameter. The exact verified pattern record, centre, diameter and member
+records must agree with the planner and the native member axes. The existing
+grouped mouth-site placement is reused and the callout is explicitly PCD.
+No new circle fit or fictitious physical circle is emitted.
+
+The original Haecceity exact interval is checked against its sampled first
+and last points without rebuilding or reversing it. Ordinary native HLR
+no longer runs legacy projected-edge loop reconstruction; independent
+visibility intervals are not closed section boundaries. Section contours
+still need presentation closure verification because the native section
+API returns individual intersection traces, and the OCCT fallback remains
+available for mixed solid/shell input and independent comparison. Removal
+of occt-hlr still requires platform compilation and real-model dual-engine
+regression; occt-topology and CAD-IR extraction are independent.

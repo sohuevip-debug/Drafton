@@ -309,6 +309,28 @@ fn source_ids(source: ProjectionSource) -> Vec<TopologyId> {
 /// Publish original Haecceity visibility intervals without applying OCCT cleanup.
 /// Coincident curves may refer to distinct faces/edges or visibility intervals.
 /// Preserve all original samples, exact curves, classes and typed segment IDs.
+/// Original HLR contract: an exact interval runs from the first sampled
+/// projected point to the last. Validate the correspondence without fitting,
+/// reversing, snapping, or replacing either representation.
+pub(crate) fn validate_native_exact(exact:&Exact,points:&[[f64;2]])->Result<(),String>{
+    if points.len()<2{return Err("Haecceity exact interval lacks sampled endpoints".into());}
+    let (first,last)=exact.range();
+    if !first.is_finite()||!last.is_finite(){return Err("Haecceity exact interval parameters are nonfinite".into());}
+    let ends=[exact.at(first),exact.at(last)];
+    let samples=[points[0],points[points.len()-1]];
+    if ends.iter().chain(samples.iter()).flatten().any(|v|!v.is_finite()){
+        return Err("Haecceity exact interval endpoints are nonfinite".into());
+    }
+    for (end,sample) in ends.iter().zip(samples){
+        let scale=end.iter().chain(sample.iter()).fold(1.0_f64,|a,b|a.max(b.abs()));
+        let tol=1e-5_f64.max(scale*1e-12);
+        if (end[0]-sample[0]).hypot(end[1]-sample[1])>tol{
+            return Err("Haecceity exact interval disagrees with original sampled endpoints".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn preserve_native_curves(
     curves: &[BRepProjectedCurve],
     view: ProjectionView,
@@ -324,6 +346,7 @@ pub fn preserve_native_curves(
         if curve.points.len() < 2 || curve.points.iter().flatten().any(|v| !v.is_finite()) {
             return Err(format!("Invalid Haecceity projection points: {:?}", curve.id));
         }
+        if let Some(exact)=&curve.exact{validate_native_exact(exact,&curve.points).map_err(|e|format!("{e}: {:?}",curve.id))?;}
         output.push(DrawingCurve {
             source: curve.source,
             source_topology_ids: source_ids(curve.source),
@@ -880,6 +903,14 @@ mod tests {
         }
         assert!(preserve_native_curves(&[raw[0].clone(), raw[0].clone()], ProjectionView::Front).is_err());
         assert!(preserve_native_curves(&raw, ProjectionView::Top).is_err());
+    }
+
+    #[test]
+    fn exact_native_interval_must_keep_its_original_endpoint_order(){
+        let exact=Exact::Line([1.,2.],[3.,4.]);
+        assert!(validate_native_exact(&exact,&[[1.,2.],[2.,3.],[3.,4.]]).is_ok());
+        assert!(validate_native_exact(&exact,&[[3.,4.],[1.,2.]]).is_err());
+        assert!(validate_native_exact(&exact,&[[1.,2.],[3.01,4.]]).is_err());
     }
 
     #[test]

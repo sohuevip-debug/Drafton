@@ -154,14 +154,20 @@ fn project_geometry_views(
                         (Vec::new(), drawing_engine::DrawingDiagnostics::default())
                     }
                 };
-                let (closed_loops, open_chains, branched_nodes) =
+                // Ordinary native HLR comprises independent visibility intervals,
+                // not a single planar boundary. Do not reconstruct artificial loops.
+                // The actual section boundary is handled only by the section exporter.
+                let (closed_loops, open_chains, branched_nodes) =if backend=="Haecceity"{
+                    (Vec::new(),0,0)
+                }else{
                     match drawing_engine::find_closed_loops(&cleaned, DrawingTolerance::default().endpoint_mm) {
                         Ok(result) => result,
                         Err(error) => {
                             diagnostics.push(format!("Geometry {} / {}：EdgeWalker 失败：{error}", geometry_id.0, view.label()));
                             (Vec::new(), 0, 0)
                         }
-                    };
+                    }
+                };
                 drawing_diagnostics.messages.push(format!("HLR backend: {backend}; exact intervals: {}/{}", curves.iter().filter(|c|c.exact.is_some()).count(), curves.len()));
                 drawing_diagnostics.closed_loops = closed_loops.len();
                 drawing_diagnostics.open_chains = open_chains;
@@ -4124,16 +4130,19 @@ impl MyCadApp {
                                                 projection.curves.len() - visible_count,
                                             ), |ui| {
                                                 draw_projection_preview(ui, projection);
-                                                ui.label(egui::RichText::new(format!(
-                                                    "轮廓 {} · 锐边 {} · 光顺 {} · 隐藏 {} · 闭环 {} · 开放链 {} · 分叉节点 {} · 去重 {} · 退化清除 {} · 端点对齐 {}",
-                                                    outline_count, sharp_count, smooth_count, hidden_count,
-                                                    projection.drawing.diagnostics.closed_loops,
-                                                    projection.drawing.diagnostics.open_chains,
-                                                    projection.drawing.diagnostics.branched_nodes,
-                                                    projection.drawing.diagnostics.removed_duplicates,
-                                                    projection.drawing.diagnostics.removed_degenerate,
-                                                    projection.drawing.diagnostics.snapped_endpoints,
-                                                )).small().weak());
+                                                let native=projection.drawing.diagnostics.messages.iter().any(|s|s.starts_with("HLR backend: Haecceity;"));
+                                                let details=if native{
+                                                    format!("原版轮廓 {} · 锐边 {} · 光顺 {} · 隐藏 {} · 精确区间 {}/{}",
+                                                        outline_count,sharp_count,smooth_count,hidden_count,
+                                                        projection.curves.iter().filter(|c|c.exact.is_some()).count(),projection.curves.len())
+                                                }else{
+                                                    format!("轮廓 {} · 锐边 {} · 光顺 {} · 隐藏 {} · 备用闭环 {} · 开放链 {} · 分叉节点 {} · 去重 {} · 退化清除 {} · 端点对齐 {}",
+                                                        outline_count,sharp_count,smooth_count,hidden_count,
+                                                        projection.drawing.diagnostics.closed_loops,projection.drawing.diagnostics.open_chains,
+                                                        projection.drawing.diagnostics.branched_nodes,projection.drawing.diagnostics.removed_duplicates,
+                                                        projection.drawing.diagnostics.removed_degenerate,projection.drawing.diagnostics.snapped_endpoints)
+                                                };
+                                                ui.label(egui::RichText::new(details).small().weak());
                                                 for message in &projection.drawing.diagnostics.messages {
                                                     ui.label(egui::RichText::new(message).small().color(Color32::from_rgb(180, 120, 30)));
                                                 }
@@ -6524,7 +6533,7 @@ impl eframe::App for MyCadApp {
                                         popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及可验证标注");
                                         popup.checkbox(&mut self.drawing_options.feature_reference_notes,"延后加工特征参考标注（普通图）");
                                         popup.label("REF：圆角、倒角、槽、型腔、通道、凸台的原版识别值；不作为制造要求。");
-                                        popup.label("原版 PMI：线性尺寸、孔深、孔/轴直径、计数孔径、孔轴位置、孔阵列节距、沉头孔大径及全锥角。剖视图仅放置已核验孔深。");
+                                        popup.label("原版 PMI：线性尺寸、孔深、孔/轴直径、计数孔径、孔轴位置、孔阵列节距、分布圆直径、沉头孔大径及全锥角。剖视图仅放置已核验孔深。");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.annotation_stroke_mm,0.09..=0.5).text("PMI 标注线宽 mm"));
                                         popup.label("原版标注字形及布局由 Haecceity 生成，当前随图纸比例缩放。");
                                         popup.label("未放置原因及原版延后特征可在尺寸规划 JSON 中查看。");
