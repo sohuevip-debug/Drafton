@@ -222,10 +222,10 @@ pub(crate) fn requirement_inventory(
                 "from_source_mm":source_point(from.at)?,"to_source_mm":source_point(to.at)?,
                 "from_projected":project_point(from.at)?,"to_projected":project_point(to.at)?
             }),
-            Kind::Size{feature,..}=>{
+            Kind::Size{feature,role,..}=>{
                 // Match the planner's own stable feature identity, not its spelling.
                 let supports:Vec<_>=input.holes.iter().map(|h|&h.support)
-                    .chain(input.sizes.iter().map(|s|&s.support))
+                    .chain(input.sizes.iter().filter(|s|&s.size.role==role).map(|s|&s.support))
                     .filter(|support|&support.feature==feature).collect();
                 let mut bindings=Vec::new();
                 for support in supports {
@@ -233,8 +233,8 @@ pub(crate) fn requirement_inventory(
                         "point_planner_frame":support.at,"point_source_mm":source_point(support.at)?,
                         "projected":project_point(support.at)?}));
                 }
-                serde_json::json!({"feature":feature,"supports":bindings,
-                    "support_status":if bindings.is_empty(){"unresolved"}else{"native_feature_support"}})
+                serde_json::json!({"feature":feature,"role":role,"supports":bindings,
+                    "support_status":if bindings.is_empty(){"unresolved"}else if bindings.len()==1{"native_feature_support"}else{"ambiguous"}})
             },
             _=>serde_json::Value::Null,
         };
@@ -244,6 +244,12 @@ pub(crate) fn requirement_inventory(
             "anchor_status":"candidate_only"
         }));
     }
+    let mut requirement_ids=std::collections::BTreeSet::new();
+    if required.iter().any(|r|!requirement_ids.insert(r.id.as_str())){
+        return Err("原版尺寸要求 ID 重复".into());
+    }
+    let unresolved_size_count=requirement_links.iter().filter(|r|r["links"]["support_status"]=="unresolved").count();
+    let ambiguous_size_count=requirement_links.iter().filter(|r|r["links"]["support_status"]=="ambiguous").count();
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
@@ -251,6 +257,7 @@ pub(crate) fn requirement_inventory(
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
         "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":"not_resolved",
+        "unresolved_size_count":unresolved_size_count,"ambiguous_size_count":ambiguous_size_count,
     });
     // serde_json converts nonfinite floats to null; required nominals are
     // checked above; optional null metadata is intentionally retained.
