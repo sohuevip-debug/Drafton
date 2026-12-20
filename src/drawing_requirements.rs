@@ -374,6 +374,25 @@ fn requirement_inventory_impl(
                 if !group_valid{native_group_members.clear();}
             }
         }
+        // Native plane-to-axis location: the planner's carried face must be
+        // that verified hole's original single bore cylinder, not a nearby one.
+        let native_axis_location=(||->Option<_>{
+            let Kind::Location{from,to,..}=&requirement.kind else{return None};
+            if records.complete==Some(false)||requirement.count!=1||requirement.pattern.is_some()||
+                !from.plane||to.plane||from.faces.len()!=1||to.faces.len()!=1||
+                from.tangent.is_some()||to.tangent.is_some()||requirement.covers.as_slice()!=[to.feature.clone()]{return None;}
+            let mut holes=input.holes.iter().filter(|h|h.support.feature==to.feature);
+            let h=holes.next()?;
+            if holes.next().is_some()||input.is_threaded(h)||h.stage.as_slice()!=to.faces.as_slice(){return None;}
+            let mut core=h.support.faces.clone();core.sort_unstable();
+            let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+            let record=found.next()?;
+            if found.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
+            Some(record.id.as_str())
+        })();
+        let native_axis_location_binding=if let Some(id)=native_axis_location{
+            serde_json::json!({"record_id":id,"from":links["from"],"to":links["to"]})
+        }else{serde_json::Value::Null};
         let stage_binding=match crate::native_pmi::hole_size_binding(&input,requirement){
             Some(binding)=>bind_faces(binding.stage)?,
             None=>match crate::native_pmi::turned_diameter_binding(&input,requirement){
@@ -511,7 +530,7 @@ fn requirement_inventory_impl(
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "native_stage_binding":stage_binding,"native_stage_visible_views":native_stage_visible_views,
-            "native_cone_binding":native_cone_binding,"native_group_members":native_group_members,
+            "native_cone_binding":native_cone_binding,"native_group_members":native_group_members,"native_axis_location_binding":native_axis_location_binding,
             "native_depth_end_binding":native_depth_end_binding,"native_depth_visible_views":native_depth_visible_views,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
@@ -536,7 +555,7 @@ fn requirement_inventory_impl(
         serde_json::json!({"view":sec.view.label(),"origin_mm":sec.origin,"normal":sec.normal,
             "cut_face_topology_ids":sec.cut_face_ids()})
     }else{serde_json::Value::Null};
-    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"))).count();
+    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"))).count();
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",

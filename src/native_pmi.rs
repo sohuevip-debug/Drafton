@@ -163,14 +163,25 @@ pub(crate) fn place(
         }
         if section.is_some(){result[index]=omitted(r,"not_selected_for_section_pmi");continue;}
         let Kind::Location{from,to,direction,..}= &r.kind else{continue};
-        if r.count!=1||r.pattern.is_some()||!from.plane||!to.plane||
+        let axis_location=!links[index]["native_axis_location_binding"].is_null();
+        if r.count!=1||r.pattern.is_some()||!from.plane||(!to.plane&&!axis_location)||
             from.tangent.is_some()||to.tangent.is_some()||from.faces.len()!=1||to.faces.len()!=1||
             from.feature==to.feature||from.faces[0]==to.faces[0]{continue;}
         let [a,b]=[from.faces[0],to.faces[0]];
         if [a,b].iter().any(|&i|i>=part.faces.len()||i>=brep.faces.len()){
             return Err("PMI 引用面索引越界".into());
         }
-        if ![a,b].iter().all(|&i|quiddity::kernel::measure::plane(part,i).is_some()){continue;}
+        let origin=input.frame.to_world([0.;3]);
+        let dir=geom::sub(input.frame.to_world(*direction),origin);
+        use quiddity::kernel::measure;
+        if axis_location{
+            // Original kernel measurement certifies the plane-to-axis
+            // semantics and direction before native PMI looks for witnesses.
+            let Ok(measured)=measure::between(part,&[a],&[b])else{continue};
+            let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
+            if measured.target!=measure::Target::Axis||!measured.distance.is_finite()||
+                (measured.distance-r.nominal).abs()>tol||!measure::parallel(measured.direction,dir){continue;}
+        }else if ![a,b].iter().all(|&i|measure::plane(part,i).is_some()){continue;}
         let tolerance=match &r.tolerance{
             Tolerance::Untoleranced=>pmi::DimTolerance::None,
             Tolerance::Basic=>pmi::DimTolerance::Basic,
@@ -186,9 +197,7 @@ pub(crate) fn place(
         let mut dimension=pmi::Dimension::new(kind,tolerance);
         dimension.nominal=Some(pmi::Value::length(decimal,pmi::LengthUnit::Millimetre));
         if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
-        let origin=input.frame.to_world([0.;3]);
-        let dir=geom::sub(input.frame.to_world(*direction),origin);
-        candidates.push((index,[a,b],dir,[input.frame.to_world(from.at),input.frame.to_world(to.at)],false));
+        candidates.push((index,[a,b],dir,[input.frame.to_world(from.at),input.frame.to_world(to.at)],false,axis_location));
         model.dimensions.push(dimension);
     }
     // A native size feature owns its two actual plane anchors, never a
@@ -230,7 +239,7 @@ pub(crate) fn place(
         if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
         let stations=[binding.ends[0].station,binding.ends[1].station]
             .map(|station|input.frame.to_world(binding.hole.direction.map(|v|v*station)));
-        candidates.push((index,faces,dir,stations,true));
+        candidates.push((index,faces,dir,stations,true,false));
         model.dimensions.push(dimension);
     }
     let measured=if candidates.is_empty(){Vec::new()}else{presentation::linear::measurements_for_part(part,&model)};
@@ -241,7 +250,7 @@ pub(crate) fn place(
     let mut ladder=presentation::linear::Ladder::new(part.bounds());
     let mut layout=presentation::placement::Layout::new(part.bounds());
     for i in order{
-        let (index,faces,direction,stations,is_depth)=candidates[i];
+        let (index,faces,direction,stations,is_depth,axis_location)=candidates[i];
         let r=&required[index];
         let Some(m)=&measured[i]else{result[index]=omitted(r,"native_measurement_unavailable");continue};
         // Cross-check against the independently published planner direction,
@@ -261,6 +270,14 @@ pub(crate) fn place(
                 result[index]=omitted(r,"native_depth_witnesses_not_on_selected_section");continue;
             }
         }
+        if axis_location{
+            let Some(axis)=quiddity::kernel::measure::axis(part,faces[1])else{continue};
+            // Reject the native witness fallback if it returned a wall point
+            // instead of the hole's actual centreline.
+            if geom::norm(geom::cross(geom::sub(m.feet[1],axis.point),axis.direction))>tol{
+                result[index]=omitted(r,"native_location_witness_not_on_bore_axis");continue;
+            }
+        }
         let callout=presentation::dimension(&model.dimensions[i]);
         let placed=ladder.draw(m,&callout);
         // Select a true-size orthographic view on the same side as the
@@ -278,6 +295,17 @@ pub(crate) fn place(
             if is_depth{result[index]["native_measured_mm"]=serde_json::json!(m.length());result[index]["witnesses_mm"]=serde_json::json!(m.feet);}
             continue
         };
+        if axis_location{
+            let Some(axis)=quiddity::kernel::measure::axis(part,faces[1])else{continue};
+            let camera_direction=view.camera().0;
+            if !quiddity::kernel::measure::parallel(axis.direction,camera_direction){
+                result[index]=omitted(r,"native_axis_location_not_end_on_view");continue;
+            }
+            let ray=quiddity::kernel::rays::RayCaster::for_faces(part,(0..part.faces.len()).collect());
+            if ray.any_hit(m.feet[1],camera_direction,tol,part.bounds().diagonal().max(1.)*2.)!=Some(false){
+                result[index]=omitted(r,"native_location_bore_axis_occluded");continue;
+            }
+        }
         let (toward,up)=view.camera();
         let camera=quiddity::kernel::hlr::View::new(toward,up).ok_or("PMI 投影相机无效")?;
         let polylines=placed.placed.lines.iter().filter(|line|line.len()>=2)
@@ -287,7 +315,7 @@ pub(crate) fn place(
         }
         layout.reserve(&placed.placed.lines);
         result[index]=serde_json::json!({
-            "requirement_id":r.id,"status":if is_depth{"native_depth_placed"}else{"native_linear_placed"},"view":view.label(),
+            "requirement_id":r.id,"status":if is_depth{"native_depth_placed"}else if axis_location{"native_axis_location_placed"}else{"native_linear_placed"},"view":view.label(),
             "nominal":r.nominal,"text":presentation::dimension_text(&model.dimensions[i]),
             "face_topology_ids":faces.map(|f|brep.faces[f].id.0),
             "witness_face_topology_ids":if reverse&&!direct{[brep.faces[faces[1]].id.0,brep.faces[faces[0]].id.0]}else{faces.map(|f|brep.faces[f].id.0)},
