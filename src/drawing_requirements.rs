@@ -289,7 +289,8 @@ pub(crate) fn requirement_inventory(
         // whose image plane contains the native measurement direction.
         // This is a drawing eligibility test, not a new recognition rule.
         let mut true_size_views=Vec::new();
-        if let Kind::Location{direction,..}=&requirement.kind {
+        let mut nominal_consistent_views=Vec::new();
+        if let Kind::Location{direction,from,to,..}=&requirement.kind {
             let origin=source_point([0.;3])?;
             let tip=source_point(*direction)?;
             let d=[tip[0]-origin[0],tip[1]-origin[1],tip[2]-origin[2]];
@@ -306,6 +307,16 @@ pub(crate) fn requirement_inventory(
                 if (projected_length-length).abs()<=1e-7 &&
                     common_visible.iter().any(|v|v.as_str()==view.label()){
                     true_size_views.push(view.label());
+                    // Compare the signed separation along the projected native
+                    // measurement direction, not the Euclidean endpoint distance.
+                    let p=camera.map(source_point(from.at)?);
+                    let q=camera.map(source_point(to.at)?);
+                    let measured=((q[0]-p[0])*(b[0]-a[0])+
+                        (q[1]-p[1])*(b[1]-a[1])).abs()/projected_length;
+                    let tolerance=1e-7_f64.max(requirement.nominal.abs()*1e-9);
+                    if measured.is_finite() && (measured-requirement.nominal).abs()<=tolerance {
+                        nominal_consistent_views.push(view.label());
+                    }
                 }
             }
         }
@@ -318,6 +329,7 @@ pub(crate) fn requirement_inventory(
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
+            "nominal_consistent_views":nominal_consistent_views,
             "anchor_status":"candidate_only"
         }));
     }
@@ -394,6 +406,8 @@ mod tests{
             assert_eq!(common.len(),from.iter().filter(|v|to.contains(v)).count());
             let eligible=link["true_size_visible_views"].as_array().unwrap();
             assert!(eligible.iter().all(|v|common.contains(v)));
+            let consistent=link["nominal_consistent_views"].as_array().unwrap();
+            assert!(consistent.iter().all(|v|eligible.contains(v)));
         }
         for (link,requirement) in links.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(link["requirement_id"],requirement["id"]);
