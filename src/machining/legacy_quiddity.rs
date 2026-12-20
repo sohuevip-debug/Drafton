@@ -688,6 +688,22 @@ fn map_part_topology(brep: &BRepTopology, graph: &BrepAag, part: &Part,
             add(kind, source.id, "Edge", vec![], "Haecceity arc classification");
         }
     }
+    // Haecceity arc() classifies a face pair, not each shared edge. Preserve
+    // that original result even where per-edge attribution must stay unknown.
+    for (&(left, right), shared) in graph.pairs() {
+        let (Some(i), Some(j)) = (graph.face_index(left), graph.face_index(right)) else {
+            continue;
+        };
+        let kind = match part.arc(i, j) {
+            Some(BrepArc::Convex) => K::ConvexFacePair,
+            Some(BrepArc::Concave) => K::ConcaveFacePair,
+            Some(BrepArc::Smooth) => K::SmoothFacePair,
+            Some(BrepArc::Unknown) => K::UnknownDihedralFacePair,
+            _ => continue, // No original adjacency record; do not synthesize one.
+        };
+        add(kind, left, "Face", vec![right],
+            &format!("Haecceity face-pair arc; {} source shared edges", shared.len()));
+    }
     for source in brep.edges.iter().skip(part.edges.len()) {
         // Explicit OCCT topology only; never publish it as an original
         // Haecceity curve or manufacturing-feature defining edge.
@@ -3531,6 +3547,15 @@ mod tests {
             brep.faces.iter().map(|f|f.id).collect::<BTreeSet<_>>());
         assert_eq!(mapped.iter().filter(|f|f.kind==K::LineEdge).map(|f|f.entity_id).collect::<BTreeSet<_>>(),
             brep.edges.iter().map(|e|e.id).collect::<BTreeSet<_>>());
+        let expected = graph.pairs().keys().filter(|&&(left,right)| {
+            built.part.arc(graph.face_index(left).unwrap(),graph.face_index(right).unwrap()).is_some()
+        }).copied().collect::<BTreeSet<_>>();
+        let actual = mapped.iter().filter(|f| matches!(f.kind,
+            K::ConvexFacePair | K::ConcaveFacePair | K::SmoothFacePair | K::UnknownDihedralFacePair))
+            .map(|f| { assert_eq!(f.related_entity_ids.len(),1); (f.entity_id,f.related_entity_ids[0]) })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(actual,expected);
+        assert_eq!(actual.len(),12);
     }
 
     #[test]

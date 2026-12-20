@@ -37,6 +37,10 @@ pub enum TopoGeomFeatureKind {
     ConcaveEdge,
     SmoothEdge,
     UnknownDihedralEdge,
+    ConvexFacePair,
+    ConcaveFacePair,
+    SmoothFacePair,
+    UnknownDihedralFacePair,
     CoaxialFaces,
     CoplanarFaces,
     ParallelFaces,
@@ -89,6 +93,10 @@ impl TopoGeomFeatureKind {
             Self::ConcaveEdge => "凹边",
             Self::SmoothEdge => "相切/光顺边",
             Self::UnknownDihedralEdge => "二面角未定边",
+            Self::ConvexFacePair => "凸邻接面组",
+            Self::ConcaveFacePair => "凹邻接面组",
+            Self::SmoothFacePair => "相切/光顺邻接面组",
+            Self::UnknownDihedralFacePair => "二面角未定邻接面组",
             Self::CoaxialFaces => "同轴面",
             Self::CoplanarFaces => "共面",
             Self::ParallelFaces => "平行面",
@@ -120,7 +128,8 @@ impl TopoGeomFeatureKind {
             | Self::ClosedWire | Self::OpenWire => "边界与轮廓",
             Self::BoundaryEdge | Self::SeamEdge | Self::ManifoldEdge | Self::NonManifoldEdge
             | Self::ConvexEdge | Self::ConcaveEdge | Self::SmoothEdge
-            | Self::UnknownDihedralEdge => "面邻接与二面角",
+            | Self::UnknownDihedralEdge | Self::ConvexFacePair | Self::ConcaveFacePair
+            | Self::SmoothFacePair | Self::UnknownDihedralFacePair => "面邻接与二面角",
             Self::CoaxialFaces | Self::CoplanarFaces | Self::ParallelFaces
             | Self::PerpendicularFaces | Self::ParallelAxes | Self::PerpendicularAxes
             | Self::AxisParallelToPlane | Self::AxisNormalToPlane => "几何关系",

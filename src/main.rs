@@ -6345,6 +6345,10 @@ impl eframe::App for MyCadApp {
                                             topology_features::TopoGeomFeatureKind::ConcaveEdge,
                                             topology_features::TopoGeomFeatureKind::SmoothEdge,
                                             topology_features::TopoGeomFeatureKind::UnknownDihedralEdge,
+                                            topology_features::TopoGeomFeatureKind::ConvexFacePair,
+                                            topology_features::TopoGeomFeatureKind::ConcaveFacePair,
+                                            topology_features::TopoGeomFeatureKind::SmoothFacePair,
+                                            topology_features::TopoGeomFeatureKind::UnknownDihedralFacePair,
                                         ]),
                                         ("几何关系", &[
                                             topology_features::TopoGeomFeatureKind::CoaxialFaces,
@@ -6356,20 +6360,12 @@ impl eframe::App for MyCadApp {
                                             topology_features::TopoGeomFeatureKind::AxisParallelToPlane,
                                             topology_features::TopoGeomFeatureKind::AxisNormalToPlane,
                                         ]),
-                                        ("AAG 加工候选", &[
-                                            topology_features::TopoGeomFeatureKind::ParallelWallRecessCandidate,
-                                        ]),
                                         ("过渡特征", &[
-                                            topology_features::TopoGeomFeatureKind::FilletTransitionFace,
-                                            topology_features::TopoGeomFeatureKind::ChamferTransitionFace,
-                                            topology_features::TopoGeomFeatureKind::ContinuousFilletGroup,
-                                            topology_features::TopoGeomFeatureKind::ContinuousChamferGroup,
-                                            topology_features::TopoGeomFeatureKind::TransitionJunctionCandidate,
                                             topology_features::TopoGeomFeatureKind::VerifiedFilletFace,
                                             topology_features::TopoGeomFeatureKind::VerifiedChamferFace,
                                         ]),
                                     ];
-                                    let topology_group_icons = ["◇", "▦", "⌁", "⌑", "⇄", "∥", "◉", "◌"];
+                                    let topology_group_icons = ["◇", "▦", "⌁", "⌑", "⇄", "∥", "◌"];
                                     for (group_index, (title, kinds)) in topology_groups.iter().enumerate() {
                                         let items = kinds.iter().map(|kind| {
                                             let count = self.geometry_topology_results.iter()

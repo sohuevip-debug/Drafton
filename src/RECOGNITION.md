@@ -109,3 +109,11 @@ not claim complete recognition or successful parity. This is publication
 parity for the same original run, not independent ground truth or a
 real-model precision/recall claim. Real-model regressions and Windows build
 remain mandatory.
+
+The topology ribbon also displays native Haecceity `Part::arc` face-pair
+classifications as distinct face-pair groups with both source Face IDs.
+A multi-edge face pair can have an original aggregate result without proving
+each individual edge's class; per-edge attribution remains unchanged.
+Retired AAG and transition-candidate buttons are removed; verified original
+fillet/chamfer groups remain. The generic geometric relationship buttons
+still await an applicable original native relationship API.
