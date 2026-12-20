@@ -451,6 +451,7 @@ fn place_bore_diameters(
             "role":role,"placement_family":if is_shaft{"turned"}else{"hole"},
             "site_face_topology_id":brep.faces[site_face].id.0,"site_mm":point,
             "mouth_face_topology_id":if is_shaft{None}else{Some(brep.faces[site_face].id.0)},
+            "axis_point_mm":axis.point,"axis_direction":axis.direction,"axis_radius_mm":axis.radius,
             "annotation_normal":placed.normal,"polylines_mm":polylines,
         });
     }
@@ -557,8 +558,9 @@ fn place_grouped_bore_diameters(
         let polylines=placed.lines.iter().filter(|line|line.len()>=2)
             .map(|line|line.iter().map(|&p|camera.map(p)).collect::<Vec<_>>()).collect::<Vec<_>>();
         if polylines.is_empty()||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){continue;}
-        let sites=members.iter().zip(sites).map(|((feature,_),(point,_,face))|
-            serde_json::json!({"feature":feature,"site_face_topology_id":brep.faces[face].id.0,"site_mm":point})).collect::<Vec<_>>();
+        let sites=members.iter().zip(sites).zip(&axes).map(|(((feature,_),(point,_,face)),axis)|
+            serde_json::json!({"feature":feature,"site_face_topology_id":brep.faces[face].id.0,"site_mm":point,
+                "axis_point_mm":axis.point,"axis_direction":axis.direction,"axis_radius_mm":axis.radius})).collect::<Vec<_>>();
         result[index]=serde_json::json!({"requirement_id":r.id,"status":if bolt_circle{"native_bolt_circle_placed"}else{"native_group_diameter_placed"},"view":view.label(),
             "nominal":r.nominal,"role":if bolt_circle{"bolt_circle.diameter"}else{"bore.diameter"},"count":r.count,"text":callout.notation(),
             "face_topology_ids":all_ids,"member_sites":sites,"polylines_mm":polylines});
