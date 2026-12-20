@@ -170,8 +170,10 @@ pub(crate) fn requirement_inventory(
     };
     let mut depth_supports=Vec::new();
     for hole in &input.holes {
+        if hole.depth.is_some(){
         depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":"bore.depth",
             "nominal_mm":hole.depth,"ends":bind_ends(&hole.ends)?,"start":bind_faces(&hole.start)?,"stage":bind_faces(&hole.stage)?}));
+        }
         if let Some(drill)=&hole.drill {
             depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":"threaded_drill.depth",
                 "nominal_mm":drill.depth,"ends":bind_ends(&drill.ends)?,"start":bind_faces(&drill.start)?,"stage_status":"not_supplied_by_native_drill"}));
@@ -179,14 +181,14 @@ pub(crate) fn requirement_inventory(
         for detail in &hole.details {
             if !detail.ends.is_empty(){
                 depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":detail.role,
-                    "nominal_mm":detail.nominal,"ends":bind_ends(&detail.ends)?,"start":bind_faces(&detail.start)?,"stage":bind_faces(&detail.stage)?}));
+                    "nominal":detail.nominal,"size_kind":detail.kind,"ends":bind_ends(&detail.ends)?,"start":bind_faces(&detail.start)?,"stage":bind_faces(&detail.stage)?}));
             }
         }
     }
     for feature in &input.sizes {
         if !feature.size.ends.is_empty(){
             depth_supports.push(serde_json::json!({"feature":feature.support.feature,
-                "role":feature.size.role,"nominal_mm":feature.size.nominal,"ends":bind_ends(&feature.size.ends)?,
+                "role":feature.size.role,"nominal":feature.size.nominal,"size_kind":feature.size.kind,"ends":bind_ends(&feature.size.ends)?,
                 "start":bind_faces(&feature.size.start)?,"stage":bind_faces(&feature.size.stage)?}));
         }
     }
@@ -270,6 +272,7 @@ pub(crate) fn requirement_inventory(
         let candidate_status=match &requirement.kind {
             Kind::Location{..} if common_visible.is_empty()=>"no_common_visible_evidence",
             Kind::Location{..}=>"common_visible_evidence",
+            Kind::Size{..} if links["support_status"]=="unresolved"=>"unresolved_support",
             Kind::Size{..} if links["support_status"]=="ambiguous"=>"ambiguous_support",
             Kind::Size{..} if size_visible.is_empty()=>"no_visible_size_evidence",
             Kind::Size{..}=>"visible_size_evidence",
@@ -278,7 +281,7 @@ pub(crate) fn requirement_inventory(
         let start=bind_faces(&requirement.start)?;
         let start_visible=visible_views(&start);
         requirement_links.push(serde_json::json!({
-            "requirement_id":requirement.id,"links":links,
+            "requirement_id":requirement.id,"nominal":requirement.nominal,"count":requirement.count,"links":links,
             "start":start,"start_visible_views":start_visible,
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
@@ -340,6 +343,7 @@ mod tests{
             }
             assert!(row["hidden"].is_boolean());
             assert!(row["has_exact_curve"].is_boolean());
+            assert!(row["points_mm"].as_array().is_some_and(|p|p.len()>=2));
         }
         for view in crate::machining::legacy_quiddity::ProjectionView::ALL {
             assert!(projections.iter().any(|row|row["view"].as_str()==Some(view.label())));
@@ -347,6 +351,7 @@ mod tests{
         assert_eq!(report["dimension_anchor_status"],"not_resolved");
         let links=report["requirement_links"].as_array().unwrap();
         assert_eq!(links.len(),required);
+        assert!(required>0,"cube must produce native dimension requirements");
         let counts=report["candidate_status_counts"].as_object().unwrap();
         assert_eq!(counts.values().map(|v|v.as_u64().unwrap()).sum::<u64>(),required as u64);
         for link in links {
@@ -358,9 +363,12 @@ mod tests{
         }
         for (link,requirement) in links.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(link["requirement_id"],requirement["id"]);
+            assert_eq!(link["nominal"],requirement["nominal"]);
+            assert_eq!(link["count"],requirement["count"]);
             assert_eq!(link["anchor_status"],"candidate_only");
             for role in ["from_projected","to_projected"] {
-                if let Some(points)=link["links"][role].as_array(){
+                if link["links"].get("from").is_some(){
+                    let points=link["links"][role].as_array().expect("location endpoint projections missing");
                     assert_eq!(points.len(),crate::machining::legacy_quiddity::ProjectionView::ALL.len());
                     for point in points {
                         let xy=point["point_mm"].as_array().unwrap();
