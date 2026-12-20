@@ -105,6 +105,13 @@ pub(crate) fn bindings(
             "source_parameters":record.parameters,"quantities":values,"text":text,
             "binding":bind_faces(&record.faces)?,"sites":sites}));
     }
+    // A record identity must also be unique across all original records,
+    // including records that did not qualify for reference presentation.
+    let mut record_counts=std::collections::BTreeMap::<&str,usize>::new();
+    for record in records{
+        *record_counts.entry(record.id.as_str()).or_default()+=1;
+    }
+    result.retain(|row|row["record_id"].as_str().is_some_and(|id|record_counts.get(id)==Some(&1)));
     // Multiple records claiming one deferral are not guessed or collapsed.
     let mut counts=std::collections::BTreeMap::<String,usize>::new();
     for row in &result{
@@ -132,6 +139,8 @@ pub(crate) fn place(
             let Some(face)=brep.faces.get(index)else{continue};
             if index>=part.faces.len(){continue;}
             let source=face.id.0;
+            if site["binding"]["face_topology_ids"].as_array().is_none_or(|ids|ids.len()!=1||ids[0].as_u64()!=Some(source))||
+                !binding["binding"]["face_topology_ids"].as_array().is_some_and(|ids|ids.iter().any(|id|id.as_u64()==Some(source))){continue;}
             let Some((point,outward))=presentation::placement::face_site(part,index)else{continue};
             if point.iter().chain(outward.iter()).any(|v|!v.is_finite()){continue;}
             let caster=ray.get_or_insert_with(||RayCaster::for_faces(part,(0..part.faces.len()).collect()));
