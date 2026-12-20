@@ -1926,7 +1926,7 @@ struct MyCadApp {
     feature_highlight_edge_ids: std::collections::HashMap<(usize, cad_ir::GeometryId), std::collections::HashSet<u64>>,
     active_feature_category: Option<FeatureCategory>,
     selected_feature_result: Option<usize>,
-    selected_topology_entity: Option<(usize, cad_ir::topology::TopologyId)>,
+    selected_topology_entity: Option<(usize, cad_ir::topology::TopologyId, String)>,
     dirty_models: Vec<bool>,
     gpu_dirty_models: Vec<bool>,
     grid_dirty: bool,
@@ -2119,8 +2119,8 @@ impl MyCadApp {
 
     fn selected_drawing_topology(&self) -> Result<&ModelGeometryTopology,String> {
         let model_index=self.selected_model.ok_or("请先在结构树选择一个构件")?;
-        if let Some((index,_))=self.selected_topology_entity {
-            if let Some(topology)=self.geometry_topology_results.get(index).filter(|t|t.model_index==model_index){
+        if let Some((index,_,_))=self.selected_topology_entity.as_ref() {
+            if let Some(topology)=self.geometry_topology_results.get(*index).filter(|t|t.model_index==model_index){
                 return Ok(topology);
             }
         }
@@ -3993,11 +3993,15 @@ impl MyCadApp {
         let source_entity = item.feature.defining_faces.first().copied()
             .or_else(|| item.feature.constituent_faces.first().copied())
             .or_else(|| item.feature.instance_face_groups.iter().find_map(|group| group.first().copied()))
-            .or_else(|| item.feature.boundary_edges.first().copied());
-        self.selected_topology_entity = source_entity.and_then(|entity_id| {
-            self.geometry_topology_results.iter().position(|topology| {
+            .map(|id| (id, "Face"))
+            .or_else(|| item.feature.defining_edges.first().or_else(|| item.feature.boundary_edges.first()).copied().map(|id| (id, "Edge")));
+        self.selected_topology_entity = source_entity.and_then(|(entity_id, kind)| {
+            let mut matches = self.geometry_topology_results.iter().enumerate().filter(|(_, topology)| {
                 topology.model_index == model_index && topology.geometry_id == item.geometry_id
-            }).map(|topology_index| (topology_index, entity_id))
+            });
+            let (topology_index, _) = matches.next()?;
+            if matches.next().is_some() { return None; }
+            Some((topology_index, entity_id, kind.to_owned()))
         });
 
         self.tree_highlight_models.clear();
@@ -4089,7 +4093,7 @@ impl MyCadApp {
         self.active_feature_category = linked_feature
             .and_then(|index| self.feature_results.get(index).map(|item| item.feature.category));
         self.selected_feature_result = linked_feature;
-        self.selected_topology_entity = if topology.topo_features.iter().any(|f| f.entity_id == feature.entity_id && f.entity_kind != feature.entity_kind) { None } else { Some((topology_index, feature.entity_id)) };
+        self.selected_topology_entity = Some((topology_index, feature.entity_id, feature.entity_kind.to_string()));
         self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
         self.feature_highlight_triangles.clear();
@@ -4225,10 +4229,8 @@ impl MyCadApp {
         self.selected_feature_result = linked_feature;
         self.active_feature_category = linked_feature
             .and_then(|index| self.feature_results.get(index).map(|item| item.feature.category));
-        // The legacy property selection stores an untyped ID.
         let source_kind = match source { ProjectionSource::Face(_) => "Face", ProjectionSource::Edge(_) => "Edge" };
-        let ambiguous_id = topology.topo_features.iter().any(|f| f.entity_id == source_id && f.entity_kind != source_kind);
-        self.selected_topology_entity = if ambiguous_id { None } else { Some((topology_index, source_id)) };
+        self.selected_topology_entity = Some((topology_index, source_id, source_kind.to_owned()));
         self.tree_highlight_models.clear();
         self.feature_highlight_models.clear();
         self.feature_highlight_triangles.clear();
@@ -4458,9 +4460,10 @@ impl MyCadApp {
                                                     feature.entity_id.0, related,
                                                 );
                                                 if ui.selectable_label(
-                                                    self.selected_topology_entity.is_some_and(|(selected_index, selected_id)| {
-                                                        selected_index == topology_index
-                                                            && selected_id == feature.entity_id
+                                                    self.selected_topology_entity.as_ref().is_some_and(|(selected_index, selected_id, selected_kind)| {
+                                                        *selected_index == topology_index
+                                                            && *selected_id == feature.entity_id
+                                                            && selected_kind.as_str() == feature.entity_kind
                                                     }),
                                                     label,
                                                 ).clicked() {
