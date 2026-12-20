@@ -227,6 +227,10 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
                 return Err(format!("{} 标注没有当前投影来源",input.view.label()));
             }
             if a.geometry.len()%2!=0{return Err("标注线段端点不完整".into());}
+            if a.geometry.is_empty(){return Err("标注缺少绘制线段".into());}
+            if a.kind!=DrawingAnnotationKind::HoleCenterline && a.text.trim().is_empty(){
+                return Err("尺寸标注缺少原生数值文字".into());
+            }
             b.include(mapped(input.view,a.anchor))?;
             for &p in &a.geometry{b.include(mapped(input.view,p))?;}
             label_reserve=label_reserve.max(a.text.chars().count() as f64*options.annotation_text_mm*0.7);
