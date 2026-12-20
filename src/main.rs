@@ -4158,6 +4158,31 @@ impl MyCadApp {
     /// Resolve a viewport face through existing certified native maps.
     /// Mesh segment indices are not source Edge IDs; do not cast them.
     /// Locate an explicitly selected typed topology entity without re-recognition.
+    fn locate_selected_feature_in_sheet(&mut self) {
+        let Some(item)=self.selected_feature_result.and_then(|i|self.feature_results.get(i)) else{return};
+        if self.selected_model!=Some(item.model_index){
+            self.status="加工特征与当前构件不一致".into();return;
+        }
+        let Some(geometry)=item.geometry_id else{
+            self.status="加工特征缺少稳定几何身份".into();return;
+        };
+        let sources:Vec<_>=item.feature.defining_faces.iter()
+            .chain(&item.feature.constituent_faces)
+            .chain(item.feature.instance_face_groups.iter().flatten())
+            .copied().map(ProjectionSource::Face)
+            .chain(item.feature.defining_edges.iter().chain(&item.feature.boundary_edges)
+                .copied().map(ProjectionSource::Edge)).collect();
+        // Host faces are context, not the recognized material claim.
+        let mut unique=Vec::new();
+        for source in sources{if !unique.contains(&source){unique.push(source);}}
+        let matched=self.drawing_workspace.locate_feature_sources(geometry,&unique);
+        self.status=if matched==0{
+            "现有图纸没有该加工特征的直接投影记录".into()
+        }else{
+            format!("已定位加工特征的直接投影：{matched}/{} 项原始拓扑；未投影部分不推断",unique.len())
+        };
+    }
+
     fn locate_selected_topology_in_sheet(&mut self) {
         let Some((index,id,kind))=self.selected_topology_entity.as_ref() else{return};
         let Some(topology)=self.geometry_topology_results.get(*index) else{return};
@@ -7313,6 +7338,9 @@ impl eframe::App for MyCadApp {
         egui::CentralPanel::default().show(ui, |ui| {
             self.drawing_workspace.tabs(ui);
             if self.drawing_workspace.active.is_none(){
+                if self.selected_feature_result.is_some(){
+                    if ui.button("在工程图中定位完整加工特征").clicked(){self.locate_selected_feature_in_sheet();}
+                }
                 if self.selected_face.is_some(){
                     if ui.button("在工程图中定位所选面").clicked(){self.locate_selected_face_in_sheet();}
                 }else if self.selected_topology_entity.as_ref().is_some_and(|(_,_,kind)|matches!(kind.as_str(),"Face"|"Edge")){
