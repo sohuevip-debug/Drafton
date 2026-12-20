@@ -116,6 +116,47 @@ pub(crate) fn requirement_inventory(
         ).collect();
         Ok(serde_json::json!({"face_topology_ids":ids,"projection_candidates":candidates}))
     };
+    let bind_ends=|ends:&[quiddity::dimensioning::DepthEnd]|->Result<Vec<serde_json::Value>,String>{
+        use quiddity::dimensioning::Anchor;
+        ends.iter().map(|end|{
+            if !end.station.is_finite(){return Err("深度端点参数无效".into());}
+            let anchor=match &end.anchor {
+                Anchor::Faces(indices)=>serde_json::json!({"kind":"faces","binding":bind_faces(indices)?}),
+                Anchor::Edges(indices)=>{
+                    let mut ids=std::collections::BTreeSet::new();
+                    for &index in indices {
+                        if index>=part.edges.len(){return Err(format!("深度引用边索引越界：{index}"));}
+                        ids.insert(brep.edges.get(index).ok_or("深度引用边缺失")?.id.0);
+                    }
+                    let candidates:Vec<_>=projection_index.iter().filter(|row|
+                        row["source_kind"]=="edge" && row["topology_id"].as_u64().is_some_and(|id|ids.contains(&id))
+                    ).collect();
+                    serde_json::json!({"kind":"edges","edge_topology_ids":ids,"projection_candidates":candidates})
+                },
+                Anchor::AxisPoint{point,faces}=>{
+                    if point.iter().any(|v|!v.is_finite()){return Err("深度轴线端点无效".into());}
+                    serde_json::json!({"kind":"axis_point","point_planner_frame":point,"binding":bind_faces(faces)?})
+                },
+                _=>return Err("未知原生深度端点类型".into()),
+            };
+            Ok(serde_json::json!({"station":end.station,"anchor":anchor}))
+        }).collect()
+    };
+    let mut depth_supports=Vec::new();
+    for hole in &input.holes {
+        depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":"bore.depth",
+            "ends":bind_ends(&hole.ends)?}));
+        if let Some(drill)=&hole.drill {
+            depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":"threaded_drill.depth",
+                "ends":bind_ends(&drill.ends)?}));
+        }
+        for detail in &hole.details {
+            if !detail.ends.is_empty(){
+                depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":detail.role,
+                    "ends":bind_ends(&detail.ends)?}));
+            }
+        }
+    }
     let mut requirement_links=Vec::with_capacity(required.len());
     for requirement in &required {
         use quiddity::dimensioning::Kind;
@@ -150,7 +191,7 @@ pub(crate) fn requirement_inventory(
         "geometry_id":geometry_id.0,"status":"draft_requirements_not_final_dimensions",
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
-        "projection_index":projection_index,"requirement_links":requirement_links,"dimension_anchor_status":"not_resolved",
+        "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"dimension_anchor_status":"not_resolved",
     });
     // serde_json converts nonfinite floats to null; required nominals are
     // checked above; optional null metadata is intentionally retained.
