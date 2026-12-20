@@ -286,7 +286,9 @@ pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepReco
         "related_entity_ids":f.related_entity_ids.iter().map(|id|id.0).collect::<Vec<_>>(),
     })).collect();
     serde_json::json!({"schema":"drafton.quiddity-inventory.v1","engine":"quiddity",
-        "geometry_id":geometry_id.0,"complete":recognition.recognizer_failure_count==0,
+        "geometry_id":geometry_id.0,"complete":recognition.original_inventory_parity.is_some() && recognition.recognizer_failure_count==0,
+        "original_inventory_parity":recognition.original_inventory_parity,
+        "original_inventory_parity_verified":recognition.original_inventory_parity.is_some(),
         "features":features,"supporting_evidence":support,"topology_features":topology,
         "candidate_count":recognition.candidate_count,
         "rejected_candidate_count":recognition.rejected_candidate_count,
@@ -496,7 +498,7 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             export["native_only_pole_edge_count"]=serde_json::json!(mapped.brep.edges.len()-mapped.part.edges.len());
             // Complete means the adapter also passed the raw Evidence inventory audit.
             // This is mapping parity, not ground-truth machining accuracy.
-            export["original_inventory_parity_verified"]=serde_json::json!(recognition.recognizer_failure_count==0);
+            export["original_inventory_parity_verified"]=serde_json::json!(recognition.original_inventory_parity.is_some() && recognition.recognizer_failure_count==0);
             export["dataset_face_alignment_verified"]=serde_json::json!(false);
             export["diagnostics"]=serde_json::json!(recognition.diagnostics);
             Ok(export)
@@ -3445,7 +3447,7 @@ impl MyCadApp {
         self.selected_face = None;
         self.selected_edge = None;
         let matches = self.feature_results.iter()
-            .filter(|item| item.feature.family == family)
+            .filter(|item| legacy_quiddity::machining_selector_matches(family, &item.feature.family, &item.feature.parameters))
             .map(|item| (
                 item.model_index,
                 item.geometry_id,
@@ -6407,23 +6409,14 @@ impl eframe::App for MyCadApp {
                                     });
                                     ui.separator();
 
-                                    let machining_groups: &[(&str, &[&str])] = &[
-                                        ("孔类", &["holes", "countersinks", "double_d_bores", "circular_blind_steps", "modelled_threads"]),
-                                        ("轴类", &["turned_bodies", "turned_steps", "cylindrical_profiles", "flats", "grooves", "annular_grooves", "face_grooves", "round_grooves", "tapers", "v_grooves", "helical_springs"]),
-                                        ("槽类", &["slots", "oriented_slots", "rectangular_blind_slots", "round_bottom_blind_slots", "semicircular_blind_slots", "channels", "v_channels", "through_notches", "rectangular_through_notches"]),
-                                        ("型腔类", &["pockets", "prismatic_pockets", "edge_open_circular_pockets", "edge_open_prismatic_recesses", "section_recesses", "section_passages", "passages", "prismatic_through_cuts", "interior_voids", "cylindrical_pockets", "cylindrical_passages", "cylindrical_channels", "cylindrical_seats"]),
-                                        ("凸台/台阶", &["bosses", "polygonal_bosses", "polygonal_stock", "pads", "through_steps", "local_steps", "angled_steps", "paired_ramp_steps", "oblique_through_steps", "polygonal_oblique_through_steps", "step_levels", "risers", "gusset_ribs", "plates"]),
-                                        ("倒角/圆角", &["chamfers", "oriented_chamfers", "internal_bevels", "fillets", "blends", "fillet_chains", "fillet_groups"]),
-                                        ("阵列/重复", &["hole_patterns", "slot_patterns", "pocket_patterns", "circular_face_patterns", "oriented_slot_patterns", "section_recess_patterns", "repeating_radial_profiles", "gusset_rib_patterns"]),
-                                        ("薄壁/其他", &["thin_wall_bodies", "sheet_metal_bodies", "freeform_surfaces"]),
-                                    ];
+                                    let machining_groups = legacy_quiddity::MACHINING_MENU_GROUPS;
                                     let machining_group_icons = ["◉", "↕", "⇆", "▤", "▥", "⌁", "▦", "◇"];
                                     for (group_index, (title, families)) in machining_groups.iter().enumerate() {
                                         let items = families.iter().map(|family| {
                                             let count = self.feature_results.iter()
-                                                .filter(|item| item.feature.family == *family).count();
+                                                .filter(|item| legacy_quiddity::machining_selector_matches(family, &item.feature.family, &item.feature.parameters)).count();
                                             (format!("{} ({})", legacy_quiddity::family_label(*family), count),
-                                             format!("{}：{} 项加工特征；点击高亮该类型的全部识别结果。", legacy_quiddity::family_label(*family), count))
+                                             format!("{}：{} 项原版记录；子类可重叠，点击高亮对应记录。", legacy_quiddity::family_label(*family), count))
                                         }).collect::<Vec<_>>();
                                         ribbon_popup_group(ui, title, machining_group_icons[group_index], |popup| {
                                             for (index, (label, tip)) in items.iter().enumerate() {

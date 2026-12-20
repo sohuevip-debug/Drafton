@@ -81,3 +81,31 @@ kernel count differences, missing moments, and failed source/trim identity are
 explicitly refused rather than guessed. Reopen STEP files imported before
 witness metadata was added. Section projection shares the mapped native Part
 in the HLR audit. This is an implementation, not yet a real-dataset acceptance.
+
+### Phase 2: native recognition menu and inventory audit
+
+The pinned Quiddity 0.7.3 evidence API is the source of truth
+(`evidence_view::PHYSICAL_FAMILIES`, `RECESS_SOURCE_FAMILIES`).
+The menu uses the adapter's shared catalog. The original HoleRecord's
+`bottom`, `cbore`, `csink`, `spotface`, `outer_steps`, and `far_steps`
+are projected as UI filters, as are the native SectionRecess's
+`classification.feature_kind` and `classification.section_shape`.
+These filters overlap; their counts must not be summed as distinct
+physical features. Unknown hole bottoms are not classified as blind.
+Standalone countersink records are not duplicated to manufacture holes.
+
+Eight recess source families are consolidated by the original evidence
+view into section_recesses. Those source families no longer have misleading
+independent menu counters. Levels, risers and repeating radial profiles
+remain supporting evidence, not accepted manufacturing occurrences.
+No unsupported keyway/shaft subtype or geometric relationship is inferred
+from these fields. The original records and exact IDs remain unchanged.
+
+The headless upstream inventory export now includes
+`original_inventory_parity`, with per-family accepted/support/refusal counts,
+native schema and coordinate space, and the exact parameter/face/edge
+inventory verification result. A topology-only/skipped recognizer run does
+not claim complete recognition or successful parity. This is publication
+parity for the same original run, not independent ground truth or a
+real-model precision/recall claim. Real-model regressions and Windows build
+remain mandatory.

@@ -58,7 +58,7 @@ impl FeatureCategory {
     }
 
     pub fn from_family(family: &str) -> Self {
-        match family {
+        match machining_selector_family(family) {
             "holes" | "countersinks" | "double_d_bores" | "circular_blind_steps"
             | "modelled_threads" => Self::Holes,
 
@@ -120,7 +120,24 @@ pub fn family_label(family: &str) -> &str {
         "native_v_annular_recess" => "OCCT V 形环槽几何证据",
         "native_round_annular_recess" => "OCCT 外圆底环槽几何证据",
         "native_internal_round_recess" => "OCCT 内圆底环槽几何证据",
-        "holes" => "孔",
+        "holes" => "孔（全部）",
+        "hole_through" => "通孔",
+        "hole_blind" => "盲孔",
+        "hole_counterbore" => "沉孔",
+        "hole_countersink" => "孔内沉头",
+        "hole_spotface" => "锪平",
+        "hole_additional_steps" => "多阶孔（附加台阶）",
+        "hole_unknown_bottom" => "孔底未判定",
+        "recess_pocket" => "封闭型腔",
+        "recess_rectangular_pocket" => "矩形型腔",
+        "recess_circular_pocket" => "圆形型腔",
+        "recess_obround_pocket" => "圆端型腔",
+        "recess_polygonal_pocket" => "多边形型腔",
+        "recess_edge_open" => "开放凹腔",
+        "recess_passage" => "贯通通道",
+        "recess_channel" => "开放槽道",
+        "recess_rectangular_channel" => "矩形开放槽道",
+        "recess_obround_channel" => "圆端开放槽道",
         "countersinks" => "沉头/锥孔",
         "double_d_bores" => "双D孔",
         "circular_blind_steps" => "圆形盲台阶",
@@ -182,6 +199,118 @@ pub fn family_label(family: &str) -> &str {
         "interior_voids" => "内部空腔",
         _ => family,
     }
+}
+
+pub const MACHINING_MENU_GROUPS: &[(&str, &[&str])] = &[
+("孔类", &["holes", "hole_through", "hole_blind", "hole_counterbore", "hole_countersink", "hole_spotface", "hole_additional_steps", "hole_unknown_bottom", "countersinks", "double_d_bores", "circular_blind_steps", "modelled_threads"]),
+("轴类", &["turned_bodies", "turned_steps", "cylindrical_profiles", "flats", "grooves", "annular_grooves", "face_grooves", "round_grooves", "tapers", "v_grooves", "helical_springs"]),
+("槽类", &["slots", "oriented_slots", "recess_channel", "recess_rectangular_channel", "recess_obround_channel", "semicircular_blind_slots", "v_channels", "rectangular_through_notches"]),
+("型腔类", &["section_recesses", "recess_pocket", "recess_rectangular_pocket", "recess_circular_pocket", "recess_obround_pocket", "recess_polygonal_pocket", "recess_edge_open", "recess_passage", "section_passages", "prismatic_through_cuts", "interior_voids", "cylindrical_pockets", "cylindrical_passages", "cylindrical_channels", "cylindrical_seats"]),
+("凸台/台阶", &["bosses", "polygonal_bosses", "polygonal_stock", "pads", "through_steps", "local_steps", "angled_steps", "paired_ramp_steps", "oblique_through_steps", "polygonal_oblique_through_steps", "gusset_ribs", "plates"]),
+("倒角/圆角", &["chamfers", "oriented_chamfers", "internal_bevels", "fillets", "blends", "fillet_chains", "fillet_groups"]),
+("阵列/重复", &["hole_patterns", "slot_patterns", "pocket_patterns", "circular_face_patterns", "oriented_slot_patterns", "section_recess_patterns", "gusset_rib_patterns"]),
+("薄壁/其他", &["thin_wall_bodies", "sheet_metal_bodies", "freeform_surfaces"]),
+];
+
+#[cfg(test)]
+#[test]
+fn machining_menu_covers_pinned_native_physical_families() {
+    use quiddity::evidence_view::{PHYSICAL_FAMILIES, RECESS_SOURCE_FAMILIES};
+    let selectors: BTreeSet<&str> = MACHINING_MENU_GROUPS.iter()
+        .flat_map(|(_, families)| families.iter().copied()).collect();
+    for family in PHYSICAL_FAMILIES {
+        // Aggregated sources are represented by section_recesses, not duplicate records.
+        let published = if RECESS_SOURCE_FAMILIES.contains(&family) {
+            "section_recesses"
+        } else {
+            family
+        };
+        match quiddity_record_role(published, &serde_json::json!({})) {
+            QuiddityRecordRole::Feature => assert!(selectors.contains(published), "missing menu: {published}"),
+            QuiddityRecordRole::SupportingEvidence => assert!(!selectors.contains(published), "support shown as machining feature: {published}"),
+            _ => panic!("unhandled original family: {published}"),
+        }
+    }
+}
+
+/// UI views over native published records, never new physical occurrences.
+pub fn machining_selector_family(selector: &str) -> &str {
+    match selector {
+        "hole_through" => "holes",
+        "hole_blind" => "holes",
+        "hole_counterbore" => "holes",
+        "hole_countersink" => "holes",
+        "hole_spotface" => "holes",
+        "hole_additional_steps" => "holes",
+        "hole_unknown_bottom" => "holes",
+        "recess_pocket" => "section_recesses",
+        "recess_rectangular_pocket" => "section_recesses",
+        "recess_circular_pocket" => "section_recesses",
+        "recess_obround_pocket" => "section_recesses",
+        "recess_polygonal_pocket" => "section_recesses",
+        "recess_edge_open" => "section_recesses",
+        "recess_passage" => "section_recesses",
+        "recess_channel" => "section_recesses",
+        "recess_rectangular_channel" => "section_recesses",
+        "recess_obround_channel" => "section_recesses",
+        _ => selector,
+    }
+}
+
+/// Match only Quiddity 0.7.3's published HoleRecord and SectionRecessClassification.
+pub fn machining_selector_matches(selector: &str, family: &str, record: &Value) -> bool {
+    if machining_selector_family(selector) != family {
+        return false;
+    }
+    let bottom = record.get("bottom").and_then(Value::as_str);
+    let classification = record.get("classification");
+    let kind = classification.and_then(|c| c.get("feature_kind")).and_then(Value::as_str);
+    let shape = classification.and_then(|c| c.get("section_shape")).and_then(Value::as_str);
+    let has_object = |key: &str| record.get(key).is_some_and(Value::is_object);
+    let has_steps = |key: &str| record.get(key).and_then(Value::as_array).is_some_and(|v| !v.is_empty());
+    match selector {
+        "hole_through" => bottom == Some("through"),
+        "hole_blind" => matches!(bottom, Some("flat" | "drill_point")),
+        "hole_counterbore" => has_object("cbore"),
+        "hole_countersink" => has_object("csink"),
+        "hole_spotface" => has_object("spotface"),
+        "hole_additional_steps" => has_steps("outer_steps") || has_steps("far_steps"),
+        "hole_unknown_bottom" => bottom == Some("unknown"),
+        "recess_pocket" => kind == Some("pocket"),
+        "recess_rectangular_pocket" => kind == Some("pocket") && shape == Some("rectangular"),
+        "recess_circular_pocket" => kind == Some("pocket") && shape == Some("circular"),
+        "recess_obround_pocket" => kind == Some("pocket") && shape == Some("obround"),
+        "recess_polygonal_pocket" => kind == Some("pocket") && matches!(shape, Some("polygonal" | "triangular" | "hexagonal")),
+        "recess_edge_open" => kind == Some("edge_open_recess"),
+        "recess_passage" => kind == Some("passage"),
+        "recess_channel" => kind == Some("channel"),
+        "recess_rectangular_channel" => kind == Some("channel") && shape == Some("rectangular"),
+        "recess_obround_channel" => kind == Some("channel") && shape == Some("obround"),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_subtype_filters_preserve_evidence_semantics() {
+    let hole = serde_json::json!({"bottom":"through","cbore":{"diameter":12.0},"csink":null,
+        "spotface":null,"outer_steps":[],"far_steps":[{"diameter":14.0}]});
+    assert!(machining_selector_matches("hole_through", "holes", &hole));
+    assert!(machining_selector_matches("hole_counterbore", "holes", &hole));
+    assert!(machining_selector_matches("hole_additional_steps", "holes", &hole));
+    assert!(!machining_selector_matches("hole_blind", "holes", &hole));
+    assert!(!machining_selector_matches("hole_countersink", "holes", &hole));
+    assert!(!machining_selector_matches("hole_through", "countersinks", &hole));
+    let unknown = serde_json::json!({"bottom":"unknown"});
+    assert!(!machining_selector_matches("hole_blind", "holes", &unknown));
+    assert!(machining_selector_matches("hole_unknown_bottom", "holes", &unknown));
+    let pocket = serde_json::json!({"classification":{"feature_kind":"pocket","section_shape":"rectangular"}});
+    assert!(machining_selector_matches("recess_rectangular_pocket", "section_recesses", &pocket));
+    assert!(!machining_selector_matches("recess_rectangular_channel", "section_recesses", &pocket));
+    assert!(!machining_selector_matches("recess_pocket", "section_recesses", &serde_json::json!({"reason":"unsupported_support_geometry"})));
+    let channel = serde_json::json!({"classification":{"feature_kind":"channel","section_shape":"obround"}});
+    assert!(machining_selector_matches("recess_obround_channel", "section_recesses", &channel));
+    assert!(!machining_selector_matches("recess_obround_pocket", "section_recesses", &channel));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,6 +542,8 @@ pub struct BRepRecognition {
     pub candidate_count: usize,
     pub rejected_candidate_count: usize,
     pub recognizer_failure_count: usize,
+    /// Present only after a successful native EvidenceDocument inventory audit.
+    pub original_inventory_parity: Option<Value>,
     /// Exact per-edge adjacency classes computed from the same converted B-rep
     /// used by the machining recognisers.
     pub edge_adjacencies: BTreeMap<TopologyId, EdgeAdjacencyKind>,
@@ -639,6 +770,7 @@ pub(crate) fn recognize_brep_with_frames(brep:&BRepTopology,graph:&BrepAag,unit_
                 candidate_count: 0,
                 rejected_candidate_count: 0,
                 recognizer_failure_count: 1,
+                original_inventory_parity: None,
                 edge_adjacencies: BTreeMap::new(),
             });
         }
@@ -667,6 +799,7 @@ pub(crate) fn recognize_mapped_part(brep:&BRepTopology,graph:&BrepAag,part:&Part
             candidate_count: 0,
             rejected_candidate_count: 0,
             recognizer_failure_count: 0,
+            original_inventory_parity: None,
             edge_adjacencies,
         });
     }
@@ -699,6 +832,7 @@ pub fn recognize_step_file(path: &Path) -> Result<BRepRecognition, String> {
             candidate_count: 0,
             rejected_candidate_count: 0,
             recognizer_failure_count: 0,
+            original_inventory_parity: None,
             edge_adjacencies: BTreeMap::new(),
         });
     }
@@ -785,6 +919,7 @@ fn recognize_part(
         candidate_count: evidence.candidates.len(),
         rejected_candidate_count: evidence.rejected_candidates.len(),
         recognizer_failure_count: evidence.failures.len(),
+        original_inventory_parity: None,
         edge_adjacencies: BTreeMap::new(),
     };
 
@@ -1056,10 +1191,47 @@ fn recognize_part(
     // Audit the entire original inventory, including supporting records. A
     // locally dropped accepted record must never look like an engine success.
     verify_evidence_inventory(&evidence, &result, source_brep)?;
+    result.original_inventory_parity = Some(inventory_parity_summary(&evidence, &result));
     if result.features.is_empty() {
         result.diagnostics.push("没有发现通过证据验证的加工特征。".into());
     }
     Ok(result)
+}
+
+/// Per-family counts are taken independently from the native evidence and the
+/// published adapter inventory. The exact parameter/face/edge comparison has
+/// already passed verify_evidence_inventory before this report is constructed.
+fn inventory_parity_summary(
+    original: &quiddity::evidence_view::EvidenceDocument,
+    mapped: &BRepRecognition,
+) -> Value {
+    // Columns: original accepted, mapped accepted, original support, mapped
+    // support, original refusal. Refusals must not count as machining features.
+    let mut counts: BTreeMap<&str, [usize; 5]> = BTreeMap::new();
+    for record in &original.features {
+        let column = match quiddity_record_role(record.family, &record.record) {
+            QuiddityRecordRole::Feature => 0,
+            QuiddityRecordRole::SupportingEvidence => 2,
+            QuiddityRecordRole::Refusal => 4,
+            QuiddityRecordRole::Unknown => continue, // rejected by preceding audit
+        };
+        counts.entry(record.family).or_default()[column] += 1;
+    }
+    for record in &mapped.features {
+        counts.entry(record.family.as_str()).or_default()[1] += 1;
+    }
+    for record in &mapped.supporting_evidence {
+        counts.entry(record.family.as_str()).or_default()[3] += 1;
+    }
+    let families: BTreeMap<_, _> = counts.into_iter().map(|(family, c)| (family,
+        serde_json::json!({"original_accepted":c[0], "mapped_accepted":c[1],
+            "original_support":c[2], "mapped_support":c[3], "original_refusals":c[4]})))
+        .collect();
+    serde_json::json!({"original_schema": original.schema_version,
+        "coordinate_space": original.coordinate_space, "families": families,
+        "exact_record_parameters_and_face_edge_indices_verified": true,
+        "original_candidate_count": original.candidates.len(),
+        "original_rejected_candidate_count": original.rejected_candidates.len()})
 }
 
 /// Verifies the publication adapter, not the recognizer. All physical values
@@ -2887,7 +3059,7 @@ mod tests {
         assert_eq!(FeatureCategory::from_family("circular_face_patterns"), FeatureCategory::Patterns);
         assert_eq!(FeatureCategory::from_family("section_recesses"), FeatureCategory::Pockets);
         assert_eq!(FeatureCategory::from_family("v_channels"), FeatureCategory::Slots);
-        assert_eq!(family_label("cylindrical_passages"), "通道");
+        assert_eq!(family_label("cylindrical_passages"), "通道/贯穿通路");
     }
 
     #[test]
