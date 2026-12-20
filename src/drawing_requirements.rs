@@ -171,15 +171,15 @@ pub(crate) fn requirement_inventory(
     let mut depth_supports=Vec::new();
     for hole in &input.holes {
         depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":"bore.depth",
-            "ends":bind_ends(&hole.ends)?}));
+            "ends":bind_ends(&hole.ends)?,"start":bind_faces(&hole.start)?,"stage":bind_faces(&hole.stage)?}));
         if let Some(drill)=&hole.drill {
             depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":"threaded_drill.depth",
-                "ends":bind_ends(&drill.ends)?}));
+                "ends":bind_ends(&drill.ends)?,"start":bind_faces(&drill.start)?,"stage":bind_faces(&hole.stage)?}));
         }
         for detail in &hole.details {
             if !detail.ends.is_empty(){
                 depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":detail.role,
-                    "ends":bind_ends(&detail.ends)?}));
+                    "ends":bind_ends(&detail.ends)?,"start":bind_faces(&detail.start)?,"stage":bind_faces(&detail.stage)?}));
             }
         }
     }
@@ -198,7 +198,7 @@ pub(crate) fn requirement_inventory(
         for member in &pattern.members {
             let mut supports=Vec::new();
             for hole in input.holes.iter().filter(|h|&h.support.feature==member) {
-                supports.push(bind_faces(&hole.support.faces)?);
+                supports.push(serde_json::json!({"binding":bind_faces(&hole.support.faces)?,"carriers":bind_faces(&hole.carriers)?,"projected":project_point(hole.support.at)?}));
             }
             members.push(serde_json::json!({"feature":member,
                 "status":if supports.len()==1{"unique"}else if supports.is_empty(){"unresolved"}else{"ambiguous"},
@@ -223,7 +223,7 @@ pub(crate) fn requirement_inventory(
                 "axis_planner_frame":t.axis})
         }else{serde_json::Value::Null};
         Ok(serde_json::json!({"feature":support.feature,"body":support.body,
-            "plane":support.plane,"binding":bind_faces(&support.faces)?,
+            "plane":support.plane,"point_planner_frame":support.at,"binding":bind_faces(&support.faces)?,
             "point_source_mm":source_point(support.at)?,"projected":project_point(support.at)?,
             "tangent":tangent}))
     };
