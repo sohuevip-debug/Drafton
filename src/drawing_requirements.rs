@@ -78,6 +78,8 @@ pub(crate) fn requirement_inventory(
         projections.iter().filter(|(view,_)|view==v).count()!=1) {
         return Err("尺寸规划关联缺少唯一原生投影视图".into());
     }
+    let face_ids:std::collections::BTreeSet<_>=brep.faces.iter().map(|f|f.id.0).collect();
+    let edge_ids:std::collections::BTreeSet<_>=brep.edges.iter().map(|e|e.id.0).collect();
     let mut projection_index=Vec::new();
     for (view,curves) in projections {
         let (published,_)=crate::drawing_engine::preserve_native_curves(&curves,view)?;
@@ -89,14 +91,15 @@ pub(crate) fn requirement_inventory(
                 ProjectionSource::Face(id)=>("face",id),
             };
             let known=match curve.source {
-                ProjectionSource::Edge(id)=>brep.edges.iter().any(|e|e.id==id),
-                ProjectionSource::Face(id)=>brep.faces.iter().any(|f|f.id==id),
+                ProjectionSource::Edge(id)=>edge_ids.contains(&id.0),
+                ProjectionSource::Face(id)=>face_ids.contains(&id.0),
             };
             if !known{return Err(format!("尺寸规划投影来源不存在：{kind} {}",id.0));}
             projection_index.push(serde_json::json!({
                 "view":view.label(),"source_kind":kind,"topology_id":id.0,
                 "segment_index":curve.source_segments[0].segment_index,
-                "hidden":curve.line_class.is_hidden(),"has_exact_curve":curve.exact.is_some()
+                "hidden":curve.line_class.is_hidden(),"has_exact_curve":curve.exact.is_some(),
+                "points_mm":curve.points,"line_class":format!("{:?}",curve.line_class)
             }));
         }
     }
