@@ -125,6 +125,27 @@ mod tests{
         assert_eq!(report["faces"].as_array().unwrap().len(),built.part.faces.len());
         assert_eq!(report["required"].as_array().unwrap().len(),required);
         assert_eq!(report["conveyed"].as_array().unwrap().len(),conveyed);
+        let projections=report["projection_index"].as_array().unwrap();
+        assert!(!projections.is_empty());
+        let mut keys=std::collections::BTreeSet::new();
+        for row in projections {
+            let kind=row["source_kind"].as_str().unwrap();
+            let id=row["topology_id"].as_u64().unwrap();
+            let view=row["view"].as_str().unwrap();
+            let segment=row["segment_index"].as_u64().unwrap();
+            assert!(keys.insert((view,kind,id,segment)), "duplicate projection identity");
+            match kind {
+                "edge"=>assert!(snapshot.brep.edges.iter().any(|e|e.id.0==id)),
+                "face"=>assert!(snapshot.brep.faces.iter().any(|f|f.id.0==id)),
+                _=>panic!("unknown projection source kind"),
+            }
+            assert!(row["hidden"].is_boolean());
+            assert!(row["has_exact_curve"].is_boolean());
+        }
+        for view in crate::machining::legacy_quiddity::ProjectionView::ALL {
+            assert!(projections.iter().any(|row|row["view"].as_str()==Some(view.label())));
+        }
+        assert_eq!(report["dimension_anchor_status"],"not_resolved");
         for (index,face) in report["faces"].as_array().unwrap().iter().enumerate(){
             assert_eq!(face["topology_id"].as_u64(),Some(snapshot.brep.faces[index].id.0));
         }
