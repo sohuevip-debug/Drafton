@@ -332,6 +332,7 @@ pub(crate) fn place(
     if section.is_none(){
         place_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;
         place_grouped_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;
+        place_countersink_quantities(brep,part,required,links,&mut layout,&mut result)?;
     }
     Ok(result)
 }
@@ -528,6 +529,104 @@ fn place_grouped_bore_diameters(
         result[index]=serde_json::json!({"requirement_id":r.id,"status":"native_group_diameter_placed","view":view.label(),
             "nominal":r.nominal,"role":"bore.diameter","count":r.count,"text":callout.notation(),
             "face_topology_ids":all_ids,"member_sites":sites,"polylines_mm":polylines});
+    }
+    Ok(())
+}
+
+/// Original countersink quantities are tied to the actual circular major
+/// rim of the one verified native cone. Do not search other faces, fit a
+/// circle, or infer a countersink from its angle. Multi-seat/split rims stay
+/// unplaced until the native engine exposes a disambiguated seat anchor.
+fn place_countersink_quantities(
+    brep:&BRepTopology,part:&Part,required:&[Required],links:&[serde_json::Value],
+    layout:&mut presentation::placement::Layout,result:&mut [serde_json::Value],
+)->Result<(),String>{
+    use quiddity::dimensioning::SizeKind;
+    use quiddity::kernel::{geom::{Curve,Surface},rays::RayCaster};
+    let mut caster=None;
+    for (index,r) in required.iter().enumerate(){
+        let Kind::Size{role,kind,..}=&r.kind else{continue};
+        let semantic=match (role.as_str(),kind){
+            ("countersink.diameter",SizeKind::Diameter)=>"major_rim_diameter_mm",
+            ("countersink.angle",SizeKind::Angle)=>"included_cone_angle_deg",
+            _=>continue,
+        };
+        if r.count!=1||r.pattern.is_some()||!matches!(&r.tolerance,Tolerance::Untoleranced)||!r.nominal.is_finite()||r.nominal<=0.{continue;}
+        let binding=&links[index]["native_cone_binding"];
+        if binding["quantity"].as_str()!=Some(semantic){continue;}
+        let native=&binding["native_payload"];
+        let Some(major)=native["major_diameter"].as_f64().filter(|v|v.is_finite()&&*v>0.)else{continue};
+        let Some(angle)=native["included_angle"].as_f64().filter(|v|v.is_finite()&&*v>0.)else{continue};
+        let nominal=if *kind==SizeKind::Diameter{major}else{angle};
+        if (nominal-r.nominal).abs()>1e-7_f64.max(nominal.abs()*1e-9){continue;}
+        let Ok(faces)=serde_json::from_value::<Vec<usize>>(native["faces"].clone())else{continue};
+        let [face]=faces.as_slice()else{result[index]=omitted(r,"native_countersink_seat_not_unique");continue};
+        let face=*face;
+        let Some(source)=brep.faces.get(face)else{continue};
+        let Some(native_face)=part.faces.get(face)else{continue};
+        let Surface::Cone{semi_angle,..}=&native_face.surface else{continue};
+        // Native countersink records round diameters/positions to 4 dp
+        // and full cone angle to 2 dp. Only check original rounding bounds.
+        if !semi_angle.is_finite()||(2.*semi_angle.abs().to_degrees()-angle).abs()>0.0050001{continue;}
+        let Ok(location)=serde_json::from_value::<[f64;3]>(native["location"].clone())else{continue};
+        let Ok(axis)=serde_json::from_value::<[f64;3]>(native["axis"].clone())else{continue};
+        if location.iter().chain(axis.iter()).any(|v|!v.is_finite()){continue;}
+        let Some(out)=geom::unit(geom::scale(axis,-1.))else{continue};
+        let expected=serde_json::from_value::<Vec<u64>>(binding["binding"]["face_topology_ids"].clone()).ok();
+        if expected.as_deref()!=Some(&[source.id.0]){continue;}
+        let mut rims=Vec::new();
+        for edge in part.face_edges(face){
+            let Some(e)=part.edges.get(edge)else{continue};
+            let Curve::Circle{frame,radius}=&e.curve else{continue};
+            if !radius.is_finite()||(*radius*2.-major).abs()>0.0000501||
+                geom::norm(geom::sub(frame.origin,location))>0.0001||
+                geom::dot(frame.z,out).abs()<1.-1e-8{continue;}
+            rims.push((edge,*radius,frame.origin));
+        }
+        rims.sort_by_key(|e|e.0);rims.dedup_by_key(|e|e.0);
+        let [(edge,radius,centre)]=rims.as_slice()else{result[index]=omitted(r,"native_countersink_major_rim_not_unique");continue};
+        let Some(edge_source)=brep.edges.get(*edge)else{continue};
+        let point=part.edges[*edge].midpoint();
+        if point.iter().any(|v|!v.is_finite()){continue;}
+        let Some(rows)=binding["binding"]["projection_candidates"].as_array()else{continue};
+        let ray=caster.get_or_insert_with(||RayCaster::for_faces(part,(0..part.faces.len()).collect()));
+        let mut selected=None;
+        for view in ProjectionView::ORTHOGRAPHIC{
+            if geom::dot(out,view.camera().0)<1.-1e-8{continue;}
+            let (toward,up)=view.camera();
+            let Some(camera)=quiddity::kernel::hlr::View::new(toward,up)else{continue};
+            let centre2=camera.map(*centre);
+            let tol=1e-7_f64.max(radius.abs()*1e-9);
+            let edge_rows=rows.iter().filter(|row|row["source_kind"]=="edge"&&row["topology_id"].as_u64()==Some(edge_source.id.0)&&row["view"].as_str()==Some(view.label())).collect::<Vec<_>>();
+            if edge_rows.is_empty()||edge_rows.iter().any(|row|{
+                let exact=&row["exact"];
+                row["hidden"]!=false||exact["type"]!="conic"||
+                    !serde_json::from_value::<[f64;2]>(exact["radii"].clone()).ok().is_some_and(|r|r.iter().all(|x|(*x-*radius).abs()<=tol))||
+                    !serde_json::from_value::<[f64;2]>(exact["centre"].clone()).ok().is_some_and(|c|(c[0]-centre2[0]).hypot(c[1]-centre2[1])<=tol)
+            }){continue;}
+            if ray.any_hit(point,toward,tol,part.bounds().diagonal().max(1.)*2.)!=Some(false){continue;}
+            selected=Some((view,camera));break;
+        }
+        let Some((view,camera))=selected else{result[index]=omitted(r,"native_countersink_major_rim_not_visible");continue};
+        let mut model=pmi::PartPmi::default();
+        model.features.push(pmi::Feature::Items(vec![pmi::Anchor::Face(pmi::FaceIndex(face))]));
+        let mut dimension=pmi::Dimension::new(r.dimension_kind(|_|pmi::FeatureId(0)),pmi::DimTolerance::None);
+        let value=pmi::Decimal::parse(&r.nominal.to_string()).map_err(|e|format!("原版沉头孔尺寸转换失败：{e:?}"))?;
+        dimension.nominal=Some(if *kind==SizeKind::Diameter{pmi::Value::length(value,pmi::LengthUnit::Millimetre)}
+            else{pmi::Value::angle(value,pmi::AngleUnit::Degree)});
+        if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
+        // Native notation and stroke generation. The explicit qualifier is
+        // only a display label: included angle is not the plane chamfer angle.
+        let value=presentation::dimension_text(&dimension);
+        let callout=presentation::label(&if *kind==SizeKind::Diameter{format!("CSK {value}")}else{format!("CSK {value} INCLUDED")});
+        let placed=layout.place(point,Some(view.camera().0),&callout);
+        if geom::dot(placed.normal,view.camera().0)<1.-1e-8{continue;}
+        let polylines=placed.lines.iter().filter(|l|l.len()>=2).map(|l|l.iter().map(|&p|camera.map(p)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        if polylines.is_empty()||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){continue;}
+        result[index]=serde_json::json!({"requirement_id":r.id,"status":"native_countersink_placed","view":view.label(),
+            "nominal":r.nominal,"role":role,"quantity":semantic,"record_id":binding["record_id"],
+            "text":callout.notation(),"face_topology_ids":[source.id.0],"rim_edge_topology_id":edge_source.id.0,
+            "site_mm":point,"polylines_mm":polylines});
     }
     Ok(())
 }

@@ -215,7 +215,7 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         let id=row["requirement_id"].as_str().ok_or("PMI 要求 ID 缺失")?;
         if req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份不一致".into());}
         if row["status"]=="unplaced"{continue;}
-        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"))||row["nominal"]!=req["nominal"]{
+        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"))||row["nominal"]!=req["nominal"]{
             return Err("原版 PMI 状态或名义值不一致".into());
         }
         let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版 PMI 视图不支持")?;
@@ -230,6 +230,29 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         if !section_only&&row["section_bound"]==true{return Err("剖视标注不能绑定普通视图".into());}
         if row["status"]=="native_linear_placed"{
             if face_ids.len()!=2{return Err("原版 PMI 线性面引用数量不符".into());}
+        }else if row["status"]=="native_countersink_placed"{
+            let link=&inventory["requirement_links"][index];
+            let binding=&link["native_cone_binding"];
+            let rim=row["rim_edge_topology_id"].as_u64().ok_or("原版沉头孔大端边缺失")?;
+            let expected=serde_json::from_value::<Vec<u64>>(binding["binding"]["face_topology_ids"].clone()).map_err(|e|format!("原版沉头孔锥面无效：{e}"))?;
+            let point=serde_json::from_value::<[f64;3]>(row["site_mm"].clone()).map_err(|e|format!("原版沉头孔标注位置无效：{e}"))?;
+            let (quantity,key)=match row["role"].as_str(){
+                Some("countersink.diameter")=>("major_rim_diameter_mm","major_diameter"),
+                Some("countersink.angle")=>("included_cone_angle_deg","included_angle"),
+                _=>return Err("原版沉头孔标注角色无效".into()),
+            };
+            if face_ids.len()!=1||face_ids!=expected||link["requirement_id"].as_str()!=Some(id)||
+                row["role"]!=link["links"]["role"]||row["quantity"]!=quantity||binding["quantity"]!=quantity||
+                row["record_id"]!=binding["record_id"]||row["record_id"].as_str().is_none_or(str::is_empty)||
+                !binding["native_payload"][key].as_f64().zip(req["nominal"].as_f64()).is_some_and(|(v,n)|v.is_finite()&&n.is_finite()&&(v-n).abs()<=1e-7_f64.max(n.abs()*1e-9))||point.iter().any(|v|!v.is_finite())||
+                !binding["binding"]["boundary_edge_topology_ids"].as_array().is_some_and(|a|a.iter().any(|v|v.as_u64()==Some(rim))){
+                return Err("原版沉头孔尺寸、锥面或大端边身份不一致".into());
+            }
+            let projection=binding["binding"]["projection_candidates"].as_array().ok_or("原版沉头孔投影引用缺失")?;
+            let matching=projection.iter().filter(|p|p["source_kind"]=="edge"&&p["topology_id"].as_u64()==Some(rim)&&p["view"].as_str()==Some(view.label())).collect::<Vec<_>>();
+            if matching.is_empty()||matching.iter().any(|p|p["hidden"]!=false||p["exact"]["type"]!="conic"){
+                return Err("原版沉头孔大端边投影不可见或不精确".into());
+            }
         }else if row["status"]=="native_axis_location_placed"{
             let link=&inventory["requirement_links"][index];
             let binding=&link["native_axis_location_binding"];
@@ -568,6 +591,29 @@ mod tests {
         assert!(native_dimensions(&split).is_ok());
         split["native_pmi_placement"][0]["site_face_topology_id"]=serde_json::json!(9);
         assert!(native_dimensions(&split).is_err());
+    }
+    #[test]
+    fn countersink_pmi_rejects_wrong_quantity_or_hidden_rim(){
+        let view=ProjectionView::Top.label();
+        let report=serde_json::json!({"required":[{"id":"csink/d","nominal":12.}],
+            "requirement_links":[{"requirement_id":"csink/d","links":{"role":"countersink.diameter"},
+                "native_cone_binding":{"record_id":"holes/0","quantity":"major_rim_diameter_mm","native_payload":{"major_diameter":12.,"included_angle":90.},
+                    "binding":{"face_topology_ids":[4],"boundary_edge_topology_ids":[8,9],
+                        "projection_candidates":[{"source_kind":"edge","topology_id":8,"view":view,"hidden":false,"exact":{"type":"conic"}}]}}}],
+            "native_pmi_placed_count":1,"native_pmi_placement":[{"requirement_id":"csink/d","status":"native_countersink_placed",
+                "view":view,"nominal":12.,"text":"CSK ⌀12","role":"countersink.diameter","quantity":"major_rim_diameter_mm",
+                "record_id":"holes/0","face_topology_ids":[4],"rim_edge_topology_id":8,"site_mm":[1.,2.,3.],
+                "polylines_mm":[[[0.,0.],[1.,1.]]]}]});
+        assert!(native_dimensions(&report).is_ok());
+        let mut stale=report.clone();
+        stale["native_pmi_placement"][0]["rim_edge_topology_id"]=serde_json::json!(9);
+        assert!(native_dimensions(&stale).is_err());
+        let mut hidden=report.clone();
+        hidden["requirement_links"][0]["native_cone_binding"]["binding"]["projection_candidates"][0]["hidden"]=serde_json::json!(true);
+        assert!(native_dimensions(&hidden).is_err());
+        let mut wrong=report.clone();
+        wrong["native_pmi_placement"][0]["quantity"]=serde_json::json!("included_cone_angle_deg");
+        assert!(native_dimensions(&wrong).is_err());
     }
     #[test]
     fn bore_axis_location_retains_verified_reference_and_witness(){

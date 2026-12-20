@@ -558,11 +558,16 @@ fn requirement_inventory_impl(
             "reason":deferred.reason,"binding":bind_faces(&deferred.faces)?}));
     }
     let native_placement=crate::native_pmi::place(brep,part,&input,&required,&requirement_links,section)?;
+    for (link,placement) in requirement_links.iter_mut().zip(&native_placement){
+        if !link["native_cone_binding"].is_null()&&placement["status"]=="native_countersink_placed"{
+            link["native_cone_binding"]["presentation_status"]=serde_json::json!("native_countersink_placed");
+        }
+    }
     let section_context=if let Some(sec)=section{
         serde_json::json!({"view":sec.view.label(),"origin_mm":sec.origin,"normal":sec.normal,
             "cut_face_topology_ids":sec.cut_face_ids()})
     }else{serde_json::Value::Null};
-    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"))).count();
+    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"))).count();
     let mut placement_status_counts=std::collections::BTreeMap::<String,usize>::new();
     let mut unplaced_reason_counts=std::collections::BTreeMap::<String,usize>::new();
     for row in &native_placement{
@@ -659,14 +664,14 @@ mod tests{
         }
         let placement=report["native_pmi_placement"].as_array().unwrap();
         assert_eq!(placement.len(),required);
-        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"))).count();
+        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"))).count();
         assert_eq!(report["native_pmi_placed_count"].as_u64(),Some(placed as u64));
         assert_eq!(report["native_pmi_status_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),required as u64);
         assert_eq!(report["native_pmi_unplaced_reason_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),(required-placed) as u64);
         assert!(placed>0,"cube must have at least one original PMI linear placement: {placement:?}");
         for (row,req) in placement.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(row["requirement_id"],req["id"]);
-            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed")){
+            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed")){
                 assert_eq!(row["nominal"],req["nominal"]);
                 assert!(row["polylines_mm"].as_array().is_some_and(|v|!v.is_empty()));
                 for face in row["face_topology_ids"].as_array().unwrap(){
