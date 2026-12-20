@@ -278,3 +278,14 @@ measurement is valid but the original endpoint projection is not visible, the
 report keeps the native measurement and unplaced reason (section required),
 not a misleading depth line on an ordinary drawing. The SVG publication
 checks the ordered start/end IDs and the stage ID set independently.
+
+### Phase 3: turned step diameter presentation
+
+Use `Input.sizes`' original feature ID, role, nominal and constituent face
+set directly. Haecceity validates the supplied common cylinder axis/diameter,
+confirms an external shaft site with `shaft_end`, obtains the native feature
+site, and draws the callout with `Layout::on_feature`. A true orthographic
+annotation plane, visible original stage and native ray proof are required.
+No matching cylinders are added to the original feature; all its source face
+IDs are checked again at SVG publication. The drawing ribbon reports the
+extended hole/shaft capability, not complete dimensioning.

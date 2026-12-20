@@ -239,7 +239,8 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
             let expected=serde_json::from_value::<std::collections::BTreeSet<u64>>(link["native_stage_binding"]["face_topology_ids"].clone())
                 .map_err(|e|format!("原版孔径阶段面引用缺失：{e}"))?;
             if link["requirement_id"].as_str()!=Some(id)||row["role"]!=link["links"]["role"]||
-                expected!=actual||!row["mouth_face_topology_id"].as_u64().is_some_and(|f|actual.contains(&f)){
+                expected!=actual||!row["site_face_topology_id"].as_u64().is_some_and(|f|actual.contains(&f)){
+
                 return Err("原版孔径阶段或孔口身份不一致".into());
             }
         }
@@ -501,7 +502,7 @@ mod tests {
             "requirement_links":[{"requirement_id":"bore/1","links":{"role":"bore.diameter"},"native_stage_binding":{"face_topology_ids":[7]}}],
             "native_pmi_placed_count":1,"native_pmi_placement":[
                 {"requirement_id":"bore/1","status":"native_diameter_placed","view":ProjectionView::Top.label(),
-                "nominal":8.,"text":"⌀8","role":"bore.diameter","face_topology_ids":[7],"mouth_face_topology_id":7,"polylines_mm":[[[0.,0.],[1.,1.]]]}
+                "nominal":8.,"text":"⌀8","role":"bore.diameter","face_topology_ids":[7],"site_face_topology_id":7,"polylines_mm":[[[0.,0.],[1.,1.]]]}
             ]});
         let native=native_dimensions(&report).unwrap();
         assert_eq!(native[0].face_ids,vec![7]);
@@ -513,7 +514,7 @@ mod tests {
         split["requirement_links"][0]["native_stage_binding"]["face_topology_ids"]=serde_json::json!([7,8]);
         split["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([8,7]);
         assert!(native_dimensions(&split).is_ok());
-        split["native_pmi_placement"][0]["mouth_face_topology_id"]=serde_json::json!(9);
+        split["native_pmi_placement"][0]["site_face_topology_id"]=serde_json::json!(9);
         assert!(native_dimensions(&split).is_err());
     }
     #[test]
@@ -535,6 +536,23 @@ mod tests {
         let mut swapped=report;
         swapped["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([12,11]);
         assert!(native_dimensions(&swapped).is_err());
+    }
+    #[test]
+    fn turned_step_diameter_preserves_original_multiface_stage(){
+        let report=serde_json::json!({
+            "required":[{"id":"turned/1","nominal":16.}],
+            "requirement_links":[{"requirement_id":"turned/1","links":{"role":"diameter"},
+                "native_stage_binding":{"face_topology_ids":[70,71]}}],
+            "native_pmi_placed_count":1,"native_pmi_placement":[
+                {"requirement_id":"turned/1","status":"native_diameter_placed","view":ProjectionView::Front.label(),
+                "nominal":16.,"text":"⌀16","role":"diameter","placement_family":"turned",
+                "face_topology_ids":[70,71],"site_face_topology_id":71,"polylines_mm":[[[0.,0.],[1.,1.]]]}
+            ]});
+        let native=native_dimensions(&report).unwrap();
+        assert_eq!(native[0].face_ids,vec![70,71]);
+        let mut stale=report;
+        stale["native_pmi_placement"][0]["role"]=serde_json::json!("bore.diameter");
+        assert!(native_dimensions(&stale).is_err());
     }
     #[test]
     fn production_annotation_validation(){

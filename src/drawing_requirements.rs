@@ -304,7 +304,9 @@ pub(crate) fn requirement_inventory(
         // support: step diameters must never borrow another stage's visibility.
         let stage_binding=match crate::native_pmi::hole_size_binding(&input,requirement){
             Some(binding)=>bind_faces(binding.stage)?,
-            None=>serde_json::Value::Null,
+            None=>match crate::native_pmi::turned_diameter_binding(&input,requirement){
+                Some(faces)=>bind_faces(faces)?,None=>serde_json::Value::Null,
+            },
         };
         let native_stage_visible_views=visible_views(&stage_binding);
         let mut native_depth_visible_views=Vec::new();

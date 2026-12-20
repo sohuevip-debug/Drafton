@@ -6495,7 +6495,7 @@ impl eframe::App for MyCadApp {
                                     });
                                     ribbon_popup_group(ui, "标注", "↔", |popup| {
                                         popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及可验证标注");
-                                        popup.label("Haecceity 原版线性尺寸及单孔孔径；未确认的标注保留为未放置要求。");
+                                        popup.label("Haecceity 原版线性、孔深及孔/轴直径；未确认的标注保留为未放置要求。");
                                         popup.separator();
                                         if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("导出原版尺寸规划 JSON")).on_hover_text("调用 Quiddity 原版要求规划，保留 Face/Edge 身份及已表达/延后项；不自动确定设计基准或公差").clicked(){
                                             self.start_dimension_requirement_export(popup.ctx());popup.close();
