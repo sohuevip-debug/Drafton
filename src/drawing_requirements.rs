@@ -103,13 +103,43 @@ pub(crate) fn requirement_inventory(
             }));
         }
     }
+    // Resolve only explicit native face references, never infer an anchor from
+    // feature names or nearest projected geometry. Keep endpoint roles separate.
+    let bind_faces=|indices:&[usize]|->Result<serde_json::Value,String>{
+        let mut ids=std::collections::BTreeSet::new();
+        for &index in indices {
+            if index>=part.faces.len(){return Err(format!("尺寸引用面索引越界：{index}"));}
+            ids.insert(brep.faces.get(index).ok_or("尺寸引用面缺失")?.id.0);
+        }
+        let candidates:Vec<_>=projection_index.iter().filter(|row|
+            row["source_kind"]=="face" && row["topology_id"].as_u64().is_some_and(|id|ids.contains(&id))
+        ).collect();
+        Ok(serde_json::json!({"face_topology_ids":ids,"projection_candidates":candidates}))
+    };
+    let mut requirement_links=Vec::with_capacity(required.len());
+    for requirement in &required {
+        use quiddity::dimensioning::Kind;
+        let links=match &requirement.kind {
+            Kind::Location{from,to,..}=>serde_json::json!({
+                "from":bind_faces(&from.faces)?,"to":bind_faces(&to.faces)?,
+                "from_feature":from.feature,"to_feature":to.feature
+            }),
+            Kind::Size{feature,..}=>serde_json::json!({"feature":feature}),
+            _=>serde_json::Value::Null,
+        };
+        requirement_links.push(serde_json::json!({
+            "requirement_id":requirement.id,"links":links,
+            "start":bind_faces(&requirement.start)?,
+            "anchor_status":"candidate_only"
+        }));
+    }
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
         "geometry_id":geometry_id.0,"status":"draft_requirements_not_final_dimensions",
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
-        "projection_index":projection_index,"dimension_anchor_status":"not_resolved",
+        "projection_index":projection_index,"requirement_links":requirement_links,"dimension_anchor_status":"not_resolved",
     });
     // serde_json converts nonfinite floats to null; required nominals are
     // checked above; optional null metadata is intentionally retained.
