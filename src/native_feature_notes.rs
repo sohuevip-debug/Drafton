@@ -21,6 +21,8 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
         ("round_grooves","RoundGroove")=>("ROUND GROOVE",&[("ring_diameter","RING DIA"),("bottom_radius","R"),("width","W"),("depth","D")]),
         ("polygonal_bosses","PolygonalBoss")=>("POLYGONAL BOSS",&[("across_flats","AF")]),
         ("polygonal_stock","PolygonalStock")=>("POLYGONAL STOCK",&[("across_flats","AF")]),
+        ("tapers","Taper")=>("TAPER",&[("large_diameter","LARGE DIA"),("small_diameter","SMALL DIA"),("length","L"),("included_angle","INCLUDED ANGLE")]),
+        ("v_grooves","VGroove")=>("V GROOVE",&[("mouth_diameter","MOUTH DIA"),("bottom_diameter","BOTTOM DIA"),("width","W"),("depth","D"),("included_angle","INCLUDED ANGLE")]),
         ("semicircular_blind_slots","SemicircularBlindSlot")=>("ROUND BOTTOM BLIND SLOT",&[("length","L"),("radius","R"),("straight_height","STRAIGHT H")]),
         ("v_channels","VChannel")=>("V CHANNEL",&[("length","L"),("width","W"),("depth","D"),("included_angle_degrees","INCLUDED ANGLE")]),
         ("rectangular_through_notches","RectangularThroughNotch")=>("THROUGH NOTCH",&[("width","W"),("depth","D"),("thickness","THICKNESS")]),
@@ -37,6 +39,21 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
         _=>{},
     }
     if record.family=="v_channels"&&value("included_angle_degrees")?>=180.{return None;}
+    let label=match record.family.as_str(){
+        "tapers"=>{
+            if value("large_diameter")?<=value("small_diameter")?||value("included_angle")?>=180.{return None;}
+            match record.parameters.get("side")?.as_str()?{"external"=>"EXTERNAL TAPER","internal"=>"INTERNAL TAPER",_=>return None}
+        },
+        "v_grooves"=>{
+            if value("included_angle")?>=180.{return None;}
+            let mouth=value("mouth_diameter")?;let bottom=value("bottom_diameter")?;
+            match record.parameters.get("side")?.as_str()?{
+                "external" if mouth>bottom=>"EXTERNAL V GROOVE",
+                "internal" if mouth<bottom=>"INTERNAL V GROOVE",_=>return None
+            }
+        },
+        _=>label,
+    };
     let optional=match record.family.as_str(){"v_channels"=>Some("trough_radius"),"rectangular_through_notches"=>Some("corner_radius"),_=>None};
     if let Some(key)=optional{
         if let Some(raw)=record.parameters.get(key).filter(|v|!v.is_null()){
@@ -49,10 +66,10 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
 fn note_text(label:&str,values:&[(&str,f64)])->Result<String,String>{
     let mut text=label.to_string();
     for &(key,value) in values{
-        let prefix=match key{"radius"=>"R","leg1"=>"LEG1 ","leg2"=>"LEG2 ","width"=>"W ","length"=>"L ","depth"=>"D ","diameter"=>"DIA ","height"=>"H ","inner_radius"=>"RI ","outer_radius"=>"RO ","inner_diameter"=>"ID ","outer_diameter"=>"OD ","ring_diameter"=>"RING DIA ","bottom_radius"=>"R","across_flats"=>"AF ","straight_height"=>"STRAIGHT H ","included_angle_degrees"=>"INCLUDED ANGLE ","thickness"=>"THICKNESS ","trough_radius"=>"TROUGH R","corner_radius"=>"CORNER R",_=>return Err("未知原版参考量".into())};
+        let prefix=match key{"radius"=>"R","leg1"=>"LEG1 ","leg2"=>"LEG2 ","width"=>"W ","length"=>"L ","depth"=>"D ","diameter"=>"DIA ","height"=>"H ","inner_radius"=>"RI ","outer_radius"=>"RO ","inner_diameter"=>"ID ","outer_diameter"=>"OD ","ring_diameter"=>"RING DIA ","bottom_radius"=>"R","across_flats"=>"AF ","straight_height"=>"STRAIGHT H ","included_angle_degrees"=>"INCLUDED ANGLE ","thickness"=>"THICKNESS ","trough_radius"=>"TROUGH R","corner_radius"=>"CORNER R","large_diameter"=>"LARGE DIA ","small_diameter"=>"SMALL DIA ","mouth_diameter"=>"MOUTH DIA ","bottom_diameter"=>"BOTTOM DIA ","included_angle"=>"INCLUDED ANGLE ",_=>return Err("未知原版参考量".into())};
         let value=pmi::Decimal::parse(&value.to_string()).map_err(|e|format!("原版参考量数字转换失败：{e:?}"))?;
         text.push_str(&format!(" {prefix}{}",presentation::tolerance::number(&value)));
-        if key=="included_angle_degrees"{text.push('°');}
+        if matches!(key,"included_angle_degrees"|"included_angle"){text.push('°');}
     }
     text.push_str(" REF");
     Ok(text)
@@ -95,6 +112,8 @@ pub(crate) fn bindings(
                 geom::Surface::Cone{..}=>turned,geom::Surface::Plane{..}=>!turned,_=>false,
             }){continue;}
         }
+        if matches!(record.family.as_str(),"tapers"|"v_grooves")&&
+            !core.iter().all(|&face|matches!(&part.faces[face].surface,geom::Surface::Cone{..})){continue;}
         let mut sites=Vec::new();
         for &face in &record.faces{
             sites.push(serde_json::json!({"index":face,"binding":bind_faces(&[face])?}));
@@ -228,6 +247,24 @@ mod tests{
         let notch=make("rectangular_through_notches","RectangularThroughNotch",serde_json::json!({"width":8.,"depth":4.,"thickness":2.,"corner_radius":null}));
         let (label,values)=quantities(&notch).unwrap();
         assert_eq!(note_text(label,&values).unwrap(),"THROUGH NOTCH W 8 D 4 THICKNESS 2 REF");
+    }
+    #[test]
+    fn native_turned_reference_preserves_internal_external_and_full_angle(){
+        let make=|family:&str,kind:&str,parameters:serde_json::Value|{
+            let mut r=Record::new(format!("{family}/0"),family.into(),kind.into(),vec![1],parameters.as_object().unwrap().clone());
+            r.evidence_status=EvidenceStatus::Verified;
+            r
+        };
+        let mut taper=make("tapers","Taper",serde_json::json!({"side":"external","large_diameter":20.,"small_diameter":12.5,"length":60.,"included_angle":7.}));
+        let (label,values)=quantities(&taper).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"EXTERNAL TAPER LARGE DIA 20 SMALL DIA 12.5 L 60 INCLUDED ANGLE 7° REF");
+        taper.parameters.insert("small_diameter".into(),serde_json::json!(21.));
+        assert!(quantities(&taper).is_none());
+        let mut groove=make("v_grooves","VGroove",serde_json::json!({"side":"internal","mouth_diameter":46.,"bottom_diameter":50.,"width":4.,"depth":2.,"included_angle":90.}));
+        let (label,values)=quantities(&groove).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"INTERNAL V GROOVE MOUTH DIA 46 BOTTOM DIA 50 W 4 D 2 INCLUDED ANGLE 90° REF");
+        groove.parameters.insert("side".into(),serde_json::json!("external"));
+        assert!(quantities(&groove).is_none());
     }
     #[test]
     fn channel_reference_does_not_invent_a_length(){
