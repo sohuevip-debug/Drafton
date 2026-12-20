@@ -2369,8 +2369,8 @@ impl MyCadApp {
         }
     }
 
-    fn start_section_export(&mut self,ctx:&egui::Context) {
-        if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
+    fn start_section_export(&mut self,ctx:&egui::Context,create_sheet:bool) {
+        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some()||self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
         let (model_index,geometry_id)=match self.selected_drawing_topology(){
             Ok(t) if (self.drawing_options.annotations||self.drawing_options.centerlines)&&t.recognizer_failure_count!=0=>{self.status="原版识别不完整；取消自动尺寸和中心线后可单独导出剖视图".into();return;},
             Ok(t)=>match t.geometry_id{Some(id)=>(t.model_index,id),None=>{self.status="几何身份不可用".into();return;}},
@@ -2389,13 +2389,17 @@ impl MyCadApp {
         let source_path=self.current_file.clone();
         let title=self.models.get(model_index).map_or_else(||"构件".into(),|m|m.name.clone());
         let options=self.drawing_options.clone();
-        let Some(path)=rfd::FileDialog::new().add_filter("SVG 剖视图",&["svg"])
-            .set_file_name(&format!("geometry_{}_section.svg",geometry_id.0)).save_file() else{return;};
+        let path=if create_sheet{None}else{
+            let Some(path)=rfd::FileDialog::new().add_filter("SVG 剖视图",&["svg"])
+                .set_file_name(&format!("geometry_{}_section.svg",geometry_id.0)).save_file()else{return;};
+            Some(path)
+        };
         let (sender,receiver)=mpsc::channel();
-        self.drawing_job_receiver=Some(receiver);
+        let (sheet_tx,sheet_rx)=mpsc::channel();
+        if create_sheet{self.sheet_receiver=Some(sheet_rx);}else{self.drawing_job_receiver=Some(receiver);}
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-haecceity-section".into()).spawn(move||{
-            let result=(||->Result<String,String>{
+            let result=(||->Result<(String,drawing_workspace::Page),String>{
                 let (curves,contours,mut inventory)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
                     |brep,part|{
                         let origin=axis.map(|v|v*offset);
@@ -2425,18 +2429,22 @@ impl MyCadApp {
                     report["native_centerline_report"]=drawing_sheet::centerline_report(&marks);
                     marks
                 }else{Vec::new()};
-                let svg=drawing_sheet::export_svg_with_native_centerlines(&input,&options,&title,Some(&label),&native,&centerlines)?;
-                let svg=if let Some(report)=&inventory{drawing_sheet::attach_native_dimension_plan(svg,report,geometry_id.0)?}else{svg};
-                std::fs::write(&path,svg).map_err(|e|format!("写入剖视图失败：{e}"))?;
+                let mut page=drawing_sheet::preview_sheet(&input,&options,&title,Some(&label),&native,&centerlines)?;
+                if let Some(report)=&inventory{page.svg=drawing_sheet::attach_native_dimension_plan(page.svg,report,geometry_id.0)?;}
+                if let Some(path)=&path{std::fs::write(path,&page.svg).map_err(|e|format!("写入剖视图失败：{e}"))?;}
                 let hatch=if !options.hatch{"未启用剖面线".into()}else if let Some(reason)=&section.hatch_refusal{format!("只绘制轮廓，未填充：{reason}")}else{format!("{} 个闭环已按奇偶规则填充",section.closed_loops.len())};
-                Ok(format!("Haecceity 剖视图已导出（{} 条原版剖切轮廓；{}；{} 项原版剖切尺寸；{} 项中心线）：{}",contours.len(),hatch,native.len(),centerlines.len(),path.display()))
+                Ok((format!("Haecceity 剖视图（{} 条原版剖切轮廓；{}；{} 项原版剖切尺寸；{} 项中心线）",contours.len(),hatch,native.len(),centerlines.len()),page))
             })();
-            let _=sender.send(result);
+            if create_sheet{
+                let _=sheet_tx.send(result.map(|(_,page)|(format!("{title} · 剖视 A-A"),geometry_id,page)));
+            }else{
+                let _=sender.send(result.map(|(message,_)|message));
+            }
             ctx.request_repaint();
         });
         match worker{
             Ok(_)=>self.status="正在调用 Haecceity 原版剖切…".into(),
-            Err(error)=>{self.drawing_job_receiver=None;self.status=format!("无法启动剖切线程：{error}");}
+            Err(error)=>{self.drawing_job_receiver=None;self.sheet_receiver=None;self.status=format!("无法启动剖切线程：{error}");}
         }
     }
 
@@ -6739,8 +6747,9 @@ impl eframe::App for MyCadApp {
                                         popup.checkbox(&mut self.drawing_options.hatch,"剖面线填充（仅闭环）");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.hatch_spacing_mm,1.0..=10.0).text("剖面线间距 mm"));
                                         popup.add(egui::Slider::new(&mut self.drawing_options.hatch_angle_deg,0.0..=180.0).text("剖面线角度 °"));
+                                        if popup.button("建立剖视 Sheet").clicked(){self.start_section_export(popup.ctx(),true);popup.close();}
                                         if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("生成并导出剖视图")).clicked(){
-                                            self.start_section_export(popup.ctx());popup.close();
+                                            self.start_section_export(popup.ctx(),false);popup.close();
                                         }
                                     });
                                     ribbon_popup_group(ui, "布局编辑", "⚙", |popup| {

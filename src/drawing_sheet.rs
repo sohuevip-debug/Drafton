@@ -646,8 +646,12 @@ pub(crate) fn preview_projection_sheet(inputs:&[SheetInput<'_>], options:&SheetO
 }
 
 pub(crate) fn preview_native_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions,title:&str,native:&[NativeDimension],centerlines:&[NativeCenterline])->Result<crate::drawing_workspace::Page,String>{
+    preview_sheet(inputs,options,title,None,native,centerlines)
+}
+
+pub(crate) fn preview_sheet(inputs:&[SheetInput<'_>],options:&SheetOptions,title:&str,section_label:Option<&str>,native:&[NativeDimension],centerlines:&[NativeCenterline])->Result<crate::drawing_workspace::Page,String>{
     let mut page=crate::drawing_workspace::Page::default();
-    let svg=render_sheet(inputs,options,title,None,native,centerlines,Some(&mut page))?;
+    let svg=render_sheet(inputs,options,title,section_label,native,centerlines,Some(&mut page))?;
     page.svg=svg;
     Ok(page)
 }
@@ -844,6 +848,7 @@ fn render_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, sec
             // section() returns contour traces without source indices. Keep them
             // distinct from project_section_with_origin()'s identified curves.
             for points in &section.paths{
+                if let Some(page)=preview.as_deref_mut(){page.line(points.iter().copied().map(&map).collect(),options.outline_mm,None,None);}
                 let (path,_,_)=svg_curve_path(points,None,scale,&map)?;
                 let _=write!(svg,r#"<path d="{path}" data-section-outline="Haecceity" fill="none" stroke="black" stroke-width="{}"/>"#,options.outline_mm);
             }
