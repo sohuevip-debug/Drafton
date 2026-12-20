@@ -21,7 +21,9 @@ struct PaperLine{
 }
 impl Page{
     pub(crate) fn line(&mut self,points:Vec<[f64;2]>,width:f64,dash:Option<[f64;2]>,source:Option<ProjectionSource>){
-        if points.len()>=2{self.lines.push(PaperLine{points,width,dash,source});}
+        if points.len()<2||points.iter().flatten().any(|v|!v.is_finite())||!width.is_finite()||width<=0.{return;}
+        if let Some([d,g])=dash{if !d.is_finite()||!g.is_finite()||d<=0.||g<=0.{return;}}
+        self.lines.push(PaperLine{points,width,dash,source});
     }
     /// Clip paper-space hatch strokes to the already certified section loops.
     /// Even-odd parity, including holes, matches the SVG fill rule.
@@ -69,6 +71,13 @@ impl Page{
     pub(crate) fn rectangle(&mut self,a:[f64;2],b:[f64;2],width:f64){
         self.line(vec![a,[b[0],a[1]],b,[a[0],b[1]],a],width,None,None);
     }
+}
+/// Reject near-tied distinct source identities rather than guessing from draw order.
+fn unique_pick(candidates:&[(ProjectionSource,f32)],radius:f32,tie:f32)->Option<ProjectionSource>{
+    let &(source,best)=candidates.iter().filter(|(_,d)|d.is_finite()&&*d<radius)
+        .min_by(|a,b|a.1.total_cmp(&b.1))?;
+    if candidates.iter().any(|(other,d)|*other!=source&&d.is_finite()&&*d<radius&&*d-best<=tie){return None;}
+    Some(source)
 }
 struct Sheet{
     id:u64,
@@ -156,6 +165,7 @@ impl Workspace{
         let painter=ui.painter_at(rect);
         painter.rect_filled(rect,0.,Color32::from_gray(105));
         let size=Vec2::new(sheet.page.size_mm[0] as f32,sheet.page.size_mm[1] as f32);
+        if !size.x.is_finite()||!size.y.is_finite()||size.x<=0.||size.y<=0.{return;}
         let fit=(rect.width()/size.x).min(rect.height()/size.y)*0.94;
         if !fit.is_finite()||fit<=0.{return;}
         if response.double_clicked(){sheet.zoom=1.;sheet.pan=Vec2::ZERO;}
@@ -177,16 +187,17 @@ impl Workspace{
         if response.clicked()&&!response.double_clicked(){
             sheet.selection=None;
             if let Some(mouse)=response.interact_pointer_pos().filter(|p|paper.contains(*p)){
-                let mut best=6.0_f32;
+                let mut candidates=Vec::new();
                 for line in &sheet.page.lines{
                     let Some(source)=line.source else{continue};
                     for pair in line.points.windows(2){
                         let a=map(pair[0]);let b=map(pair[1]);let ab=b-a;
                         let t=if ab.length_sq()>0.{((mouse-a).dot(ab)/ab.length_sq()).clamp(0.,1.)}else{0.};
                         let d=mouse.distance(a+ab*t);
-                        if d<best{best=d;sheet.selection=Some(source);}
+                        if d<6.0{candidates.push((source,d));}
                     }
                 }
+                sheet.selection=unique_pick(&candidates,6.0,0.5);
             }
         }
         for line in sheet.page.hatch_lines.iter().chain(&sheet.page.lines){
@@ -234,6 +245,27 @@ mod tests{
         assert_eq!(workspace.active,Some(2));
         assert!(workspace.locate_source(cad_ir::GeometryId(1),face));
         assert_eq!(workspace.active,Some(1));
+    }
+    #[test]
+    fn overlapping_distinct_sources_are_not_guessed(){
+        let id=cad_ir::topology::TopologyId(7);
+        let face=ProjectionSource::Face(id);
+        let edge=ProjectionSource::Edge(id);
+        assert_eq!(unique_pick(&[(face,1.),(edge,1.2)],6.,0.5),None);
+        assert_eq!(unique_pick(&[(edge,1.2),(face,1.)],6.,0.5),None);
+        assert_eq!(unique_pick(&[(face,1.),(face,1.2)],6.,0.5),Some(face));
+        assert_eq!(unique_pick(&[(edge,3.),(face,1.)],6.,0.5),Some(face));
+        assert_eq!(unique_pick(&[(face,f32::NAN),(edge,7.)],6.,0.5),None);
+    }
+    #[test]
+    fn invalid_paper_lines_are_rejected(){
+        let mut page=Page::default();
+        page.line(vec![[0.,0.],[f64::NAN,1.]],0.5,None,None);
+        page.line(vec![[0.,0.],[1.,1.]],0.,None,None);
+        page.line(vec![[0.,0.],[1.,1.]],0.5,Some([0.,1.]),None);
+        assert!(page.lines.is_empty());
+        page.line(vec![[0.,0.],[1.,1.]],0.5,Some([1.,1.]),None);
+        assert_eq!(page.lines.len(),1);
     }
     #[test]
     fn sheets_keep_independent_camera_and_stable_id(){
