@@ -393,6 +393,42 @@ fn requirement_inventory_impl(
         let native_axis_location_binding=if let Some(id)=native_axis_location{
             serde_json::json!({"record_id":id,"from":links["from"],"to":links["to"]})
         }else{serde_json::Value::Null};
+        // A native pitch names the actual adjacent member pair and all
+        // covered members. Preserve those identities; never derive spacing
+        // or membership from coordinates.
+        let native_pitch=(||->Option<_>{
+            use quiddity::dimensioning::PatternRole;
+            let Kind::Location{from,to,..}=&requirement.kind else{return None};
+            let Some(PatternRole::Pitch{intervals})=&requirement.pattern else{return None};
+            if records.complete==Some(false)||requirement.count!=1||*intervals==0||
+                from.plane||to.plane||from.tangent.is_some()||to.tangent.is_some()||
+                from.faces.len()!=1||to.faces.len()!=1||from.feature==to.feature{return None;}
+            let covered:std::collections::BTreeSet<_>=requirement.covers.iter().map(String::as_str).collect();
+            if covered.len()!=requirement.covers.len()||*intervals>=covered.len()||
+                !covered.contains(from.feature.as_str())||!covered.contains(to.feature.as_str()){return None;}
+            let mut patterns=input.patterns.iter().filter(|p|p.members.len()==covered.len()&&
+                p.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()==covered);
+            let pattern=patterns.next()?;
+            if patterns.next().is_some()||!matches!(&pattern.arrangement,quiddity::dimensioning::Arrangement::Grid|quiddity::dimensioning::Arrangement::Line){return None;}
+            let mut ids=std::collections::BTreeMap::new();
+            for feature in covered{
+                let mut holes=input.holes.iter().filter(|h|h.support.feature==feature);
+                let h=holes.next()?;
+                if holes.next().is_some()||input.is_threaded(h){return None;}
+                if feature==from.feature.as_str()&&h.stage.as_slice()!=from.faces.as_slice(){return None;}
+                if feature==to.feature.as_str()&&h.stage.as_slice()!=to.faces.as_slice(){return None;}
+                let mut core=h.support.faces.clone();core.sort_unstable();
+                let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+                let record=found.next()?;
+                if found.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
+                ids.insert(feature,record.id.as_str());
+            }
+            Some((pattern.id(),*intervals,ids))
+        })();
+        let native_pitch_binding=if let Some((id,intervals,members))=native_pitch{
+            serde_json::json!({"pattern_id":id,"intervals":intervals,"members":members,
+                "from":links["from"],"to":links["to"],"from_feature":links["from_feature"],"to_feature":links["to_feature"]})
+        }else{serde_json::Value::Null};
         let stage_binding=match crate::native_pmi::hole_size_binding(&input,requirement){
             Some(binding)=>bind_faces(binding.stage)?,
             None=>match crate::native_pmi::turned_diameter_binding(&input,requirement){
@@ -530,7 +566,7 @@ fn requirement_inventory_impl(
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "native_stage_binding":stage_binding,"native_stage_visible_views":native_stage_visible_views,
-            "native_cone_binding":native_cone_binding,"native_group_members":native_group_members,"native_axis_location_binding":native_axis_location_binding,
+            "native_cone_binding":native_cone_binding,"native_group_members":native_group_members,"native_axis_location_binding":native_axis_location_binding,"native_pitch_binding":native_pitch_binding,
             "native_depth_end_binding":native_depth_end_binding,"native_depth_visible_views":native_depth_visible_views,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
@@ -567,7 +603,7 @@ fn requirement_inventory_impl(
         serde_json::json!({"view":sec.view.label(),"origin_mm":sec.origin,"normal":sec.normal,
             "cut_face_topology_ids":sec.cut_face_ids()})
     }else{serde_json::Value::Null};
-    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"))).count();
+    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"))).count();
     let mut placement_status_counts=std::collections::BTreeMap::<String,usize>::new();
     let mut unplaced_reason_counts=std::collections::BTreeMap::<String,usize>::new();
     for row in &native_placement{
@@ -664,14 +700,14 @@ mod tests{
         }
         let placement=report["native_pmi_placement"].as_array().unwrap();
         assert_eq!(placement.len(),required);
-        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"))).count();
+        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"))).count();
         assert_eq!(report["native_pmi_placed_count"].as_u64(),Some(placed as u64));
         assert_eq!(report["native_pmi_status_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),required as u64);
         assert_eq!(report["native_pmi_unplaced_reason_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),(required-placed) as u64);
         assert!(placed>0,"cube must have at least one original PMI linear placement: {placement:?}");
         for (row,req) in placement.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(row["requirement_id"],req["id"]);
-            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed")){
+            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed")){
                 assert_eq!(row["nominal"],req["nominal"]);
                 assert!(row["polylines_mm"].as_array().is_some_and(|v|!v.is_empty()));
                 for face in row["face_topology_ids"].as_array().unwrap(){

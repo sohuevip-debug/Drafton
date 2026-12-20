@@ -215,7 +215,7 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         let id=row["requirement_id"].as_str().ok_or("PMI 要求 ID 缺失")?;
         if req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份不一致".into());}
         if row["status"]=="unplaced"{continue;}
-        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"))||row["nominal"]!=req["nominal"]{
+        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"))||row["nominal"]!=req["nominal"]{
             return Err("原版 PMI 状态或名义值不一致".into());
         }
         let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版 PMI 视图不支持")?;
@@ -230,6 +230,30 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         if !section_only&&row["section_bound"]==true{return Err("剖视标注不能绑定普通视图".into());}
         if row["status"]=="native_linear_placed"{
             if face_ids.len()!=2{return Err("原版 PMI 线性面引用数量不符".into());}
+        }else if row["status"]=="native_pattern_pitch_placed"{
+            let link=&inventory["requirement_links"][index];
+            let binding=&link["native_pitch_binding"];
+            let from=binding["from"]["face_topology_ids"].as_array().ok_or("原版节距起点缺失")?;
+            let to=binding["to"]["face_topology_ids"].as_array().ok_or("原版节距终点缺失")?;
+            let members=binding["members"].as_object().ok_or("原版节距成员缺失")?;
+            let covers=req["covers"].as_array().ok_or("原版节距覆盖缺失")?;
+            let intervals=row["intervals"].as_u64().filter(|v|*v>0).ok_or("原版节距间隔数缺失")?;
+            let witnesses=serde_json::from_value::<[[f64;3];2]>(row["witnesses_mm"].clone()).map_err(|e|format!("原版节距测量点无效：{e}"))?;
+            let from_feature=binding["from_feature"].as_str().ok_or("原版节距起点成员缺失")?;
+            let to_feature=binding["to_feature"].as_str().ok_or("原版节距终点成员缺失")?;
+            if face_ids.len()!=2||from.len()!=1||to.len()!=1||from[0].as_u64()!=Some(face_ids[0])||to[0].as_u64()!=Some(face_ids[1])||
+                from_feature==to_feature||!members.contains_key(from_feature)||!members.contains_key(to_feature)||
+                members.len()!=covers.len()||covers.iter().filter_map(|v|v.as_str()).collect::<std::collections::BTreeSet<_>>().len()!=members.len()||
+                covers.iter().any(|v|!v.as_str().is_some_and(|id|members.contains_key(id)))||
+                members.values().any(|v|v.as_str().is_none_or(str::is_empty))||
+                row["pattern_id"]!=binding["pattern_id"]||row["pattern_id"].as_str().is_none_or(str::is_empty)||
+                intervals>=members.len() as u64||binding["intervals"]!=row["intervals"]||
+                req["pattern"]["pitch"]["intervals"]!=row["intervals"]||
+                link["requirement_id"].as_str()!=Some(id)||row["witness_face_topology_ids"]!=row["face_topology_ids"]||
+                witnesses.iter().flatten().any(|v|!v.is_finite())||
+                !link["nominal_consistent_views"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(view.label()))){
+                return Err("原版节距间隔数、成员或测量点身份不一致".into());
+            }
         }else if row["status"]=="native_countersink_placed"{
             let link=&inventory["requirement_links"][index];
             let binding=&link["native_cone_binding"];
@@ -591,6 +615,27 @@ mod tests {
         assert!(native_dimensions(&split).is_ok());
         split["native_pmi_placement"][0]["site_face_topology_id"]=serde_json::json!(9);
         assert!(native_dimensions(&split).is_err());
+    }
+    #[test]
+    fn pattern_pitch_pmi_rejects_wrong_intervals_and_member_pair(){
+        let view=ProjectionView::Top.label();
+        let report=serde_json::json!({"required":[{"id":"pattern/pitch","nominal":20.,"pattern":{"pitch":{"intervals":2}},"covers":["a","b","c"]}],
+            "requirement_links":[{"requirement_id":"pattern/pitch","nominal_consistent_views":[view],
+                "native_pitch_binding":{"pattern_id":"pattern[a,b,c]","intervals":2,"members":{"a":"holes/0","b":"holes/1","c":"holes/2"},
+                    "from_feature":"a","to_feature":"b","from":{"face_topology_ids":[1]},"to":{"face_topology_ids":[2]}}}],
+            "native_pmi_placed_count":1,"native_pmi_placement":[{"requirement_id":"pattern/pitch","status":"native_pattern_pitch_placed",
+                "view":view,"nominal":20.,"text":"20 PITCH (2 INTERVALS)","face_topology_ids":[1,2],"witness_face_topology_ids":[1,2],
+                "pattern_id":"pattern[a,b,c]","intervals":2,"witnesses_mm":[[0.,0.,0.],[20.,0.,0.]],"polylines_mm":[[[0.,0.],[20.,0.]]]}]});
+        assert!(native_dimensions(&report).is_ok());
+        let mut bad=report.clone();
+        bad["native_pmi_placement"][0]["intervals"]=serde_json::json!(3);
+        assert!(native_dimensions(&bad).is_err());
+        let mut bad=report.clone();
+        bad["native_pmi_placement"][0]["witness_face_topology_ids"]=serde_json::json!([2,1]);
+        assert!(native_dimensions(&bad).is_err());
+        let mut bad=report.clone();
+        bad["requirement_links"][0]["native_pitch_binding"]["to_feature"]=serde_json::json!("unrelated");
+        assert!(native_dimensions(&bad).is_err());
     }
     #[test]
     fn countersink_pmi_rejects_wrong_quantity_or_hidden_rim(){

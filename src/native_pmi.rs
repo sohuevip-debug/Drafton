@@ -164,7 +164,8 @@ pub(crate) fn place(
         if section.is_some(){result[index]=omitted(r,"not_selected_for_section_pmi");continue;}
         let Kind::Location{from,to,direction,..}= &r.kind else{continue};
         let axis_location=!links[index]["native_axis_location_binding"].is_null();
-        if r.count!=1||r.pattern.is_some()||!from.plane||(!to.plane&&!axis_location)||
+        let pattern_pitch=!links[index]["native_pitch_binding"].is_null();
+        if r.count!=1||(!pattern_pitch&&r.pattern.is_some())||(!from.plane&&!pattern_pitch)||(!to.plane&&!axis_location&&!pattern_pitch)||
             from.tangent.is_some()||to.tangent.is_some()||from.faces.len()!=1||to.faces.len()!=1||
             from.feature==to.feature||from.faces[0]==to.faces[0]{continue;}
         let [a,b]=[from.faces[0],to.faces[0]];
@@ -174,7 +175,7 @@ pub(crate) fn place(
         let origin=input.frame.to_world([0.;3]);
         let dir=geom::sub(input.frame.to_world(*direction),origin);
         use quiddity::kernel::measure;
-        if axis_location{
+        if axis_location||pattern_pitch{
             // Original kernel measurement certifies the plane-to-axis
             // semantics and direction before native PMI looks for witnesses.
             let Ok(measured)=measure::between(part,&[a],&[b])else{continue};
@@ -184,7 +185,7 @@ pub(crate) fn place(
         }else if ![a,b].iter().all(|&i|measure::plane(part,i).is_some()){continue;}
         let tolerance=match &r.tolerance{
             Tolerance::Untoleranced=>pmi::DimTolerance::None,
-            Tolerance::Basic=>pmi::DimTolerance::Basic,
+            Tolerance::Basic if !pattern_pitch=>pmi::DimTolerance::Basic,
             _=>continue,
         };
         let decimal=pmi::Decimal::parse(&r.nominal.to_string()).map_err(|e|format!("原版 PMI 数字转换失败：{e:?}"))?;
@@ -197,7 +198,7 @@ pub(crate) fn place(
         let mut dimension=pmi::Dimension::new(kind,tolerance);
         dimension.nominal=Some(pmi::Value::length(decimal,pmi::LengthUnit::Millimetre));
         if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
-        candidates.push((index,[a,b],dir,[input.frame.to_world(from.at),input.frame.to_world(to.at)],false,axis_location));
+        candidates.push((index,[a,b],dir,[input.frame.to_world(from.at),input.frame.to_world(to.at)],false,axis_location,pattern_pitch));
         model.dimensions.push(dimension);
     }
     // A native size feature owns its two actual plane anchors, never a
@@ -239,7 +240,7 @@ pub(crate) fn place(
         if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
         let stations=[binding.ends[0].station,binding.ends[1].station]
             .map(|station|input.frame.to_world(binding.hole.direction.map(|v|v*station)));
-        candidates.push((index,faces,dir,stations,true,false));
+        candidates.push((index,faces,dir,stations,true,false,false));
         model.dimensions.push(dimension);
     }
     let measured=if candidates.is_empty(){Vec::new()}else{presentation::linear::measurements_for_part(part,&model)};
@@ -250,7 +251,7 @@ pub(crate) fn place(
     let mut ladder=presentation::linear::Ladder::new(part.bounds());
     let mut layout=presentation::placement::Layout::new(part.bounds());
     for i in order{
-        let (index,faces,direction,stations,is_depth,axis_location)=candidates[i];
+        let (index,faces,direction,stations,is_depth,axis_location,pattern_pitch)=candidates[i];
         let r=&required[index];
         let Some(m)=&measured[i]else{result[index]=omitted(r,"native_measurement_unavailable");continue};
         // Cross-check against the independently published planner direction,
@@ -270,15 +271,19 @@ pub(crate) fn place(
                 result[index]=omitted(r,"native_depth_witnesses_not_on_selected_section");continue;
             }
         }
-        if axis_location{
-            let Some(axis)=quiddity::kernel::measure::axis(part,faces[1])else{continue};
-            // Reject the native witness fallback if it returned a wall point
-            // instead of the hole's actual centreline.
-            if geom::norm(geom::cross(geom::sub(m.feet[1],axis.point),axis.direction))>tol{
+        if axis_location||pattern_pitch{
+            let endpoints=if pattern_pitch{&[0usize,1][..]}else{&[1usize][..]};
+            if endpoints.iter().any(|&j|quiddity::kernel::measure::axis(part,faces[j]).is_none_or(|axis|
+                geom::norm(geom::cross(geom::sub(m.feet[j],axis.point),axis.direction))>tol)){
                 result[index]=omitted(r,"native_location_witness_not_on_bore_axis");continue;
             }
         }
-        let callout=presentation::dimension(&model.dimensions[i]);
+        let callout=if pattern_pitch{
+            let Some(intervals)=links[index]["native_pitch_binding"]["intervals"].as_u64()else{continue};
+            // The witness spans one actual adjacent interval, not the whole
+            // pattern. Native nominal notation plus explicit pattern scope.
+            presentation::label(&format!("{} PITCH ({intervals} INTERVALS)",presentation::dimension_text(&model.dimensions[i])))
+        }else{presentation::dimension(&model.dimensions[i])};
         let placed=ladder.draw(m,&callout);
         // Select a true-size orthographic view on the same side as the
         // original annotation plane, not a mirrored or foreshortened view.
@@ -295,14 +300,15 @@ pub(crate) fn place(
             if is_depth{result[index]["native_measured_mm"]=serde_json::json!(m.length());result[index]["witnesses_mm"]=serde_json::json!(m.feet);}
             continue
         };
-        if axis_location{
-            let Some(axis)=quiddity::kernel::measure::axis(part,faces[1])else{continue};
+        if axis_location||pattern_pitch{
+            let endpoints=if pattern_pitch{&[0usize,1][..]}else{&[1usize][..]};
             let camera_direction=view.camera().0;
-            if !quiddity::kernel::measure::parallel(axis.direction,camera_direction){
+            if endpoints.iter().any(|&j|quiddity::kernel::measure::axis(part,faces[j]).is_none_or(|axis|
+                !quiddity::kernel::measure::parallel(axis.direction,camera_direction))){
                 result[index]=omitted(r,"native_axis_location_not_end_on_view");continue;
             }
             let ray=quiddity::kernel::rays::RayCaster::for_faces(part,(0..part.faces.len()).collect());
-            if ray.any_hit(m.feet[1],camera_direction,tol,part.bounds().diagonal().max(1.)*2.)!=Some(false){
+            if endpoints.iter().any(|&j|ray.any_hit(m.feet[j],camera_direction,tol,part.bounds().diagonal().max(1.)*2.)!=Some(false)){
                 result[index]=omitted(r,"native_location_bore_axis_occluded");continue;
             }
         }
@@ -315,13 +321,17 @@ pub(crate) fn place(
         }
         layout.reserve(&placed.placed.lines);
         result[index]=serde_json::json!({
-            "requirement_id":r.id,"status":if is_depth{"native_depth_placed"}else if axis_location{"native_axis_location_placed"}else{"native_linear_placed"},"view":view.label(),
-            "nominal":r.nominal,"text":presentation::dimension_text(&model.dimensions[i]),
+            "requirement_id":r.id,"status":if is_depth{"native_depth_placed"}else if pattern_pitch{"native_pattern_pitch_placed"}else if axis_location{"native_axis_location_placed"}else{"native_linear_placed"},"view":view.label(),
+            "nominal":r.nominal,"text":if pattern_pitch{callout.notation()}else{presentation::dimension_text(&model.dimensions[i])},
             "face_topology_ids":faces.map(|f|brep.faces[f].id.0),
             "witness_face_topology_ids":if reverse&&!direct{[brep.faces[faces[1]].id.0,brep.faces[faces[0]].id.0]}else{faces.map(|f|brep.faces[f].id.0)},
             "witnesses_mm":m.feet,"dimension_ends_mm":placed.dimension,
             "annotation_normal":placed.placed.normal,"polylines_mm":polylines,
         });
+        if pattern_pitch{
+            result[index]["pattern_id"]=links[index]["native_pitch_binding"]["pattern_id"].clone();
+            result[index]["intervals"]=links[index]["native_pitch_binding"]["intervals"].clone();
+        }
         if is_depth{
             let binding=hole_size_binding(input,r).ok_or("原版深度绑定丢失")?;
             result[index]["stage_face_topology_ids"]=serde_json::json!(binding.stage.iter().map(|&f|brep.faces[f].id.0).collect::<Vec<_>>());
