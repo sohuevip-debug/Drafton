@@ -227,6 +227,14 @@ pub(crate) fn requirement_inventory(
             "point_source_mm":source_point(support.at)?,"projected":project_point(support.at)?,
             "tangent":tangent}))
     };
+    // Report visible evidence separately from geometric projection candidates.
+    // A visible boundary does not certify that the support point lies on it.
+    let visible_views=|binding:&serde_json::Value|->Vec<String>{
+        binding["projection_candidates"].as_array().into_iter().flatten()
+            .filter(|row|row["hidden"].as_bool()==Some(false))
+            .filter_map(|row|row["view"].as_str().map(str::to_owned))
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    };
     let mut requirement_links=Vec::with_capacity(required.len());
     for requirement in &required {
         use quiddity::dimensioning::Kind;
@@ -253,9 +261,16 @@ pub(crate) fn requirement_inventory(
             },
             _=>serde_json::Value::Null,
         };
+        let from_visible=visible_views(&links["from"]);
+        let to_visible=visible_views(&links["to"]);
+        let common_visible:Vec<_>=from_visible.iter().filter(|v|to_visible.contains(v)).collect();
+        let start=bind_faces(&requirement.start)?;
+        let start_visible=visible_views(&start);
         requirement_links.push(serde_json::json!({
             "requirement_id":requirement.id,"links":links,
-            "start":bind_faces(&requirement.start)?,
+            "start":start,"start_visible_views":start_visible,
+            "from_visible_views":from_visible,"to_visible_views":to_visible,
+            "common_visible_views":common_visible,
             "anchor_status":"candidate_only"
         }));
     }
