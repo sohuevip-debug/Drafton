@@ -872,6 +872,19 @@ struct ModelRecognizedFeature {
     feature: RecognizedFeature,
 }
 
+/// Relation indices are local to a single recognition publication, not global IDs.
+/// Never allow a malformed record to link into another definition or occurrence.
+fn rebase_feature_relations(feature: &mut RecognizedFeature, base: usize, count: usize) {
+    for relation in &mut feature.relations {
+        relation.related_feature_indices.retain(|index| *index < count && base.checked_add(*index).is_some());
+        for index in &mut relation.related_feature_indices {
+            *index += base;
+        }
+        relation.related_feature_indices.sort_unstable();
+        relation.related_feature_indices.dedup();
+    }
+}
+
 struct NativeHlrInput {
     solids: Vec<Solid>,
     shells: Vec<cadrum::Shell>,
@@ -2124,6 +2137,12 @@ impl MyCadApp {
                 return Ok(topology);
             }
         }
+        if let Some(item)=self.selected_feature_result.and_then(|i|self.feature_results.get(i)).filter(|item|item.model_index==model_index){
+            let mut candidates=self.geometry_topology_results.iter().filter(|t|t.model_index==model_index&&t.geometry_id==item.geometry_id);
+            if let Some(topology)=candidates.next(){
+                if candidates.next().is_none(){return Ok(topology);}
+            }
+        }
         let mut candidates=self.geometry_topology_results.iter().filter(|t|t.model_index==model_index);
         let topology=candidates.next().ok_or("当前构件尚无 B-Rep 识别结果；请先执行识别")?;
         if candidates.next().is_some(){return Err("请在右侧拓扑属性中选择具体几何体".into());}
@@ -3307,11 +3326,7 @@ impl MyCadApp {
                                 let feature_base = results.len();
                                 for feature in &recognition.features {
                                     let mut feature = feature.clone();
-                                    for relation in &mut feature.relations {
-                                        for related in &mut relation.related_feature_indices {
-                                            *related += feature_base;
-                                        }
-                                    }
+                                    rebase_feature_relations(&mut feature, feature_base, recognition.features.len());
                                     results.push(ModelRecognizedFeature {
                                         model_index,
                                         geometry_id: Some(geometry_id),
@@ -3462,12 +3477,9 @@ impl MyCadApp {
                                 topo_features = recognition.topo_features;
                                 summary = recognition.topology;
                                 graph.set_dihedrals(&recognition.edge_adjacencies, brep_aag::DihedralSource::Legacy);
+                                let feature_count = recognition.features.len();
                                 for feature in &mut recognition.features {
-                                    for relation in &mut feature.relations {
-                                        for related in &mut relation.related_feature_indices {
-                                            *related += results.len();
-                                        }
-                                    }
+                                    rebase_feature_relations(feature, results.len(), feature_count);
                                 }
                                 diagnostics.extend(recognition.diagnostics.iter().cloned());
                                 for feature in recognition.features {
@@ -4635,6 +4647,7 @@ impl MyCadApp {
                                         ui.horizontal_wrapped(|ui| {
                                             for related_index in relation.related_feature_indices.iter().take(8) {
                                                 let Some(related) = self.feature_results.get(*related_index) else { continue };
+                                                if related.model_index != item.model_index || related.geometry_id != item.geometry_id { continue; }
                                                 let related_label = legacy_quiddity::family_label(&related.feature.family);
                                                 if ui.small_button(format!("定位 {}", related_label)).clicked() {
                                                     selected_related_result = Some(*related_index);
