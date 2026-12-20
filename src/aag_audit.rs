@@ -177,8 +177,17 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
         match section {
             Ok((curves,contours)) if !curves.is_empty() && !contours.is_empty() => {
                 match crate::drawing_engine::preserve_native_curves(&curves,ProjectionView::Front) {
-                    Ok((published,_))=>json!({"status":"available","projection":stats(&curves),
-                        "contour_count":contours.len(),"native_publication_count":published.len()}),
+                    Ok((published,_))=> {
+                        let contour_count=contours.len();
+                        match crate::drawing_engine::prepare_section_contours(contours,1e-5) {
+                            Ok(cut)=>json!({"status":"available","projection":stats(&curves),
+                                "contour_count":contour_count,"native_publication_count":published.len(),
+                                "closed_loop_count":cut.closed_loops.len(),
+                                "hatch_certified":cut.hatch_refusal.is_none() && !cut.closed_loops.is_empty(),
+                                "hatch_refusal":cut.hatch_refusal}),
+                            Err(e)=>json!({"status":"failed","error":e}),
+                        }
+                    },
                     Err(e)=>json!({"status":"failed","error":e}),
                 }
             }
