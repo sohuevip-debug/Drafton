@@ -419,6 +419,24 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
                 !link["nominal_consistent_views"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str()==Some(view.label()))){
                 return Err("原版孔轴位置基准、测量点或孔壁身份不一致".into());
             }
+            if req["pattern"]=="first_member"{
+                let first=&binding["first_member"];
+                let members=first["members"].as_object().ok_or("原版直线阵列成员缺失")?;
+                let covers=req["covers"].as_array().ok_or("原版直线阵列覆盖缺失")?;
+                let feature=first["feature"].as_str().ok_or("原版首成员身份缺失")?;
+                if row["first_member"]!=*first||first["pattern_id"].as_str().is_none_or(str::is_empty)||
+                    first["pattern_record_id"].as_str().is_none_or(str::is_empty)||
+                    members.len()<2||members.len()!=covers.len()||
+                    covers.iter().filter_map(|v|v.as_str()).collect::<std::collections::BTreeSet<_>>().len()!=members.len()||
+                    covers.iter().any(|v|!v.as_str().is_some_and(|id|members.contains_key(id)))||
+                    members.values().filter_map(|v|v.as_str()).collect::<std::collections::BTreeSet<_>>().len()!=members.len()||
+                    members.values().any(|v|v.as_str().is_none_or(str::is_empty))||
+                    members.get(feature)!=Some(&binding["record_id"])||link["links"]["to_feature"].as_str()!=Some(feature){
+                    return Err("原版直线阵列首成员、覆盖或记录身份不一致".into());
+                }
+            }else if !req["pattern"].is_null()||!row["first_member"].is_null()||!binding["first_member"].is_null(){
+                return Err("非首成员尺寸携带阵列身份".into());
+            }
         }else if row["status"]=="native_depth_placed"{
             let link=&inventory["requirement_links"][index];
             let ends=&link["native_depth_end_binding"];
@@ -987,6 +1005,25 @@ mod tests {
         let mut stale=report.clone();
         stale["requirement_links"][0]["nominal_consistent_views"]=serde_json::json!([]);
         assert!(native_dimensions(&stale).is_err());
+    }
+    #[test]
+    fn native_line_pattern_first_member_is_not_a_group_centre(){
+        let view=ProjectionView::Top.label();
+        let first=serde_json::json!({"pattern_id":"pattern[a,b]","pattern_record_id":"hole_patterns/0",
+            "feature":"a","members":{"a":"holes/0","b":"holes/1"}});
+        let report=serde_json::json!({"required":[{"id":"axis/1","nominal":10.,"pattern":"first_member","covers":["a","b"]}],
+            "requirement_links":[{"requirement_id":"axis/1","links":{"to_feature":"a"},"nominal_consistent_views":[view],
+                "native_axis_location_binding":{"record_id":"holes/0","from":{"face_topology_ids":[1]},"to":{"face_topology_ids":[2]},"first_member":first.clone()}}],
+            "native_pmi_placed_count":1,"native_pmi_placement":[{"requirement_id":"axis/1","status":"native_axis_location_placed",
+                "view":view,"nominal":10.,"text":"10","face_topology_ids":[1,2],"witness_face_topology_ids":[1,2],
+                "first_member":first,"witnesses_mm":[[0.,0.,0.],[10.,0.,0.]],"polylines_mm":[[[0.,0.],[10.,0.]]]}]});
+        assert!(native_dimensions(&report).is_ok());
+        let mut wrong=report.clone();wrong["native_pmi_placement"][0]["first_member"]["feature"]=serde_json::json!("b");
+        assert!(native_dimensions(&wrong).is_err());
+        let mut wrong=report.clone();wrong["required"][0]["covers"]=serde_json::json!(["a","c"]);
+        assert!(native_dimensions(&wrong).is_err());
+        let mut wrong=report;wrong["required"][0]["pattern"]=serde_json::json!("centre");
+        assert!(native_dimensions(&wrong).is_err());
     }
     #[test]
     fn native_bolt_circle_is_one_virtual_diameter_not_three_bore_sizes(){

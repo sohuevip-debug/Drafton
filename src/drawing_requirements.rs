@@ -402,23 +402,51 @@ fn requirement_inventory_impl(
         if links["role"]=="bolt_circle.diameter"&&native_bolt_circle_binding.is_null(){native_group_members.clear();}
         // Native plane-to-axis location: the planner's carried face must be
         // that verified hole's original single bore cylinder, not a nearby one.
-        let native_axis_location=(||->Option<_>{
+        let native_axis_location_binding=(||->Option<_>{
+            use quiddity::dimensioning::{Arrangement,PatternRole};
             let Kind::Location{from,to,..}=&requirement.kind else{return None};
-            if records.complete==Some(false)||requirement.count!=1||requirement.pattern.is_some()||
+            if records.complete==Some(false)||requirement.count!=1||
                 !from.plane||to.plane||from.faces.len()!=1||to.faces.len()!=1||
-                from.tangent.is_some()||to.tangent.is_some()||requirement.covers.as_slice()!=[to.feature.clone()]{return None;}
-            let mut holes=input.holes.iter().filter(|h|h.support.feature==to.feature);
-            let h=holes.next()?;
-            if holes.next().is_some()||input.is_threaded(h)||h.stage.as_slice()!=to.faces.as_slice(){return None;}
-            let mut core=h.support.faces.clone();core.sort_unstable();
-            let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
-            let record=found.next()?;
-            if found.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
-            Some(record.id.as_str())
-        })();
-        let native_axis_location_binding=if let Some(id)=native_axis_location{
-            serde_json::json!({"record_id":id,"from":links["from"],"to":links["to"]})
-        }else{serde_json::Value::Null};
+                from.tangent.is_some()||to.tangent.is_some(){return None;}
+            let verified_hole=|feature:&str|{
+                let mut holes=input.holes.iter().filter(|h|h.support.feature==feature);
+                let h=holes.next()?;
+                if holes.next().is_some()||input.is_threaded(h){return None;}
+                let mut core=h.support.faces.clone();core.sort_unstable();
+                let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+                let record=found.next()?;
+                if found.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
+                Some((h,record.id.as_str()))
+            };
+            let (h,id)=verified_hole(&to.feature)?;
+            if h.stage.as_slice()!=to.faces.as_slice(){return None;}
+            let mut binding=serde_json::json!({"record_id":id,"from":links["from"],"to":links["to"]});
+            match &requirement.pattern{
+                None if requirement.covers.as_slice()==[to.feature.clone()]=>{},
+                Some(PatternRole::FirstMember)=>{
+                    // Quiddity already selected the first member. Never sort
+                    // positions or recompute the pattern's first station.
+                    let covered=requirement.covers.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+                    if covered.len()<2||covered.len()!=requirement.covers.len()||!covered.contains(to.feature.as_str()){return None;}
+                    let mut patterns=input.patterns.iter().filter(|p|matches!(&p.arrangement,Arrangement::Line)&&
+                        p.members.len()==covered.len()&&p.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()==covered);
+                    let pattern=patterns.next()?;
+                    if patterns.next().is_some(){return None;}
+                    let mut members=std::collections::BTreeMap::new();
+                    for feature in covered{let (_,record)=verified_hole(feature)?;members.insert(feature,record);}
+                    let ids=members.values().copied().collect::<std::collections::BTreeSet<_>>();
+                    if ids.len()!=members.len(){return None;}
+                    let mut patterns=records.records.iter().filter(|r|r.family=="hole_patterns"&&r.record_type=="LinearArray"&&
+                        r.members.len()==ids.len()&&r.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()==ids);
+                    let record=patterns.next()?;
+                    if patterns.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
+                    binding["first_member"]=serde_json::json!({"pattern_id":pattern.id(),"pattern_record_id":record.id,
+                        "feature":to.feature,"members":members});
+                },
+                _=>return None,
+            }
+            Some(binding)
+        })().unwrap_or(serde_json::Value::Null);
         // A native pitch names the actual adjacent member pair and all
         // covered members. Preserve those identities; never derive spacing
         // or membership from coordinates.

@@ -169,7 +169,7 @@ pub(crate) fn place(
         let Kind::Location{from,to,direction,..}= &r.kind else{continue};
         let axis_location=!links[index]["native_axis_location_binding"].is_null();
         let pattern_pitch=!links[index]["native_pitch_binding"].is_null();
-        if r.count!=1||(!pattern_pitch&&r.pattern.is_some())||(!from.plane&&!pattern_pitch)||(!to.plane&&!axis_location&&!pattern_pitch)||
+        if r.count!=1||(!pattern_pitch&&!axis_location&&r.pattern.is_some())||(!from.plane&&!pattern_pitch)||(!to.plane&&!axis_location&&!pattern_pitch)||
             from.tangent.is_some()||to.tangent.is_some()||from.faces.len()!=1||to.faces.len()!=1||
             from.feature==to.feature||from.faces[0]==to.faces[0]{continue;}
         let [a,b]=[from.faces[0],to.faces[0]];
@@ -332,6 +332,9 @@ pub(crate) fn place(
             "witnesses_mm":m.feet,"dimension_ends_mm":placed.dimension,
             "annotation_normal":placed.placed.normal,"polylines_mm":polylines,
         });
+        if axis_location&&!links[index]["native_axis_location_binding"]["first_member"].is_null(){
+            result[index]["first_member"]=links[index]["native_axis_location_binding"]["first_member"].clone();
+        }
         if pattern_pitch{
             result[index]["pattern_id"]=links[index]["native_pitch_binding"]["pattern_id"].clone();
             result[index]["intervals"]=links[index]["native_pitch_binding"]["intervals"].clone();
