@@ -14,6 +14,7 @@ mod topology;
 mod machining;
 mod drawing_engine;
 mod drawing_sheet;
+mod drawing_requirements;
 mod upstream_hlr;
 mod step_snapshot;
 mod step_upstream;
@@ -1941,7 +1942,7 @@ struct MyCadApp {
     drawing_options: SheetOptions,
     section_axis: usize,
     section_offset_mm: f64,
-    section_export_receiver: Option<mpsc::Receiver<Result<String,String>>>,
+    drawing_job_receiver: Option<mpsc::Receiver<Result<String,String>>>,
     theme: usize,
 }
 
@@ -2027,7 +2028,7 @@ impl MyCadApp {
             drawing_options: SheetOptions::default(),
             section_axis: 1,
             section_offset_mm: 0.0,
-            section_export_receiver: None,
+            drawing_job_receiver: None,
             theme: 0,
         };
         startup_log("GPU pipelines initialized; empty CAD workspace is ready.");
@@ -2128,7 +2129,7 @@ impl MyCadApp {
     }
 
     fn start_section_export(&mut self,ctx:&egui::Context) {
-        if self.section_export_receiver.is_some(){self.status="剖视图正在生成".into();return;}
+        if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
         let (model_index,geometry_id)=match self.selected_drawing_topology(){
             Ok(t)=>match t.geometry_id{Some(id)=>(t.model_index,id),None=>{self.status="几何身份不可用".into();return;}},
             Err(error)=>{self.status=error;return;}
@@ -2149,37 +2150,12 @@ impl MyCadApp {
         let Some(path)=rfd::FileDialog::new().add_filter("SVG 剖视图",&["svg"])
             .set_file_name(&format!("geometry_{}_section.svg",geometry_id.0)).save_file() else{return;};
         let (sender,receiver)=mpsc::channel();
-        self.section_export_receiver=Some(receiver);
+        self.drawing_job_receiver=Some(receiver);
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-haecceity-section".into()).spawn(move||{
             let result=(||->Result<String,String>{
-                let (curves,contours)=if let Some(document)=document {
-                    let geometry=document.geometries.get(&geometry_id).ok_or("几何定义不存在")?;
-                    let brep=match &geometry.data{
-                        cad_ir::GeometryData::BRep(brep)|cad_ir::GeometryData::Hybrid{brep,..}=>brep,
-                        _=>return Err("只有解析 B-Rep 支持原版剖切".into()),
-                    };
-                    if document.source.source_version.as_deref()==Some("STEP/XDE"){
-                        let source_path=document.source.source_path.as_deref().ok_or("STEP 源文件路径缺失")?;
-                        let mut engine=step_upstream::StepEngine::open(std::path::Path::new(source_path),true)?;
-                        let reference=step_upstream::document_reference(&document,geometry_id)?;
-                        let mapped=engine.map(brep,&reference)?;
-                        upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,axis.map(|v|v*offset),normal)?
-                    }else{
-                        let unit_scale=document.units.convert_length(1.0,UnitSystem::Millimeter)
-                            .filter(|s|s.is_finite()&&*s>0.).ok_or("长度单位未知，无法剖切")?;
-                        let frames=cad_ir::topology::BRepParameterFrames::from_document(&document,geometry_id)
-                            .map_err(|e|format!("B-Rep 参数帧无效：{e}"))?;
-                        upstream_hlr::project_section(brep,unit_scale,view,axis.map(|v|v*offset/unit_scale),normal,&frames)?
-                    }
-                }else{
-                    let solid=solid.ok_or("没有原生 STEP Solid")?;
-                    let source_path=source_path.ok_or("STEP 源文件路径缺失")?;
-                    let snapshot=step_snapshot::extract(&solid).map_err(|e|format!("B-Rep 快照失败：{e}"))?;
-                    let mut engine=step_upstream::StepEngine::open(&source_path,false)?;
-                    let mapped=engine.map(&snapshot.brep,&step_upstream::reference(&snapshot))?;
-                    upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,axis.map(|v|v*offset),normal)?
-                };
+                let (curves,contours)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
+                    |brep,part|upstream_hlr::project_part_section(brep,part,1.0,view,axis.map(|v|v*offset),normal))?;
                 if contours.is_empty(){return Err("原版 Haecceity 没有返回剖切轮廓；请调整局部坐标偏移".into());}
                 let contour_points=upstream_hlr::section_view_points(view,&contours)?;
                 let section=drawing_engine::prepare_section_contours(contour_points,DrawingTolerance::default().endpoint_mm)?;
@@ -2198,16 +2174,50 @@ impl MyCadApp {
         });
         match worker{
             Ok(_)=>self.status="正在调用 Haecceity 原版剖切…".into(),
-            Err(error)=>{self.section_export_receiver=None;self.status=format!("无法启动剖切线程：{error}");}
+            Err(error)=>{self.drawing_job_receiver=None;self.status=format!("无法启动剖切线程：{error}");}
         }
     }
 
-    fn poll_section_export(&mut self,ctx:&egui::Context){
-        let Some(receiver)=self.section_export_receiver.as_ref() else{return;};
+    fn start_dimension_requirement_export(&mut self,ctx:&egui::Context){
+        if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
+        let (model_index,geometry_id)=match self.selected_drawing_topology(){
+            Ok(t) if t.recognizer_failure_count==0=>match t.geometry_id{
+                Some(id)=>(t.model_index,id),None=>{self.status="几何身份不可用".into();return;}
+            },
+            Ok(_)=>{self.status="原版识别不完整，拒绝生成尺寸规划".into();return;},
+            Err(error)=>{self.status=error;return;}
+        };
+        let document=self.ir_document.clone();
+        let solid=self.models.get(model_index).and_then(|model|model.solid.clone());
+        let source_path=self.current_file.clone();
+        let Some(path)=rfd::FileDialog::new().add_filter("Quiddity 原版尺寸规划",&["json"])
+            .set_file_name(&format!("geometry_{}_dimensions.json",geometry_id.0)).save_file()else{return;};
+        let (sender,receiver)=mpsc::channel();
+        self.drawing_job_receiver=Some(receiver);
+        let ctx=ctx.clone();
+        let worker=thread::Builder::new().name("drafton-quiddity-dimension-plan".into()).spawn(move||{
+            let result=(||->Result<String,String>{
+                let (inventory,required,conveyed)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
+                    |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry_id))?;
+                let json=serde_json::to_vec_pretty(&inventory).map_err(|e|format!("序列化尺寸规划失败：{e}"))?;
+                std::fs::write(&path,json).map_err(|e|format!("写入尺寸规划失败：{e}"))?;
+                Ok(format!("Quiddity 原版尺寸规划已导出：{} 项要求 / {} 项已表达或延后：{}",required,conveyed,path.display()))
+            })();
+            let _=sender.send(result);
+            ctx.request_repaint();
+        });
+        match worker{
+            Ok(_)=>self.status="正在调用 Quiddity 原版尺寸规划…".into(),
+            Err(error)=>{self.drawing_job_receiver=None;self.status=format!("启动尺寸规划失败：{error}");}
+        }
+    }
+
+    fn poll_drawing_job(&mut self,ctx:&egui::Context){
+        let Some(receiver)=self.drawing_job_receiver.as_ref() else{return;};
         match receiver.try_recv(){
-            Ok(result)=>{self.section_export_receiver=None;self.status=result.unwrap_or_else(|error|format!("剖视失败：{error}"));self.log(self.status.clone());}
+            Ok(result)=>{self.drawing_job_receiver=None;self.status=result.unwrap_or_else(|error|format!("出图任务失败：{error}"));self.log(self.status.clone());}
             Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
-            Err(mpsc::TryRecvError::Disconnected)=>{self.section_export_receiver=None;self.status="剖切线程异常结束".into();}
+            Err(mpsc::TryRecvError::Disconnected)=>{self.drawing_job_receiver=None;self.status="出图任务线程异常结束".into();}
         }
     }
 
@@ -6136,7 +6146,7 @@ impl eframe::App for MyCadApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_step_load(ui.ctx());
         self.poll_feature_recognition(ui.ctx());
-        self.poll_section_export(ui.ctx());
+        self.poll_drawing_job(ui.ctx());
         self.capture_regression(ui.ctx());
         egui::Panel::top("ribbon").resizable(false).show(ui, |ui| {
             egui::Frame::new()
@@ -6470,6 +6480,10 @@ impl eframe::App for MyCadApp {
                                         popup.checkbox(&mut self.drawing_options.annotations,"原版识别关联标注候选");
                                         popup.checkbox(&mut self.drawing_options.centerlines,"中心线");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.annotation_text_mm,2.5..=7.0).text("字高 mm"));
+                                        popup.separator();
+                                        if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("导出原版尺寸规划 JSON")).on_hover_text("调用 Quiddity 原版要求规划，保留 Face/Edge 身份及已表达/延后项；不自动确定设计基准或公差").clicked(){
+                                            self.start_dimension_requirement_export(popup.ctx());popup.close();
+                                        }
                                     });
                                     ribbon_popup_group(ui, "剖视图", "◩", |popup| {
                                         popup.label("剖切面（几何局部坐标）");
@@ -6480,7 +6494,7 @@ impl eframe::App for MyCadApp {
                                         popup.checkbox(&mut self.drawing_options.hatch,"剖面线填充（仅闭环）");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.hatch_spacing_mm,1.0..=10.0).text("剖面线间距 mm"));
                                         popup.add(egui::Slider::new(&mut self.drawing_options.hatch_angle_deg,0.0..=180.0).text("剖面线角度 °"));
-                                        if popup.add_enabled(self.section_export_receiver.is_none(),egui::Button::new("生成并导出剖视图")).clicked(){
+                                        if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("生成并导出剖视图")).clicked(){
                                             self.start_section_export(popup.ctx());popup.close();
                                         }
                                     });

@@ -1,0 +1,101 @@
+//! Shared source-identity input for original drawing engines. No recognition,
+//! dimension planning or section geometry is implemented in this module.
+use std::path::Path;
+use cad_ir::{Document,GeometryId,GeometryData,UnitSystem};
+use cad_ir::topology::{BRepTopology,BRepParameterFrames};
+use quiddity::kernel::brep::Part;
+use crate::{legacy_quiddity,step_snapshot,step_upstream};
+
+/// Resolve the same original STEP Part as feature recognition, or adapt the
+/// certified neutral B-Rep for other formats. The callback sees mm coordinates
+/// and source topology IDs in the original kernel's ordered namespace.
+pub(crate) fn with_part<T>(
+    document:Option<&Document>,solid:Option<&cadrum::Solid>,source_path:Option<&Path>,
+    geometry_id:GeometryId,run:impl FnOnce(&BRepTopology,&Part)->Result<T,String>,
+)->Result<T,String>{
+    if let Some(document)=document{
+        let geometry=document.geometries.get(&geometry_id).ok_or("几何定义不存在")?;
+        let brep=match &geometry.data{
+            GeometryData::BRep(brep)|GeometryData::Hybrid{brep,..}=>brep,
+            _=>return Err("出图需要解析 B-Rep".into()),
+        };
+        if document.source.source_version.as_deref()==Some("STEP/XDE"){
+            let path=document.source.source_path.as_deref().ok_or("STEP 源文件路径缺失")?;
+            let mut engine=step_upstream::StepEngine::open(Path::new(path),true)?;
+            let reference=step_upstream::document_reference(document,geometry_id)?;
+            let mapped=engine.map(brep,&reference)?;
+            run(&mapped.brep,&mapped.part)
+        }else{
+            let scale=document.units.convert_length(1.0,UnitSystem::Millimeter)
+                .filter(|s|s.is_finite()&&*s>0.).ok_or("长度单位未知")?;
+            let frames=BRepParameterFrames::from_document(document,geometry_id).map_err(|e|format!("B-Rep 参数帧无效：{e}"))?;
+            let built=legacy_quiddity::build_haecceity_part_with_frames(brep,scale,&frames)?;
+            step_upstream::validate_ordered_domain(brep,&built.part)?;
+            run(brep,&built.part)
+        }
+    }else{
+        let solid=solid.ok_or("没有原生 STEP Solid")?;
+        let source_path=source_path.ok_or("STEP 源文件路径缺失")?;
+        let snapshot=step_snapshot::extract(solid).map_err(|e|format!("B-Rep 快照失败：{e}"))?;
+        let mut engine=step_upstream::StepEngine::open(source_path,false)?;
+        let mapped=engine.map(&snapshot.brep,&step_upstream::reference(&snapshot))?;
+        run(&mapped.brep,&mapped.part)
+    }
+}
+
+/// The native planner, including its own inferred frame and explicitly
+/// conveyed/deferred dimensions, is the authority. This is a draft requirement
+/// inventory, not a final manufacturable dimension/tolerance scheme.
+pub(crate) fn requirement_inventory(
+    brep:&BRepTopology,part:&Part,geometry_id:GeometryId,
+)->Result<(serde_json::Value,usize,usize),String>{
+    step_upstream::validate_ordered_domain(brep,part)?;
+    if part.solids.is_empty(){return Err("开放壳体不能作为加工尺寸规划输入".into());}
+    // Without a user-approved tolerance or datum, do not state an invented one.
+    let mut policy=quiddity::dimensioning::Policy::default();
+    policy.general_tolerance=false;
+    policy.references=true;
+    let input=quiddity::dimensioning::Input::from_recognition(part,Vec::new(),policy)?;
+    let (required,conveyed)=quiddity::dimensioning::plan(&input);
+    if required.iter().any(|r|!r.nominal.is_finite()||r.count==0){
+        return Err("Quiddity 原版尺寸规划返回无效数值或计数".into());
+    }
+    let faces:Vec<_>=brep.faces.iter().take(part.faces.len()).enumerate().map(|(index,face)|{
+        let source=part.face_source(index);
+        serde_json::json!({"index":index,"topology_id":face.id.0,
+            "step_entity":source.map(|s|s.entity),"step_instance":source.map(|s|s.instance)})
+    }).collect();
+    let edges:Vec<_>=brep.edges.iter().take(part.edges.len()).enumerate().map(|(index,edge)|{
+        let source=part.edge_source(index);
+        serde_json::json!({"index":index,"topology_id":edge.id.0,
+            "step_entity":source.map(|s|s.entity),"step_instance":source.map(|s|s.instance)})
+    }).collect();
+    let counts=(required.len(),conveyed.len());
+    let result=serde_json::json!({
+        "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
+        "geometry_id":geometry_id.0,"status":"draft_requirements_not_final_dimensions",
+        "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
+        "input":input,"required":required,"conveyed":conveyed,
+    });
+    // serde_json converts nonfinite floats to null; required nominals are
+    // checked above; optional null metadata is intentionally retained.
+    Ok((result,counts.0,counts.1))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn original_dimension_planner_retains_face_namespace(){
+        let solid=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::new(4.,6.,8.));
+        let snapshot=step_snapshot::extract(&solid).unwrap();
+        let built=legacy_quiddity::build_haecceity_part_with_frames(&snapshot.brep,1.,&snapshot.frames).unwrap();
+        let (report,required,conveyed)=requirement_inventory(&snapshot.brep,&built.part,GeometryId(1)).unwrap();
+        assert_eq!(report["faces"].as_array().unwrap().len(),built.part.faces.len());
+        assert_eq!(report["required"].as_array().unwrap().len(),required);
+        assert_eq!(report["conveyed"].as_array().unwrap().len(),conveyed);
+        for (index,face) in report["faces"].as_array().unwrap().iter().enumerate(){
+            assert_eq!(face["topology_id"].as_u64(),Some(snapshot.brep.faces[index].id.0));
+        }
+    }
+}

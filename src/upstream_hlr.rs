@@ -90,6 +90,7 @@ pub(crate) fn project_part_views(brep:&BRepTopology,part:&quiddity::kernel::brep
 
 /// The plane origin is expressed in source units, the normal is dimensionless.
 /// Contour points and projected exact intervals are in millimetres.
+#[allow(dead_code)] // Retained for neutral-adapter regression tests.
 pub(crate) fn project_section(brep:&BRepTopology,scale:f64,view:ProjectionView,
     origin:[f64;3],normal:[f64;3],frames:&BRepParameterFrames) -> Result<(Vec<BRepProjectedCurve>,Vec<Vec<[f64;3]>>),String> {
     let built=build_haecceity_part_with_frames(brep,scale,frames)?;
