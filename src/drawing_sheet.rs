@@ -219,6 +219,13 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
         if !b.valid(){return Err(format!("{} 无可绘制曲线",input.view.label()));}
         for a in input.annotations.iter().filter(|a|show_annotation(a,options)){
             if a.view!=input.view{return Err("标注与投影视图身份不一致".into());}
+            // Reject stale annotations before fitting or rendering the sheet.
+            // Typed identities distinguish an edge and face with the same ID.
+            let known=|source:ProjectionSource|input.drawing.curves.iter()
+                .any(|c|c.source==source||c.source_entities.contains(&source));
+            if !known(a.source)&&!a.related_sources.iter().copied().any(known){
+                return Err(format!("{} 标注没有当前投影来源",input.view.label()));
+            }
             if a.geometry.len()%2!=0{return Err("标注线段端点不完整".into());}
             b.include(mapped(input.view,a.anchor))?;
             for &p in &a.geometry{b.include(mapped(input.view,p))?;}
