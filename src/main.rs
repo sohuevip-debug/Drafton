@@ -13,6 +13,7 @@ use cad_ir::{Document, PropertyValue, UnitSystem};
 mod topology;
 mod machining;
 mod drawing_engine;
+mod drawing_sheet;
 mod upstream_hlr;
 mod step_snapshot;
 mod step_upstream;
@@ -25,7 +26,8 @@ use machining::legacy_quiddity;
 use legacy_quiddity::{
     BRepProjectedCurve, DrawingAnnotationCandidate, FeatureCategory, ProjectionSource, ProjectionView, RecognizedFeature,
 };
-use drawing_engine::{DrawingLineClass, DrawingSheet, DrawingTolerance, DrawingView};
+use drawing_engine::{DrawingLineClass, DrawingTolerance, DrawingView};
+use drawing_sheet::{Paper, SheetInput, SheetOptions, SheetScale};
 use cad_ir_consumer::{
     consume as consume_ir_document, ConsumedExactGeometry, ConsumedModelRef, ConsumedScene,
 };
@@ -1936,6 +1938,10 @@ struct MyCadApp {
     /// 关于弹窗（帮助页 → 关于）.
     show_about_dialog: bool,
     ribbon_tab: usize,
+    drawing_options: SheetOptions,
+    section_axis: usize,
+    section_offset_mm: f64,
+    section_export_receiver: Option<mpsc::Receiver<Result<String,String>>>,
     theme: usize,
 }
 
@@ -2018,6 +2024,10 @@ impl MyCadApp {
             show_help_dialog: false,
             show_about_dialog: false,
             ribbon_tab: 0,
+            drawing_options: SheetOptions::default(),
+            section_axis: 1,
+            section_offset_mm: 0.0,
+            section_export_receiver: None,
             theme: 0,
         };
         startup_log("GPU pipelines initialized; empty CAD workspace is ready.");
@@ -2075,86 +2085,125 @@ impl MyCadApp {
         }
     }
 
-    fn can_export_selected_drawing(&self) -> bool {
-        let Some(model_index) = self.selected_model else { return false };
-        if let Some((topology_index, _)) = self.selected_topology_entity {
-            if let Some(topology) = self.geometry_topology_results.get(topology_index) {
-                if topology.model_index == model_index {
-                    return topology.projection_views.len() == 4;
-                }
+    fn selected_drawing_topology(&self) -> Result<&ModelGeometryTopology,String> {
+        let model_index=self.selected_model.ok_or("请先在结构树选择一个构件")?;
+        if let Some((index,_))=self.selected_topology_entity {
+            if let Some(topology)=self.geometry_topology_results.get(index).filter(|t|t.model_index==model_index){
+                return Ok(topology);
             }
         }
-        let candidates: Vec<_> = self.geometry_topology_results.iter()
-            .filter(|topology| topology.model_index == model_index)
-            .collect();
-        candidates.len() == 1 && candidates[0].projection_views.len() == 4
+        let mut candidates=self.geometry_topology_results.iter().filter(|t|t.model_index==model_index);
+        let topology=candidates.next().ok_or("当前构件尚无 B-Rep 识别结果；请先执行识别")?;
+        if candidates.next().is_some(){return Err("请在右侧拓扑属性中选择具体几何体".into());}
+        Ok(topology)
     }
 
-    fn selected_drawing_sheet(&self) -> Result<(DrawingSheet, Option<cad_ir::GeometryId>), String> {
-        let model_index = self.selected_model
-            .ok_or_else(|| "请先在模型树或视口中选择一个构件。".to_string())?;
-        let selected_topology = self.selected_topology_entity
-            .map(|(index, _)| index)
-            .filter(|index| self.geometry_topology_results.get(*index)
-                .is_some_and(|topology| topology.model_index == model_index));
-        let candidates: Vec<_> = self.geometry_topology_results.iter()
-            .enumerate()
-            .filter(|(_, topology)| topology.model_index == model_index)
-            .collect();
-        let topology = if let Some(index) = selected_topology {
-            self.geometry_topology_results.get(index)
-                .ok_or_else(|| "当前选择的几何拓扑结果已失效，请重新选择构件。".to_string())?
-        } else if candidates.len() == 1 {
-            candidates[0].1
-        } else if candidates.is_empty() {
-            return Err("当前构件尚无 B-Rep 工程投影；请先完成拓扑识别。Mesh-only 几何不参与出图。".into());
-        } else {
-            return Err("当前构件包含多个几何体；请先在右侧拓扑属性中选择一个具体几何体，再出图。".into());
-        };
-
-        if topology.projection_views.len() != 4 {
-            return Err(format!(
-                "当前几何只有 {} 个工程视图；第一阶段要求主视、俯视、右视和等轴测全部生成。",
-                topology.projection_views.len()
-            ));
-        }
-        Ok((
-            DrawingSheet {
-                views: topology.projection_views.iter()
-                    .map(|projection| projection.drawing.clone())
-                    .collect(),
-            },
-            topology.geometry_id,
-        ))
+    fn can_export_selected_drawing(&self)->bool {
+        self.selected_drawing_topology().is_ok_and(|topology| {
+            let required=if self.drawing_options.isometric{&ProjectionView::ALL[..]}else{&ProjectionView::ORTHOGRAPHIC[..]};
+            required.iter().all(|kind|topology.projection_views.iter().any(|v|v.view==*kind&&!v.drawing.curves.is_empty()))
+        })
     }
 
     fn export_selected_drawing(&mut self) {
-        let (sheet, geometry_id) = match self.selected_drawing_sheet() {
-            Ok(result) => result,
-            Err(error) => {
-                self.status = error;
-                return;
-            }
-        };
-        let geometry_label = geometry_id.map_or_else(|| "selected".to_string(), |id| id.0.to_string());
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("SVG 工程图", &["svg"])
-            .set_file_name(&format!("geometry_{geometry_label}.svg"))
-            .save_file()
-        {
-            self.status = match sheet.to_svg(1600, 1100)
-                .and_then(|svg| std::fs::write(&path, svg)
-                    .map_err(|error| format!("写入 SVG 失败：{error}")))
-            {
-                Ok(()) => format!("四视图工程图已导出：{}", path.display()),
-                Err(error) => error,
+        let result=(||->Result<(String,String),String>{
+            let topology=self.selected_drawing_topology()?;
+            let title=self.models.get(topology.model_index).map_or("构件",|model|model.name.as_str());
+            let inputs:Vec<_>=topology.projection_views.iter().map(|projection|{
+                let backend=projection.drawing.diagnostics.messages.iter().find_map(|msg|
+                    msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
+                SheetInput{view:projection.view,drawing:&projection.drawing,annotations:&projection.annotations,backend}
+            }).collect();
+            let svg=drawing_sheet::export_svg(&inputs,&self.drawing_options,title,None)?;
+            Ok((svg,topology.geometry_id.map_or_else(||"selected".into(),|id|id.0.to_string())))
+        })();
+        let (svg,label)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
+        if let Some(path)=rfd::FileDialog::new().add_filter("SVG 工程图",&["svg"])
+            .set_file_name(&format!("geometry_{label}.svg")).save_file(){
+            self.status=match std::fs::write(&path,svg){
+                Ok(())=>format!("工程图已按当前图框、比例和标注样式导出：{}",path.display()),
+                Err(error)=>format!("写入 SVG 失败：{error}"),
             };
         }
     }
 
+    fn start_section_export(&mut self,ctx:&egui::Context) {
+        if self.section_export_receiver.is_some(){self.status="剖视图正在生成".into();return;}
+        let (model_index,geometry_id)=match self.selected_drawing_topology(){
+            Ok(t)=>match t.geometry_id{Some(id)=>(t.model_index,id),None=>{self.status="几何身份不可用".into();return;}},
+            Err(error)=>{self.status=error;return;}
+        };
+        if !self.section_offset_mm.is_finite(){self.status="剖切偏移必须是有限数值".into();return;}
+        let (view,normal)=match self.section_axis {
+            0=>(ProjectionView::Right,[1.,0.,0.]),1=>(ProjectionView::Front,[0.,1.,0.]),_=>(ProjectionView::Top,[0.,0.,1.]),
+        };
+        let offset=self.section_offset_mm;
+        let document=self.ir_document.clone();
+        let solid=self.models.get(model_index).and_then(|model|model.solid.clone());
+        let source_path=self.current_file.clone();
+        let title=self.models.get(model_index).map_or_else(||"构件".into(),|m|m.name.clone());
+        let options=self.drawing_options.clone();
+        let Some(path)=rfd::FileDialog::new().add_filter("SVG 剖视图",&["svg"])
+            .set_file_name(&format!("geometry_{}_section.svg",geometry_id.0)).save_file() else{return;};
+        let (sender,receiver)=mpsc::channel();
+        self.section_export_receiver=Some(receiver);
+        let ctx=ctx.clone();
+        let worker=thread::Builder::new().name("drafton-haecceity-section".into()).spawn(move||{
+            let result=(||->Result<String,String>{
+                let (curves,contours)=if let Some(document)=document {
+                    let geometry=document.geometries.get(&geometry_id).ok_or("几何定义不存在")?;
+                    let brep=match &geometry.data{
+                        cad_ir::GeometryData::BRep(brep)|cad_ir::GeometryData::Hybrid{brep,..}=>brep,
+                        _=>return Err("只有解析 B-Rep 支持原版剖切".into()),
+                    };
+                    if document.source.source_version.as_deref()==Some("STEP/XDE"){
+                        let source_path=document.source.source_path.as_deref().ok_or("STEP 源文件路径缺失")?;
+                        let mut engine=step_upstream::StepEngine::open(std::path::Path::new(source_path),true)?;
+                        let reference=step_upstream::document_reference(&document,geometry_id)?;
+                        let mapped=engine.map(brep,&reference)?;
+                        upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,normal.map(|v|v*offset),normal)?
+                    }else{
+                        let unit_scale=document.units.convert_length(1.0,UnitSystem::Millimeter)
+                            .filter(|s|s.is_finite()&&*s>0.).ok_or("长度单位未知，无法剖切")?;
+                        let frames=cad_ir::topology::BRepParameterFrames::from_document(&document,geometry_id)
+                            .map_err(|e|format!("B-Rep 参数帧无效：{e}"))?;
+                        upstream_hlr::project_section(brep,unit_scale,view,normal.map(|v|v*offset/unit_scale),normal,&frames)?
+                    }
+                }else{
+                    let solid=solid.ok_or("没有原生 STEP Solid")?;
+                    let source_path=source_path.ok_or("STEP 源文件路径缺失")?;
+                    let snapshot=step_snapshot::extract(&solid).map_err(|e|format!("B-Rep 快照失败：{e}"))?;
+                    let mut engine=step_upstream::StepEngine::open(&source_path,false)?;
+                    let mapped=engine.map(&snapshot.brep,&step_upstream::reference(&snapshot))?;
+                    upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,normal.map(|v|v*offset),normal)?
+                };
+                if contours.is_empty(){return Err("原版 Haecceity 没有返回剖切轮廓；请调整局部坐标偏移".into());}
+                let (curves,mut diagnostics)=drawing_engine::clean_curves(curves,view,DrawingTolerance::default())?;
+                diagnostics.messages.push(format!("HLR backend: Haecceity; section contours: {}",contours.len()));
+                let drawing=DrawingView{view:Some(view),curves,diagnostics,..Default::default()};
+                let input=[SheetInput{view,drawing:&drawing,annotations:&[],backend:"Haecceity"}];
+                let label=format!("剖视 A-A · 局部 {} = {:.3} mm",match view{ProjectionView::Right=>"X",ProjectionView::Front=>"Y",_=>"Z"},offset);
+                let svg=drawing_sheet::export_svg(&input,&options,&title,Some(&label))?;
+                std::fs::write(&path,svg).map_err(|e|format!("写入剖视图失败：{e}"))?;
+                Ok(format!("Haecceity 剖视图已导出（{} 条原版剖切轮廓）：{}",contours.len(),path.display()))
+            })();
+            let _=sender.send(result);
+            ctx.request_repaint();
+        });
+        match worker{
+            Ok(_)=>self.status="正在调用 Haecceity 原版剖切…".into(),
+            Err(error)=>{self.section_export_receiver=None;self.status=format!("无法启动剖切线程：{error}");}
+        }
+    }
 
-
-
+    fn poll_section_export(&mut self,ctx:&egui::Context){
+        let Some(receiver)=self.section_export_receiver.as_ref() else{return;};
+        match receiver.try_recv(){
+            Ok(result)=>{self.section_export_receiver=None;self.status=result.unwrap_or_else(|error|format!("剖视失败：{error}"));self.log(self.status.clone());}
+            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Disconnected)=>{self.section_export_receiver=None;self.status="剖切线程异常结束".into();}
+        }
+    }
 
     /// Extracts grid lines from loaded models whose name/class contains "Grid",
     /// using each model's world bounds as an axis line.
@@ -2824,6 +2873,7 @@ impl MyCadApp {
                                 supporting_evidence:Arc::new(Vec::new()),candidate_count:0,
                                 rejected_candidate_count:0,projection_views:Arc::new(Vec::new()),
                                 recognizer_failure_count:1,
+                                native_face_ids: Default::default(), native_edge_ids: Default::default(),
                             });
                         }
                         continue;
@@ -2915,6 +2965,7 @@ impl MyCadApp {
                                         supporting_evidence:Arc::new(Vec::new()),candidate_count:0,
                                         rejected_candidate_count:0,projection_views:Arc::new(Vec::new()),
                                         recognizer_failure_count:1,
+                                native_face_ids: Default::default(), native_edge_ids: Default::default(),
                                     });
                                 }
                                 continue;
@@ -6079,6 +6130,7 @@ impl eframe::App for MyCadApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_step_load(ui.ctx());
         self.poll_feature_recognition(ui.ctx());
+        self.poll_section_export(ui.ctx());
         self.capture_regression(ui.ctx());
         egui::Panel::top("ribbon").resizable(false).show(ui, |ui| {
             egui::Frame::new()
@@ -6375,28 +6427,65 @@ impl eframe::App for MyCadApp {
                                 4 => {
                                     ribbon_group(ui, "工程视图", |ui| {
                                         ui.horizontal(|ui| {
-                                            if ribbon_button(ui, "📐\n导出四视图", "将当前选中 B-Rep 几何导出为统一比例、正投影对齐的 SVG 工程图") {
+                                            if ribbon_button(ui, "📐\n导出工程图", "按当前图纸及标注参数导出 SVG") {
                                                 self.export_selected_drawing();
                                             }
-                                            let available = self.can_export_selected_drawing();
-                                            ui.label(egui::RichText::new(
-                                                if available { "主视 · 俯视 · 右视 · 等轴测" } else { "选择已识别的 B-Rep 几何后可出图" }
-                                            ).small().weak());
+                                            ui.label(egui::RichText::new(if self.can_export_selected_drawing(){
+                                                "投影就绪"
+                                            }else{"先选择已识别 B-Rep"}).small().weak());
                                         });
                                     });
                                     ui.separator();
-                                    let selected_count = self.selected_model.map_or(0, |model_index| {
-                                        self.geometry_topology_results.iter()
-                                            .filter(|topology| topology.model_index == model_index
-                                                && topology.projection_views.len() == 4)
-                                            .count()
+                                    ribbon_popup_group(ui, "图框", "▣", |popup| {
+                                        egui::ComboBox::from_id_salt("drawing_paper").selected_text(self.drawing_options.paper.label()).show_ui(popup,|ui|{
+                                            for paper in Paper::ALL{ui.selectable_value(&mut self.drawing_options.paper,paper,paper.label());}
+                                        });
+                                        popup.checkbox(&mut self.drawing_options.landscape,"横向（取消为纵向）");
+                                        popup.checkbox(&mut self.drawing_options.frame,"绘制图框");
+                                        popup.checkbox(&mut self.drawing_options.title_block,"绘制标题栏");
+                                        popup.label("图号");popup.text_edit_singleline(&mut self.drawing_options.drawing_number);
+                                        popup.label("制图人");popup.text_edit_singleline(&mut self.drawing_options.author);
                                     });
-                                    ribbon_popup_group(ui, "状态", "ℹ", |popup| {
-                                        popup.label(format!("当前构件可出图几何：{selected_count}"));
-                                        popup.separator();
-                                        popup.label(egui::RichText::new(
-                                            "第一阶段：精确 HLR、曲线清理、闭环分析、四视图 SVG。"
-                                        ).small());
+                                    ribbon_popup_group(ui, "布局/比例", "▥", |popup| {
+                                        popup.radio_value(&mut self.drawing_options.first_angle,true,"第一角法");
+                                        popup.radio_value(&mut self.drawing_options.first_angle,false,"第三角法");
+                                        popup.checkbox(&mut self.drawing_options.isometric,"等轴测视图");
+                                        egui::ComboBox::from_id_salt("drawing_scale").selected_text(self.drawing_options.scale.label()).show_ui(popup,|ui|{
+                                            for scale in SheetScale::ALL{ui.selectable_value(&mut self.drawing_options.scale,scale,scale.label());}
+                                        });
+                                    });
+                                    ribbon_popup_group(ui, "线型", "≋", |popup| {
+                                        popup.checkbox(&mut self.drawing_options.hidden,"隐藏线");
+                                        popup.checkbox(&mut self.drawing_options.smooth,"光顺边");
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.outline_mm,0.18..=1.0).text("粗线 mm"));
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.thin_mm,0.09..=0.5).text("细线 mm"));
+                                    });
+                                    ribbon_popup_group(ui, "标注样式", "↔", |popup| {
+                                        popup.checkbox(&mut self.drawing_options.annotations,"原版识别关联标注候选");
+                                        popup.checkbox(&mut self.drawing_options.centerlines,"中心线");
+                                        popup.add(egui::Slider::new(&mut self.drawing_options.annotation_text_mm,2.5..=7.0).text("字高 mm"));
+                                    });
+                                    ribbon_popup_group(ui, "剖视图", "◩", |popup| {
+                                        popup.label("剖切面（几何局部坐标）");
+                                        for (axis,label) in [(0,"X · 右视"),(1,"Y · 主视"),(2,"Z · 俯视")] {
+                                            popup.radio_value(&mut self.section_axis,axis,label);
+                                        }
+                                        popup.horizontal(|ui|{ui.label("偏移 mm");ui.add(egui::DragValue::new(&mut self.section_offset_mm).speed(0.5));});
+                                        if popup.add_enabled(self.section_export_receiver.is_none(),egui::Button::new("生成并导出剖视图")).clicked(){
+                                            self.start_section_export(popup.ctx());popup.close();
+                                        }
+                                    });
+                                    ribbon_popup_group(ui, "引擎/设置", "⚙", |popup| {
+                                        popup.label("默认：Haecceity 原版 HLR");
+                                        popup.checkbox(&mut self.drawing_options.allow_reference_backend,"允许 OCCT 备用结果导出");
+                                        if let Ok(topology)=self.selected_drawing_topology(){
+                                            for view in topology.projection_views.iter(){
+                                                for msg in view.drawing.diagnostics.messages.iter().filter(|s|s.starts_with("HLR backend: ")){
+                                                    popup.label(format!("{}：{}",view.view.label(),msg));
+                                                }
+                                            }
+                                        }
+                                        if popup.button("恢复出图默认设置").clicked(){self.drawing_options=SheetOptions::default();}
                                     });
                                 }
                                 5 => {

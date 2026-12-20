@@ -63,11 +63,13 @@ pub struct DrawingView {
     pub diagnostics: DrawingDiagnostics,
 }
 
+#[allow(dead_code)] // Legacy pixel-based SVG API retained for reference regression.
 #[derive(Clone, Debug, Default)]
 pub struct DrawingSheet {
     pub views: Vec<DrawingView>,
 }
 
+#[allow(dead_code)]
 impl DrawingSheet {
     /// Export a third-angle orthographic sheet with one shared drawing scale.
     /// Front/Top share their X origin and scale; Front/Right share their Z
