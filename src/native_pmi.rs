@@ -130,6 +130,9 @@ pub(crate) fn place(
         if links[index]["requirement_id"].as_str()!=Some(r.id.as_str()){
             return Err("尺寸规划关联 ID 不一致".into());
         }
+        if !links[index]["native_cone_binding"].is_null(){
+            result[index]=omitted(r,"native_cone_semantics_not_placed");continue;
+        }
         if section.is_some(){result[index]=omitted(r,"not_selected_for_section_pmi");continue;}
         let Kind::Location{from,to,direction,..}= &r.kind else{continue};
         if r.count!=1||r.pattern.is_some()||!from.plane||!to.plane||

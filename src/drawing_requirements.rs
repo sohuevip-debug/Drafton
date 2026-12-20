@@ -93,6 +93,38 @@ pub(crate) fn section_requirement_inventory(
     requirement_inventory_impl(brep,part,geometry_id,Some(section))
 }
 
+/// Bind a planner cone quantity to its original nested recognition payload.
+/// The parent hole's defining faces intentionally exclude its mouth treatments.
+fn native_cone_payload<'a>(
+    record:&'a quiddity::recognition::Record,role:&str,stage:&[usize],nominal:f64,
+)->Option<(&'a serde_json::Value,Vec<usize>,&'static str)>{
+    use quiddity::recognition::EvidenceStatus;
+    if record.family!="holes"||record.is_refusal()||record.evidence_status!=EvidenceStatus::Verified||
+        !nominal.is_finite()||nominal<=0.{return None;}
+    let (payloads,key,semantic)=match role{
+        "countersink.diameter"=>(vec![record.parameters.get("csink")?],"major_diameter","major_rim_diameter_mm"),
+        "countersink.angle"=>(vec![record.parameters.get("csink")?],"included_angle","included_cone_angle_deg"),
+        "mouth_chamfer.size"|"far_mouth_chamfer.size"=>(record.parameters.get("mouth_chamfers")?.as_array()?.iter().collect(),"size","radial_setback_mm"),
+        "mouth_chamfer.angle"|"far_mouth_chamfer.angle"=>(record.parameters.get("mouth_chamfers")?.as_array()?.iter().collect(),"angle","angle_to_exterior_plane_deg"),
+        _=>return None,
+    };
+    let stage_set:std::collections::BTreeSet<_>=stage.iter().copied().collect();
+    if stage_set.len()!=stage.len() || (!role.starts_with("countersink.")&&stage.is_empty()){return None;}
+    let mut matched=Vec::new();
+    for payload in payloads{
+        let Some(value)=payload.get(key).and_then(serde_json::Value::as_f64)else{continue};
+        if !value.is_finite()||(value-nominal).abs()>1e-7_f64.max(nominal.abs()*1e-9){continue;}
+        let Some(raw)=payload.get("faces").and_then(serde_json::Value::as_array)else{continue};
+        let Some(faces)=raw.iter().map(|f|usize::try_from(f.as_u64()?).ok()).collect::<Option<Vec<_>>>()else{continue};
+        let face_set:std::collections::BTreeSet<_>=faces.iter().copied().collect();
+        if face_set.is_empty()||face_set.len()!=faces.len()||(!stage.is_empty()&&face_set!=stage_set){continue;}
+        // Multiple patches (including equivalent seats on opposite mouths)
+        // retain original identities. No choice of a presentation rim here.
+        matched.push((payload,faces,semantic));
+    }
+    if matched.len()==1{matched.pop()}else{None}
+}
+
 fn requirement_inventory_impl(
     brep:&BRepTopology,part:&Part,geometry_id:GeometryId,section:Option<&crate::native_pmi::SectionContext<'_>>,
 )->Result<(serde_json::Value,usize,usize),String>{
@@ -102,7 +134,11 @@ fn requirement_inventory_impl(
     let mut policy=quiddity::dimensioning::Policy::default();
     policy.general_tolerance=false;
     policy.references=true;
-    let input=quiddity::dimensioning::Input::from_recognition(part,Vec::new(),policy)?;
+    // Reuse the same original recogniser result for native face accounting
+    // and the nested cone payloads; do not invoke a separate recogniser.
+    let recognition=quiddity::correspondence::recognise(part);
+    let input=quiddity::dimensioning::Input::from_recognition_with(part,&recognition,Vec::new(),policy)?;
+    let records=quiddity::recognition::document(&recognition,part.faces.len());
     let (required,conveyed)=quiddity::dimensioning::plan(&input);
     // Native PartFrame is the authority for planner-local -> source-part mm.
     let source_point=|point:[f64;3]|->Result<[f64;3],String>{
@@ -325,6 +361,40 @@ fn requirement_inventory_impl(
                 Some(faces)=>bind_faces(faces)?,None=>serde_json::Value::Null,
             },
         };
+        // Nested cone quantities must be bound from the original record, not
+        // from a nearby cylinder, and are kept distinct from linear PMI.
+        let native_cone_binding=(||->Option<_>{
+            use quiddity::dimensioning::SizeKind;
+            let Kind::Size{feature,role,kind,..}=&requirement.kind else{return None};
+            let expected=match role.as_str(){
+                "countersink.diameter"=>SizeKind::Diameter,
+                "countersink.angle"|"mouth_chamfer.angle"|"far_mouth_chamfer.angle"=>SizeKind::Angle,
+                "mouth_chamfer.size"|"far_mouth_chamfer.size"=>SizeKind::Length,
+                _=>return None,
+            };
+            if *kind!=expected||requirement.count!=1||requirement.pattern.is_some()||
+                requirement.covers.iter().any(|id|id!=feature)||records.complete==Some(false){return None;}
+            let mut holes=input.holes.iter().filter(|h|&h.support.feature==feature);
+            let hole=holes.next()?;
+            if holes.next().is_some()||input.is_threaded(hole){return None;}
+            let mut details=hole.details.iter().filter(|s|&s.role==role&&s.kind==expected);
+            let detail=details.next()?;
+            if details.next().is_some()||!detail.nominal.is_finite()||
+                (detail.nominal-requirement.nominal).abs()>1e-7_f64.max(requirement.nominal.abs()*1e-9){return None;}
+            let mut core=hole.support.faces.clone();
+            core.sort_unstable();
+            let mut matches=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+            let record=matches.next()?;
+            if matches.next().is_some(){return None;}
+            let (payload,faces,semantic)=native_cone_payload(record,role,&detail.stage,requirement.nominal)?;
+            if !faces.iter().all(|&i|part.faces.get(i).is_some_and(|f|
+                matches!(&f.surface,quiddity::kernel::geom::Surface::Cone{..}))){return None;}
+            Some((record.id.as_str(),payload,faces,semantic))
+        })();
+        let native_cone_binding=if let Some((record,payload,faces,semantic))=native_cone_binding{
+            serde_json::json!({"record_id":record,"native_payload":payload,"quantity":semantic,
+                "binding":bind_faces(&faces)?,"presentation_status":"native_cone_semantics_not_placed"})
+        }else{serde_json::Value::Null};
         let native_stage_visible_views=visible_views(&stage_binding);
         let mut native_depth_visible_views=Vec::new();
         let mut native_depth_end_binding=serde_json::Value::Null;
@@ -421,6 +491,7 @@ fn requirement_inventory_impl(
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "native_stage_binding":stage_binding,"native_stage_visible_views":native_stage_visible_views,
+            "native_cone_binding":native_cone_binding,
             "native_depth_end_binding":native_depth_end_binding,"native_depth_visible_views":native_depth_visible_views,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
@@ -465,6 +536,25 @@ fn requirement_inventory_impl(
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn nested_native_cones_keep_quantity_and_face_identity(){
+        use quiddity::recognition::{Record,EvidenceStatus};
+        let mut record=Record::new("holes/0".into(),"holes".into(),"HoleRecord".into(),vec![1],
+            serde_json::json!({"csink":{"major_diameter":12.,"included_angle":90.,"faces":[3,4]},
+                "mouth_chamfers":[{"size":0.5,"angle":45.,"faces":[5]},{"size":0.5,"angle":45.,"faces":[6]}]})
+                .as_object().unwrap().clone());
+        assert!(native_cone_payload(&record,"countersink.angle",&[],90.).is_none());
+        record.evidence_status=EvidenceStatus::Verified;
+        let (_,faces,semantic)=native_cone_payload(&record,"countersink.angle",&[],90.).unwrap();
+        assert_eq!(faces,vec![3,4]);
+        assert_eq!(semantic,"included_cone_angle_deg");
+        assert!(native_cone_payload(&record,"countersink.angle",&[],45.).is_none());
+        let (_,faces,semantic)=native_cone_payload(&record,"far_mouth_chamfer.angle",&[6],45.).unwrap();
+        assert_eq!(faces,vec![6]);
+        assert_eq!(semantic,"angle_to_exterior_plane_deg");
+        assert!(native_cone_payload(&record,"mouth_chamfer.size",&[],0.5).is_none());
+        assert!(native_cone_payload(&record,"mouth_chamfer.size",&[1],0.5).is_none());
+    }
     #[test]
     fn cached_projection_must_match_native_plan(){
         let a=serde_json::json!({"view":"front","topology_id":1,"points_mm":[[0,0],[1,0]]});
