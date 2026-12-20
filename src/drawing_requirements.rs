@@ -550,12 +550,32 @@ fn requirement_inventory_impl(
         let status=link["candidate_status"].as_str().ok_or("尺寸候选状态缺失")?;
         *candidate_status_counts.entry(status.to_owned()).or_default()+=1;
     }
+    // Distinguish a requirement the original planner deferred by design from
+    // a requirement it established but the adapter cannot yet place.
+    let mut deferred_bindings=Vec::new();
+    for deferred in &input.deferred{
+        deferred_bindings.push(serde_json::json!({"id":deferred.id,"family":deferred.family,
+            "reason":deferred.reason,"binding":bind_faces(&deferred.faces)?}));
+    }
     let native_placement=crate::native_pmi::place(brep,part,&input,&required,&requirement_links,section)?;
     let section_context=if let Some(sec)=section{
         serde_json::json!({"view":sec.view.label(),"origin_mm":sec.origin,"normal":sec.normal,
             "cut_face_topology_ids":sec.cut_face_ids()})
     }else{serde_json::Value::Null};
     let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"))).count();
+    let mut placement_status_counts=std::collections::BTreeMap::<String,usize>::new();
+    let mut unplaced_reason_counts=std::collections::BTreeMap::<String,usize>::new();
+    for row in &native_placement{
+        let status=row["status"].as_str().ok_or("原版 PMI 布局状态缺失")?;
+        *placement_status_counts.entry(status.into()).or_default()+=1;
+        if status=="unplaced"{
+            let reason=row["reason"].as_str().filter(|s|!s.is_empty()).ok_or("未放置 PMI 缺少原因")?;
+            *unplaced_reason_counts.entry(reason.into()).or_default()+=1;
+        }
+    }
+    if placed_count+unplaced_reason_counts.values().sum::<usize>()!=required.len(){
+        return Err("原版 PMI 放置与拒绝计数不一致".into());
+    }
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
@@ -565,6 +585,8 @@ fn requirement_inventory_impl(
         "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":if placed_count>0{"native_partial"}else{"not_resolved"},
         "native_pmi_placement":native_placement,"native_pmi_placed_count":placed_count,"section_context":section_context,
         "candidate_status_counts":candidate_status_counts,
+        "native_pmi_status_counts":placement_status_counts,"native_pmi_unplaced_reason_counts":unplaced_reason_counts,
+        "native_deferred_face_bindings":deferred_bindings,
         "unresolved_size_count":unresolved_size_count,"ambiguous_size_count":ambiguous_size_count,
     });
     // serde_json converts nonfinite floats to null; required nominals are
@@ -637,12 +659,14 @@ mod tests{
         }
         let placement=report["native_pmi_placement"].as_array().unwrap();
         assert_eq!(placement.len(),required);
-        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"))).count();
+        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"))).count();
         assert_eq!(report["native_pmi_placed_count"].as_u64(),Some(placed as u64));
+        assert_eq!(report["native_pmi_status_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),required as u64);
+        assert_eq!(report["native_pmi_unplaced_reason_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),(required-placed) as u64);
         assert!(placed>0,"cube must have at least one original PMI linear placement: {placement:?}");
         for (row,req) in placement.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(row["requirement_id"],req["id"]);
-            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed")){
+            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed")){
                 assert_eq!(row["nominal"],req["nominal"]);
                 assert!(row["polylines_mm"].as_array().is_some_and(|v|!v.is_empty()));
                 for face in row["face_topology_ids"].as_array().unwrap(){

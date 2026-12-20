@@ -304,3 +304,30 @@ plane must match the selected view. Unresolved cases stay unplaced. SVG
 publication independently checks cut identities and refuses section-bound
 annotations on ordinary sheets. No new section, recognition, or sizing
 algorithm is implemented.
+
+
+### Phase 3: native counted bore PMI and plane-to-bore-axis locations
+
+For counted `bore.diameter` requirements use only the planner's `covers`,
+`count`, and (when present) original `Pattern::pmi_feature`. Equivalent
+unpatterned holes use Haecceity's MultipleElements group, not an independent
+grouping rule. Each member must have an exact verified recognition record
+and a nonempty, disjoint bore stage. Counted drilling spans whose count
+differs from the number of records are not flattened into a false group.
+Every member's native mouth site must be visible in the same end-on
+orthographic view; `dimension_in` generates the repeated-feature notation.
+SVG publication rechecks all member and site identities.
+
+A single verified bore's location from an original planar reference can
+lower to native PMI when both anchor faces are explicit. Haecceity
+`measure::between` checks the plane-to-axis quantity and direction, and the
+native linear ladder draws the actual centreline witness, not a wall point.
+The end-on view and ray visibility must agree; grouped, tangent or ambiguous
+location claims stay unplaced. This does not implement new feature recognition.
+
+Nested countersinks and mouth chamfers retain the original cone records and
+distinct major-diameter, included-angle, radial-setback and surface-angle
+quantities; they are not rendered as ambiguous generic size callouts yet.
+The report publishes exact native deferred face bindings and counts by
+placement state and refusal reason. These counts are adapter coverage,
+not independent feature-recognition accuracy or drawing completeness.
