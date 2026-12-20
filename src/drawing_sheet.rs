@@ -508,7 +508,8 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
                 let cut=serde_json::from_value::<std::collections::BTreeSet<u64>>(inventory["section_context"]["cut_face_topology_ids"].clone()).map_err(|e|format!("剖切来源无效：{e}"))?;
                 if !cut.contains(&a)||!cut.contains(&b)||cut.is_disjoint(&stage){return Err("剖视 PMI 起止面或孔壁未被原版切中".into());}
             }
-            if face_ids!=[a,b]||stage.is_empty()||stage!=placed_stage||row["role"]!=link["links"]["role"]||link["requirement_id"].as_str()!=Some(id){
+            if face_ids!=[a,b]||stage.is_empty()||stage!=placed_stage||row["role"]!=link["links"]["role"]||link["requirement_id"].as_str()!=Some(id)||
+                row["record_id"].as_str().is_none_or(str::is_empty)||row["record_id"]!=link["native_stage_binding"]["record_id"]{
                 return Err("原版深度起止面或阶段身份不一致".into());
             }
         }else if row["status"]=="native_group_diameter_placed"||row["status"]=="native_bolt_circle_placed"{
@@ -554,6 +555,8 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
             let link=&inventory["requirement_links"][index];
             let expected=serde_json::from_value::<std::collections::BTreeSet<u64>>(link["native_stage_binding"]["face_topology_ids"].clone())
                 .map_err(|e|format!("原版孔径阶段面引用缺失：{e}"))?;
+            if row["placement_family"]=="hole"&&(row["record_id"].as_str().is_none_or(str::is_empty)||
+                row["record_id"]!=link["native_stage_binding"]["record_id"]){return Err("原版孔径识别记录身份不一致".into());}
             if link["requirement_id"].as_str()!=Some(id)||row["role"]!=link["links"]["role"]||
                 expected!=actual||!row["site_face_topology_id"].as_u64().is_some_and(|f|actual.contains(&f)){
 
@@ -1021,10 +1024,10 @@ mod tests {
     #[test]
     fn single_bore_pmi_keeps_one_face_and_original_notation(){
         let report=serde_json::json!({"required":[{"id":"bore/1","nominal":8.}],
-            "requirement_links":[{"requirement_id":"bore/1","links":{"role":"bore.diameter"},"native_stage_binding":{"face_topology_ids":[7]}}],
+            "requirement_links":[{"requirement_id":"bore/1","links":{"role":"bore.diameter"},"native_stage_binding":{"face_topology_ids":[7],"record_id":"holes/0"}}],
             "native_pmi_placed_count":1,"native_pmi_placement":[
                 {"requirement_id":"bore/1","status":"native_diameter_placed","view":ProjectionView::Top.label(),
-                "nominal":8.,"text":"⌀8","role":"bore.diameter","face_topology_ids":[7],"site_face_topology_id":7,"polylines_mm":[[[0.,0.],[1.,1.]]]}
+                "nominal":8.,"text":"⌀8","role":"bore.diameter","placement_family":"hole","record_id":"holes/0","face_topology_ids":[7],"site_face_topology_id":7,"polylines_mm":[[[0.,0.],[1.,1.]]]}
             ]});
         let native=native_dimensions(&report).unwrap();
         assert_eq!(native[0].face_ids,vec![7]);
@@ -1032,6 +1035,8 @@ mod tests {
         let mut bad=report.clone();
         bad["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([7,8]);
         assert!(native_dimensions(&bad).is_err());
+        let mut stale=report.clone();stale["native_pmi_placement"][0]["record_id"]=serde_json::json!("holes/1");
+        assert!(native_dimensions(&stale).is_err());
         let mut split=report.clone();
         split["requirement_links"][0]["native_stage_binding"]["face_topology_ids"]=serde_json::json!([7,8]);
         split["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([8,7]);
@@ -1182,17 +1187,19 @@ mod tests {
         let report=serde_json::json!({
             "required":[{"id":"counterbore/depth","nominal":5.}],
             "requirement_links":[{"requirement_id":"counterbore/depth","links":{"role":"counterbore.depth"},
-                "native_stage_binding":{"face_topology_ids":[30,31]},
+                "native_stage_binding":{"face_topology_ids":[30,31],"record_id":"holes/0"},
                 "native_depth_end_binding":{"from":{"face_topology_ids":[11]},"to":{"face_topology_ids":[12]}}}],
             "native_pmi_placed_count":1,"native_pmi_placement":[
                 {"requirement_id":"counterbore/depth","status":"native_depth_placed","view":ProjectionView::Front.label(),
                 "nominal":5.,"text":"5","role":"counterbore.depth","face_topology_ids":[11,12],
-                "stage_face_topology_ids":[31,30],"polylines_mm":[[[0.,0.],[5.,0.]]]}
+                "stage_face_topology_ids":[31,30],"record_id":"holes/0","polylines_mm":[[[0.,0.],[5.,0.]]]}
             ]});
         assert!(native_dimensions(&report).is_ok());
         let mut stale=report.clone();
         stale["native_pmi_placement"][0]["stage_face_topology_ids"]=serde_json::json!([40]);
         assert!(native_dimensions(&stale).is_err());
+        let mut missing=report.clone();missing["native_pmi_placement"][0]["record_id"]=serde_json::Value::Null;
+        assert!(native_dimensions(&missing).is_err());
         let mut swapped=report;
         swapped["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([12,11]);
         assert!(native_dimensions(&swapped).is_err());
@@ -1220,12 +1227,12 @@ mod tests {
             "required":[{"id":"depth","nominal":5.}],
             "section_context":{"view":ProjectionView::Front.label(),"cut_face_topology_ids":[11,12,31]},
             "requirement_links":[{"requirement_id":"depth","links":{"role":"bore.depth"},
-                "native_stage_binding":{"face_topology_ids":[30,31]},
+                "native_stage_binding":{"face_topology_ids":[30,31],"record_id":"holes/0"},
                 "native_depth_end_binding":{"from":{"face_topology_ids":[11]},"to":{"face_topology_ids":[12]}}}],
             "native_pmi_placed_count":1,"native_pmi_placement":[
                 {"requirement_id":"depth","status":"native_depth_placed","view":ProjectionView::Front.label(),
                 "section_bound":true,"nominal":5.,"text":"5","role":"bore.depth","face_topology_ids":[11,12],
-                "stage_face_topology_ids":[31,30],"polylines_mm":[[[0.,0.],[5.,0.]]]}
+                "stage_face_topology_ids":[31,30],"record_id":"holes/0","polylines_mm":[[[0.,0.],[5.,0.]]]}
             ]});
         let native=native_dimensions(&report).unwrap();
         assert!(native[0].section_only);

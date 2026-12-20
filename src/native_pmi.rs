@@ -210,6 +210,9 @@ pub(crate) fn place(
     for (index,r) in required.iter().enumerate(){
         let Some(binding)=hole_size_binding(input,r)else{continue};
         let Some(faces)=depth_face_indices(&binding,r)else{continue};
+        if links[index]["native_stage_binding"]["record_id"].as_str().is_none_or(str::is_empty){
+            result[index]=omitted(r,"native_hole_record_not_verified");continue;
+        }
         if faces.iter().chain(binding.stage.iter()).any(|&f|f>=part.faces.len()||f>=brep.faces.len()){
             return Err("原版深度面索引越界".into());
         }
@@ -346,6 +349,7 @@ pub(crate) fn place(
                 result[index]["axis_direction"]=serde_json::json!(axis.direction);
                 result[index]["axis_radius_mm"]=serde_json::json!(axis.radius);
             }
+            result[index]["record_id"]=links[index]["native_stage_binding"]["record_id"].clone();
             result[index]["stage_face_topology_ids"]=serde_json::json!(binding.stage.iter().map(|&f|brep.faces[f].id.0).collect::<Vec<_>>());
             if section.is_some(){result[index]["section_bound"]=serde_json::json!(true);}
             if let Kind::Size{role,..}=&r.kind{result[index]["role"]=serde_json::json!(role);}
@@ -379,6 +383,9 @@ fn place_bore_diameters(
             (None,Some(faces))=>(faces,true),
             _=>continue,
         };
+        if !is_shaft&&links[index]["native_stage_binding"]["record_id"].as_str().is_none_or(str::is_empty){
+            result[index]=omitted(r,"native_hole_record_not_verified");continue;
+        }
         if faces.iter().any(|&f|f>=part.faces.len()||f>=brep.faces.len()){
             return Err("原版直径面索引越界".into());
         }
@@ -457,6 +464,7 @@ fn place_bore_diameters(
             "nominal":r.nominal,"text":presentation::dimension_text(&dimension),
             "face_topology_ids":faces.iter().map(|&f|brep.faces[f].id.0).collect::<Vec<_>>(),
             "role":role,"placement_family":if is_shaft{"turned"}else{"hole"},
+            "record_id":links[index]["native_stage_binding"]["record_id"].clone(),
             "site_face_topology_id":brep.faces[site_face].id.0,"site_mm":point,
             "mouth_face_topology_id":if is_shaft{None}else{Some(brep.faces[site_face].id.0)},
             "axis_point_mm":axis.point,"axis_direction":axis.direction,"axis_radius_mm":axis.radius,

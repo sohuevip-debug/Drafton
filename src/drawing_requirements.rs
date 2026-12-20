@@ -484,7 +484,17 @@ fn requirement_inventory_impl(
                 "from":links["from"],"to":links["to"],"from_feature":links["from_feature"],"to_feature":links["to_feature"]})
         }else{serde_json::Value::Null};
         let stage_binding=match crate::native_pmi::hole_size_binding(&input,requirement){
-            Some(binding)=>bind_faces(binding.stage)?,
+            Some(binding)=>{
+                let mut core=binding.hole.support.faces.clone();core.sort_unstable();
+                let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+                if let Some(record)=found.next().filter(|r|!r.is_refusal()&&r.evidence_status==quiddity::recognition::EvidenceStatus::Verified){
+                    if found.next().is_none(){
+                        let mut bound=bind_faces(binding.stage)?;
+                        bound["record_id"]=serde_json::json!(record.id);
+                        bound
+                    }else{serde_json::Value::Null}
+                }else{serde_json::Value::Null}
+            },
             None=>match crate::native_pmi::turned_diameter_binding(&input,requirement){
                 Some(faces)=>bind_faces(faces)?,None=>serde_json::Value::Null,
             },
