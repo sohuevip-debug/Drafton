@@ -137,3 +137,9 @@ original deserialised HolePattern variants. They do not classify geometry or
 create occurrences. An external cone segment is not automatically a shaft
 feature. Full recognition-only families still require explicit source-ID and
 membership mapping before they can be added to the Evidence-based GUI.
+
+Native member indices are retained in accepted feature records and also
+included in the headless inventory. The exact source-member order and each
+forward/backward mapped relation are audited before claiming Evidence parity.
+An unknown member-bearing family, missing member or altered order is not
+silently published as a complete combination.

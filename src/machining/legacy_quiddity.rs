@@ -460,6 +460,8 @@ pub struct RecognizedFeature {
     /// Edges separating the recognised treatment face set from its support geometry.
     pub boundary_edges: Vec<TopologyId>,
     pub boundary_chains: Vec<TransitionBoundaryChain>,
+    /// Original document-position member indices, in native member order.
+    pub native_member_evidence_indices: Vec<usize>,
     /// Cross-record links (pattern membership, common drilling axis, turned profile).
     pub relations: Vec<FeatureRelation>,
 }
@@ -1148,8 +1150,8 @@ fn recognize_part(
             if let Some(kind) = member_relation_kind(record.family) {
                 pending_members.push((result_index, record.members.clone(), kind));
             } else {
-                result.diagnostics.push(format!(
-                    "Quiddity {}[{}] 含成员索引，但该 family 尚无明确组合关系类型；成员链接未发布。",
+                return Err(format!(
+                    "Quiddity {}[{}] 含成员索引，但该 family 尚无明确组合关系类型；拒绝发布缺少成员的组合记录。",
                     record.family, record.index,
                 ));
             }
@@ -1173,6 +1175,7 @@ fn recognize_part(
             geometry_tolerance_mm,
             boundary_edges,
             boundary_chains,
+            native_member_evidence_indices: record.members.clone(),
             relations: Vec::new(),
         });
     }
@@ -1307,6 +1310,7 @@ fn inventory_parity_summary(
     serde_json::json!({"original_schema": original.schema_version,
         "coordinate_space": original.coordinate_space, "families": families,
         "exact_record_parameters_and_face_edge_indices_verified": true,
+        "exact_member_links_verified": true,
         "original_candidate_count": original.candidates.len(),
         "original_rejected_candidate_count": original.rejected_candidates.len()})
 }
@@ -1449,6 +1453,7 @@ pub(crate) fn verify_evidence_inventory(
                 };
                 if f.family != record.family || f.family_record_index != record.index
                     || f.parameters != record.record
+                    || f.native_member_evidence_indices != record.members
                     || f.defining_face_indices != record.defining_faces
                     || f.constituent_face_indices != record.constituent_faces
                     || f.host_face_indices != record.host_faces
@@ -1482,6 +1487,37 @@ pub(crate) fn verify_evidence_inventory(
     }
     if expected_features != features.len() || expected_supports != supports.len() {
         return Err("Drafton published extra Quiddity records".into());
+    }
+    verify_native_member_links(&mapped.features, original.features.len())?;
+    Ok(())
+}
+
+/// Rebuild the expected relation inventory strictly from the already audited
+/// original evidence indices; this is a publication check, not recognition.
+fn verify_native_member_links(features: &[RecognizedFeature], evidence_len: usize) -> Result<(), String> {
+    let positions: HashMap<usize, usize> = features.iter().enumerate()
+        .map(|(i, f)| (f.evidence_index, i)).collect();
+    if positions.len() != features.len() {
+        return Err("duplicate native feature identity while auditing members".into());
+    }
+    let mut expected = vec![Vec::<(FeatureRelationKind, Vec<usize>)>::new(); features.len()];
+    for (owner, feature) in features.iter().enumerate() {
+        if feature.native_member_evidence_indices.is_empty() { continue; }
+        let kind = member_relation_kind(&feature.family)
+            .ok_or_else(|| format!("{} has no native member role", feature.family))?;
+        let members = resolve_evidence_members(&feature.native_member_evidence_indices,
+            evidence_len, &positions, owner)?;
+        expected[owner].push((kind, members.clone()));
+        for member in members {
+            expected[member].push((kind, vec![owner]));
+        }
+    }
+    for (i, (feature, expected)) in features.iter().zip(expected).enumerate() {
+        let observed: Vec<_> = feature.relations.iter()
+            .map(|r| (r.kind, r.related_feature_indices.clone())).collect();
+        if observed != expected {
+            return Err(format!("Quiddity member relation mismatch at mapped feature {i} ({})", feature.family));
+        }
     }
     Ok(())
 }
@@ -3260,8 +3296,32 @@ mod tests {
             geometry_tolerance_mm: 1.0e-3,
             boundary_edges: Vec::new(),
             boundary_chains: Vec::new(),
+            native_member_evidence_indices: Vec::new(),
             relations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn native_member_audit_checks_order_and_reciprocal_links() {
+        let mut first = empty_recognized_feature("holes", serde_json::json!({}));
+        first.evidence_index = 1;
+        let mut second = empty_recognized_feature("holes", serde_json::json!({}));
+        second.evidence_index = 3;
+        let mut pattern = empty_recognized_feature("hole_patterns", serde_json::json!({}));
+        pattern.evidence_index = 5;
+        pattern.native_member_evidence_indices = vec![3,1];
+        let relation = |indices| FeatureRelation { kind:FeatureRelationKind::PatternMember,
+            related_feature_indices:indices, detail:String::new() };
+        first.relations.push(relation(vec![2]));
+        second.relations.push(relation(vec![2]));
+        pattern.relations.push(relation(vec![1,0]));
+        let mut features = vec![first,second,pattern];
+        assert!(verify_native_member_links(&features,6).is_ok());
+        features[2].relations[0].related_feature_indices.reverse();
+        assert!(verify_native_member_links(&features,6).is_err());
+        features[2].relations[0].related_feature_indices.reverse();
+        features[0].relations.clear();
+        assert!(verify_native_member_links(&features,6).is_err());
     }
 
     #[test]

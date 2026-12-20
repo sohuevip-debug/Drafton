@@ -270,6 +270,9 @@ pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepReco
         "host_faces": f.host_faces.iter().map(|id|id.0).collect::<Vec<_>>(),
         "instance_face_groups": f.instance_face_groups.iter().map(|g|g.iter().map(|id|id.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
         "parameters": f.parameters,
+        "native_member_evidence_indices": f.native_member_evidence_indices,
+        "relations":f.relations.iter().map(|r|serde_json::json!({"kind":format!("{:?}",r.kind),
+            "related_evidence_indices":r.related_feature_indices.iter().filter_map(|i|recognition.features.get(*i).map(|f|f.evidence_index)).collect::<Vec<_>>() })).collect::<Vec<_>>(),
     })).collect();
     let support:Vec<_>=recognition.supporting_evidence.iter().map(|f|serde_json::json!({
         "family":f.family,"evidence_index":f.evidence_index,"family_record_index":f.family_record_index,
