@@ -2278,7 +2278,7 @@ pub fn build_drawing_annotation_candidates(
                         Some("through") => text.push_str(" 通"),
                         Some("flat") => text.push_str(&format!(" 盲孔深{}", format_mm(depth))),
                         Some("drill_point") => text.push_str(&format!(" 钻尖底深{}", format_mm(depth))),
-                        _ => text.push_str(&format!(" 深{}", format_mm(depth))),
+                        _ => text.push_str("（孔底未确认，深度未标注）"),
                     }
                     if let Some(cbore) = feature.parameters.get("cbore") {
                         if let (Some(d), Some(h)) = (
