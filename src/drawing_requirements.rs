@@ -327,7 +327,15 @@ pub(crate) fn requirement_inventory(
             Kind::Location{..}=>match nominal_consistent_views.as_slice(){
                 []=>(None,"no_eligible_view"),
                 [view]=>(Some(*view),"unique_eligible_view"),
-                _=>(None,"multiple_eligible_views"),
+                _=>{
+                    use crate::machining::legacy_quiddity::ProjectionView;
+                    // Stable orthographic preference; all eligible views have
+                    // already passed the native nominal and visibility checks.
+                    let selected=[ProjectionView::Front,ProjectionView::Top,ProjectionView::Right]
+                        .into_iter().map(|v|v.label())
+                        .find(|label|nominal_consistent_views.contains(label));
+                    (selected,if selected.is_some(){"preferred_eligible_view"}else{"multiple_eligible_views"})
+                },
             },
             _=>(None,"not_supported"),
         };
@@ -427,6 +435,10 @@ mod tests{
                     assert_eq!(link["selected_view"],consistent[0]);
                 },
                 "multiple_eligible_views"=>{assert!(consistent.len()>1);assert!(link["selected_view"].is_null());},
+                "preferred_eligible_view"=>{
+                    assert!(consistent.len()>1);
+                    assert!(consistent.contains(&link["selected_view"]));
+                },
                 "no_eligible_view"|"not_supported"=>{assert!(consistent.is_empty());assert!(link["selected_view"].is_null());},
                 _=>panic!("unknown view assignment status"),
             }
