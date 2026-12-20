@@ -79,6 +79,34 @@ pub(crate) fn hole_size_binding<'a>(input:&'a Input,r:&Required)->Option<HoleSiz
     Some(HoleSizeBinding{hole,stage,start,ends,nominal})
 }
 
+/// Native counted bore requirement members. No spacing, equality grouping or
+/// drilling-count algorithm is reproduced here; the planner owns all three.
+pub(crate) fn grouped_bore_members<'a>(input:&'a Input,r:&Required)->Option<Vec<(&'a str,&'a [usize])>>{
+    use quiddity::dimensioning::SizeKind;
+    let Kind::Size{feature,role,kind:SizeKind::Diameter,..}=&r.kind else{return None};
+    if role!="bore.diameter"||r.count<2||r.pattern.is_some()||r.count!=r.covers.len()||
+        !r.nominal.is_finite()||r.nominal<=0.{return None;}
+    let ids:std::collections::BTreeSet<_>=r.covers.iter().map(String::as_str).collect();
+    if ids.len()!=r.count{return None;}
+    let mut patterns=input.patterns.iter().filter(|p|p.id()==*feature);
+    if let Some(pattern)=patterns.next(){
+        if patterns.next().is_some()||pattern.members.len()!=ids.len()||
+            pattern.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()!=ids{return None;}
+    }else if !feature.starts_with("multiple["){return None;}
+    let mut members=Vec::new();
+    let mut all_faces=std::collections::BTreeSet::new();
+    let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
+    for id in ids{
+        let mut holes=input.holes.iter().filter(|h|h.support.feature.as_str()==id);
+        let h=holes.next()?;
+        if holes.next().is_some()||input.is_threaded(h)||!h.diameter.is_finite()||
+            (h.diameter-r.nominal).abs()>tol||h.stage.is_empty()||
+            h.stage.iter().any(|f|!h.support.faces.contains(f)||!all_faces.insert(*f)){return None;}
+        members.push((h.support.feature.as_str(),h.stage.as_slice()));
+    }
+    Some(members)
+}
+
 /// Original turned-feature size support. The planner already selected the
 /// constituent cylinder faces; do not expand the set by geometry matching.
 pub(crate) fn turned_diameter_binding<'a>(input:&'a Input,r:&Required)->Option<&'a [usize]>{
@@ -273,7 +301,10 @@ pub(crate) fn place(
             if let Kind::Size{role,..}=&r.kind{result[index]["role"]=serde_json::json!(role);}
         }
     }
-    if section.is_none(){place_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;}
+    if section.is_none(){
+        place_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;
+        place_grouped_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;
+    }
     Ok(result)
 }
 
@@ -378,6 +409,97 @@ fn place_bore_diameters(
             "mouth_face_topology_id":if is_shaft{None}else{Some(brep.faces[site_face].id.0)},
             "annotation_normal":placed.normal,"polylines_mm":polylines,
         });
+    }
+    Ok(())
+}
+
+/// Use native PMI grouping, native mouth sites and native repeated-feature
+/// notation. Every member must have its own visible mouth in the chosen view.
+fn place_grouped_bore_diameters(
+    brep:&BRepTopology,part:&Part,input:&Input,required:&[Required],links:&[serde_json::Value],
+    layout:&mut presentation::placement::Layout,result:&mut [serde_json::Value],
+)->Result<(),String>{
+    use quiddity::kernel::{measure,rays::RayCaster};
+    let mut caster=None;
+    for (index,r) in required.iter().enumerate(){
+        let Some(members)=grouped_bore_members(input,r)else{continue};
+        let Some(bindings)=links[index]["native_group_members"].as_array()else{continue};
+        if bindings.len()!=members.len(){continue;}
+        let tolerance=match &r.tolerance{
+            Tolerance::Untoleranced=>pmi::DimTolerance::None,
+            _=>continue,
+        };
+        let mut model=pmi::PartPmi::default();
+        let mut ids=std::collections::BTreeMap::new();
+        let mut axes=Vec::new();
+        let mut all_ids=Vec::new();
+        let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
+        let mut valid=true;
+        for ((name,faces),binding) in members.iter().zip(bindings){
+            if binding["feature"].as_str()!=Some(*name)||faces.iter().any(|&f|f>=part.faces.len()||f>=brep.faces.len()){
+                valid=false;break;
+            }
+            let mapped=faces.iter().map(|&f|brep.faces[f].id.0).collect::<std::collections::BTreeSet<_>>();
+            if serde_json::from_value::<std::collections::BTreeSet<u64>>(binding["binding"]["face_topology_ids"].clone()).ok().as_ref()!=Some(&mapped){
+                valid=false;break;
+            }
+            let Some(axis)=measure::axis(part,faces[0])else{valid=false;break};
+            if (2.*axis.radius-r.nominal).abs()>tol||!axis.radius.is_finite()||
+                !faces.iter().all(|&f|measure::axis(part,f).is_some_and(|other|
+                    measure::coaxial(&axis,&other)&&(2.*other.radius-r.nominal).abs()<=tol)){
+                valid=false;break;
+            }
+            axes.push(axis);
+            all_ids.extend(mapped);
+            ids.insert(*name,pmi::FeatureId(model.features.len()));
+            model.features.push(pmi::Feature::Items(faces.iter().map(|&f|pmi::Anchor::Face(pmi::FaceIndex(f))).collect()));
+        }
+        if !valid{result[index]=omitted(r,"native_group_member_stage_disagrees");continue;}
+        let Kind::Size{feature,..}=&r.kind else{continue};
+        let group_id=pmi::FeatureId(model.features.len());
+        let group=if let Some(pattern)=input.patterns.iter().find(|p|p.id()==*feature){
+            pattern.pmi_feature(|id|ids[id])
+        }else{
+            pmi::Feature::Group{members:ids.values().copied().collect(),kind:pmi::GroupKind::MultipleElements}
+        };
+        model.features.push(group);
+        let mut dimension=pmi::Dimension::new(r.dimension_kind(|_|group_id),tolerance);
+        let decimal=pmi::Decimal::parse(&r.nominal.to_string()).map_err(|e|format!("原版计数孔径数值转换失败：{e:?}"))?;
+        dimension.nominal=Some(pmi::Value::length(decimal,pmi::LengthUnit::Millimetre));
+        if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
+        let callout=presentation::dimension_in(&dimension,&model);
+        let ray=caster.get_or_insert_with(||RayCaster::for_faces(part,(0..part.faces.len()).collect()));
+        let extent=part.bounds().diagonal().max(1.);
+        let mut selected=None;
+        for view in ProjectionView::ORTHOGRAPHIC{
+            let mut sites=Vec::new();
+            for ((name,faces),(axis,binding)) in members.iter().zip(axes.iter().zip(bindings)){
+                if !binding["visible_views"].as_array().is_some_and(|vs|vs.iter().any(|v|v.as_str()==Some(view.label()))){break;}
+                let site=presentation::placement::callout_sites(part,&model,ids[*name]).into_iter().find_map(|(point,_,face,normal)|{
+                    let normal=normal?;
+                    (faces.contains(&face)&&point.iter().all(|v|v.is_finite())&&
+                        measure::parallel(normal,axis.direction)&&geom::dot(normal,view.camera().0)>1.-1e-8&&
+                        ray.any_hit(point,normal,tol,extent*2.)==Some(false)).then_some((point,normal,face))
+                });
+                let Some(site)=site else{break};
+                sites.push(site);
+            }
+            if sites.len()==members.len(){selected=Some((view,sites));break;}
+        }
+        let Some((view,sites))=selected else{result[index]=omitted(r,"native_group_no_common_visible_mouths");continue};
+        let (point,normal,_)=sites[0];
+        let placed=layout.place(point,Some(normal),&callout);
+        if geom::dot(placed.normal,view.camera().0)<1.-1e-8{continue;}
+        let (toward,up)=view.camera();
+        let camera=quiddity::kernel::hlr::View::new(toward,up).ok_or("计数孔径投影相机无效")?;
+        let polylines=placed.lines.iter().filter(|line|line.len()>=2)
+            .map(|line|line.iter().map(|&p|camera.map(p)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        if polylines.is_empty()||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){continue;}
+        let sites=members.iter().zip(sites).map(|((feature,_),(point,_,face))|
+            serde_json::json!({"feature":feature,"site_face_topology_id":brep.faces[face].id.0,"site_mm":point})).collect::<Vec<_>>();
+        result[index]=serde_json::json!({"requirement_id":r.id,"status":"native_group_diameter_placed","view":view.label(),
+            "nominal":r.nominal,"role":"bore.diameter","count":r.count,"text":callout.notation(),
+            "face_topology_ids":all_ids,"member_sites":sites,"polylines_mm":polylines});
     }
     Ok(())
 }

@@ -355,6 +355,25 @@ fn requirement_inventory_impl(
         };
         // The native role binding is more specific than the whole hole
         // support: step diameters must never borrow another stage's visibility.
+        // Original grouped sizes cover exact hole identities; prove each against
+        // the same recognition document before publishing its stage association.
+        let mut native_group_members=Vec::new();
+        if records.complete!=Some(false){
+            if let Some(members)=crate::native_pmi::grouped_bore_members(&input,requirement){
+                let mut group_valid=true;
+                for (feature,stage) in members{
+                    let Some(h)=input.holes.iter().find(|h|h.support.feature==feature)else{group_valid=false;break};
+                    let mut core=h.support.faces.clone();core.sort_unstable();
+                    let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+                    if !found.next().is_some_and(|r|!r.is_refusal()&&r.evidence_status==quiddity::recognition::EvidenceStatus::Verified)||found.next().is_some(){
+                        group_valid=false;break;
+                    }
+                    let binding=bind_faces(stage)?;
+                    native_group_members.push(serde_json::json!({"feature":feature,"visible_views":visible_views(&binding),"binding":binding}));
+                }
+                if !group_valid{native_group_members.clear();}
+            }
+        }
         let stage_binding=match crate::native_pmi::hole_size_binding(&input,requirement){
             Some(binding)=>bind_faces(binding.stage)?,
             None=>match crate::native_pmi::turned_diameter_binding(&input,requirement){
@@ -423,6 +442,7 @@ fn requirement_inventory_impl(
         let candidate_status=match &requirement.kind {
             Kind::Location{..} if common_visible.is_empty()=>"no_common_visible_evidence",
             Kind::Location{..}=>"common_visible_evidence",
+            Kind::Size{..} if !native_group_members.is_empty()=>"native_group_support",
             Kind::Size{..} if links["support_status"]=="unresolved"=>"unresolved_support",
             Kind::Size{..} if links["support_status"]=="ambiguous"=>"ambiguous_support",
             Kind::Size{..} if size_visible.is_empty()=>"no_visible_size_evidence",
@@ -491,7 +511,7 @@ fn requirement_inventory_impl(
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "native_stage_binding":stage_binding,"native_stage_visible_views":native_stage_visible_views,
-            "native_cone_binding":native_cone_binding,
+            "native_cone_binding":native_cone_binding,"native_group_members":native_group_members,
             "native_depth_end_binding":native_depth_end_binding,"native_depth_visible_views":native_depth_visible_views,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
@@ -504,7 +524,7 @@ fn requirement_inventory_impl(
     if required.iter().any(|r|!requirement_ids.insert(r.id.as_str())){
         return Err("原版尺寸要求 ID 重复".into());
     }
-    let unresolved_size_count=requirement_links.iter().filter(|r|r["links"]["support_status"]=="unresolved").count();
+    let unresolved_size_count=requirement_links.iter().filter(|r|r["links"]["support_status"]=="unresolved"&&r["candidate_status"]!="native_group_support").count();
     let ambiguous_size_count=requirement_links.iter().filter(|r|r["links"]["support_status"]=="ambiguous").count();
     let mut candidate_status_counts=std::collections::BTreeMap::<String,usize>::new();
     for link in &requirement_links {
@@ -516,7 +536,7 @@ fn requirement_inventory_impl(
         serde_json::json!({"view":sec.view.label(),"origin_mm":sec.origin,"normal":sec.normal,
             "cut_face_topology_ids":sec.cut_face_ids()})
     }else{serde_json::Value::Null};
-    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"))).count();
+    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"))).count();
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
