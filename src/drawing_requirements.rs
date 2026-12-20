@@ -124,7 +124,18 @@ pub(crate) fn requirement_inventory(
                 "from":bind_faces(&from.faces)?,"to":bind_faces(&to.faces)?,
                 "from_feature":from.feature,"to_feature":to.feature
             }),
-            Kind::Size{feature,..}=>serde_json::json!({"feature":feature}),
+            Kind::Size{feature,..}=>{
+                // Match the planner's own stable feature identity, not its spelling.
+                let supports:Vec<_>=input.holes.iter().map(|h|&h.support)
+                    .chain(input.sizes.iter().map(|s|&s.support))
+                    .filter(|support|&support.feature==feature).collect();
+                let mut bindings=Vec::new();
+                for support in supports {
+                    bindings.push(bind_faces(&support.faces)?);
+                }
+                serde_json::json!({"feature":feature,"supports":bindings,
+                    "support_status":if bindings.is_empty(){"unresolved"}else{"native_feature_support"}})
+            },
             _=>serde_json::Value::Null,
         };
         requirement_links.push(serde_json::json!({
