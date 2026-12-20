@@ -818,6 +818,10 @@ fn render_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, sec
             let reason=section.hatch_refusal.as_deref().unwrap_or("");
             let _=write!(svg,r#"<g data-section-source="Haecceity" data-hatch-status="{state}" data-hatch-diagnostic="{}">"#,xml(reason));
             if options.hatch&&section.hatch_refusal.is_none(){
+                if let Some(page)=preview.as_deref_mut(){
+                    let rings=section.closed_loops.iter().map(|ring|ring.iter().copied().map(&map).collect::<Vec<_>>()).collect::<Vec<_>>();
+                    page.hatch(&rings,options.hatch_spacing_mm,options.hatch_angle_deg,options.thin_mm*0.65)?;
+                }
                 let mut fills=String::new();
                 for ring in &section.closed_loops{
                     for (i,&point) in ring.iter().enumerate(){let [x,y]=map(point);let _=write!(fills,"{} {x:.9} {y:.9} ",if i==0{"M"}else{"L"});}
