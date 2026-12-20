@@ -111,6 +111,15 @@ pub(crate) fn requirement_inventory(
     }
     // Resolve only explicit native face references, never infer an anchor from
     // feature names or nearest projected geometry. Keep endpoint roles separate.
+    let incidence=part.edge_faces();
+    if incidence.len()!=part.edges.len(){return Err("原生边邻接数量不一致".into());}
+    let mut face_boundary=vec![Vec::new();part.faces.len()];
+    for (edge,faces) in incidence.iter().enumerate(){
+        for &face in faces {
+            face_boundary.get_mut(face).ok_or("原生边邻接面索引越界")?
+                .push(brep.edges.get(edge).ok_or("原生边邻接映射缺失")?.id.0);
+        }
+    }
     let bind_faces=|indices:&[usize]|->Result<serde_json::Value,String>{
         let mut ids=std::collections::BTreeSet::new();
         for &index in indices {
@@ -119,10 +128,8 @@ pub(crate) fn requirement_inventory(
         }
         // The native kernel supplies edge/face incidence. Include boundary
         // projections as candidates, not as certified dimension anchors.
-        let face_indices:std::collections::BTreeSet<_>=indices.iter().copied().collect();
-        let boundary_ids:std::collections::BTreeSet<_>=part.edge_faces().iter().enumerate()
-            .filter(|(_,faces)|faces.iter().any(|f|face_indices.contains(f)))
-            .map(|(index,_)|brep.edges[index].id.0).collect();
+        let boundary_ids:std::collections::BTreeSet<_>=indices.iter()
+            .flat_map(|&index|face_boundary[index].iter().copied()).collect();
         let candidates:Vec<_>=projection_index.iter().filter(|row|
             row["topology_id"].as_u64().is_some_and(|id|
                 (row["source_kind"]=="face" && ids.contains(&id)) ||
