@@ -117,10 +117,18 @@ pub(crate) fn requirement_inventory(
             if index>=part.faces.len(){return Err(format!("尺寸引用面索引越界：{index}"));}
             ids.insert(brep.faces.get(index).ok_or("尺寸引用面缺失")?.id.0);
         }
+        // The native kernel supplies edge/face incidence. Include boundary
+        // projections as candidates, not as certified dimension anchors.
+        let face_indices:std::collections::BTreeSet<_>=indices.iter().copied().collect();
+        let boundary_ids:std::collections::BTreeSet<_>=part.edge_faces().iter().enumerate()
+            .filter(|(_,faces)|faces.iter().any(|f|face_indices.contains(f)))
+            .map(|(index,_)|brep.edges[index].id.0).collect();
         let candidates:Vec<_>=projection_index.iter().filter(|row|
-            row["source_kind"]=="face" && row["topology_id"].as_u64().is_some_and(|id|ids.contains(&id))
+            row["topology_id"].as_u64().is_some_and(|id|
+                (row["source_kind"]=="face" && ids.contains(&id)) ||
+                (row["source_kind"]=="edge" && boundary_ids.contains(&id)))
         ).collect();
-        Ok(serde_json::json!({"face_topology_ids":ids,"projection_candidates":candidates}))
+        Ok(serde_json::json!({"face_topology_ids":ids,"boundary_edge_topology_ids":boundary_ids,"projection_candidates":candidates}))
     };
     // Use the same native camera construction as HLR, with no sheet offset.
     let project_point=|point:[f64;3]|->Result<Vec<serde_json::Value>,String>{
@@ -173,6 +181,13 @@ pub(crate) fn requirement_inventory(
                 depth_supports.push(serde_json::json!({"feature":hole.support.feature,"role":detail.role,
                     "ends":bind_ends(&detail.ends)?}));
             }
+        }
+    }
+    for feature in &input.sizes {
+        if !feature.size.ends.is_empty(){
+            depth_supports.push(serde_json::json!({"feature":feature.support.feature,
+                "role":feature.size.role,"ends":bind_ends(&feature.size.ends)?,
+                "start":bind_faces(&feature.size.start)?,"stage":bind_faces(&feature.size.stage)?}));
         }
     }
     // Use the original pattern ID and member identities. Never reconstruct
