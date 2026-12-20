@@ -185,6 +185,18 @@ pub(crate) fn requirement_inventory(
         pattern_origins.push(serde_json::json!({"feature":support.feature,
             "point_planner_frame":support.at,"point_source_mm":source_point(support.at)?,"binding":bind_faces(&support.faces)?}));
     }
+    // Use the same native camera construction as HLR, with no sheet offset.
+    let project_point=|point:[f64;3]|->Result<Vec<serde_json::Value>,String>{
+        let world=source_point(point)?;
+        views.iter().map(|&view|{
+            let (direction,up)=view.camera();
+            let camera=quiddity::kernel::hlr::View::new(direction,up)
+                .ok_or("尺寸投影相机无效")?;
+            let xy=camera.map(world);
+            if xy.iter().any(|v|!v.is_finite()){return Err("尺寸二维投影无效".into());}
+            Ok(serde_json::json!({"view":view.label(),"point_mm":xy}))
+        }).collect()
+    };
     let mut requirement_links=Vec::with_capacity(required.len());
     for requirement in &required {
         use quiddity::dimensioning::Kind;
@@ -192,7 +204,8 @@ pub(crate) fn requirement_inventory(
             Kind::Location{from,to,..}=>serde_json::json!({
                 "from":bind_faces(&from.faces)?,"to":bind_faces(&to.faces)?,
                 "from_feature":from.feature,"to_feature":to.feature,
-                "from_source_mm":source_point(from.at)?,"to_source_mm":source_point(to.at)?
+                "from_source_mm":source_point(from.at)?,"to_source_mm":source_point(to.at)?,
+                "from_projected":project_point(from.at)?,"to_projected":project_point(to.at)?
             }),
             Kind::Size{feature,..}=>{
                 // Match the planner's own stable feature identity, not its spelling.
