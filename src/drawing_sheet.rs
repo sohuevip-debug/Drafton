@@ -642,8 +642,13 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
 /// Paper-space vector snapshot for the interactive viewport. The same
 /// validated layout and coordinate transform are used for SVG and preview.
 pub(crate) fn preview_projection_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions,title:&str)->Result<crate::drawing_workspace::Page,String>{
+    preview_native_sheet(inputs,options,title,&[],&[])
+}
+
+pub(crate) fn preview_native_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions,title:&str,native:&[NativeDimension],centerlines:&[NativeCenterline])->Result<crate::drawing_workspace::Page,String>{
     let mut page=crate::drawing_workspace::Page::default();
-    page.svg=render_sheet(inputs,options,title,None,&[],&[],Some(&mut page))?;
+    let svg=render_sheet(inputs,options,title,None,native,centerlines,Some(&mut page))?;
+    page.svg=svg;
     Ok(page)
 }
 
@@ -864,11 +869,20 @@ fn render_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, sec
                 let length=(b[0]-a[0]).hypot(b[1]-a[1]);
                 if !length.is_finite()||length<=0.{return Err("轴中心线图纸长度无效".into());}
                 let dx=(b[0]-a[0])*1.5/length;let dy=(b[1]-a[1])*1.5/length;
+                if let Some(page)=preview.as_deref_mut(){page.line(vec![[a[0]-dx,a[1]-dy],[b[0]+dx,b[1]+dy]],options.thin_mm,Some([6.,1.5]),None);}
                 let _=write!(svg,r#"<path d="M {:.9} {:.9} L {:.9} {:.9}"/>"#,a[0]-dx,a[1]-dy,b[0]+dx,b[1]+dy);
             }else if mark.pitch_circle{
+                if let Some(page)=preview.as_deref_mut(){
+                    let points=(0..=128).map(|i|{let t=i as f64*std::f64::consts::TAU/128.;[x+radius*t.cos(),y+radius*t.sin()]}).collect();
+                    page.line(points,options.thin_mm,Some([6.,1.5]),None);
+                }
                 let _=write!(svg,r#"<circle cx="{x:.9}" cy="{y:.9}" r="{radius:.9}"/>"#);
             }else{
                 let r=radius+1.5;
+                if let Some(page)=preview.as_deref_mut(){
+                    page.line(vec![[x-r,y],[x+r,y]],options.thin_mm,Some([6.,1.5]),None);
+                    page.line(vec![[x,y-r],[x,y+r]],options.thin_mm,Some([6.,1.5]),None);
+                }
                 let _=write!(svg,r#"<path d="M {:.9} {y:.9} H {:.9} M {x:.9} {:.9} V {:.9}"/>"#,x-r,x+r,y-r,y+r);
             }
             svg.push_str("</g>");
@@ -879,6 +893,7 @@ fn render_sheet(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, sec
             let _=write!(svg,r#"<g data-native-pmi="Haecceity" {id_kind}="{}" data-face-ids="{}" aria-label="{}">"#,
                 xml(&dimension.id),ids,xml(&dimension.text));
             for points in &dimension.polylines{
+                if let Some(page)=preview.as_deref_mut(){page.line(points.iter().copied().map(&map).collect(),options.annotation_stroke_mm,None,None);}
                 let (path,_,_)=svg_curve_path(points,None,scale,&map)?;
                 let _=write!(svg,r#"<path d="{path}" fill="none" stroke="black" stroke-width="{}"/>"#,options.annotation_stroke_mm);
             }

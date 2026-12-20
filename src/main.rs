@@ -1966,6 +1966,7 @@ struct MyCadApp {
     ribbon_tab: usize,
     drawing_options: SheetOptions,
     drawing_workspace: drawing_workspace::Workspace,
+    sheet_receiver: Option<mpsc::Receiver<Result<(String,cad_ir::GeometryId,drawing_workspace::Page),String>>>,
     section_axis: usize,
     section_offset_mm: f64,
     drawing_job_receiver: Option<mpsc::Receiver<Result<String,String>>>,
@@ -2053,6 +2054,7 @@ impl MyCadApp {
             ribbon_tab: 0,
             drawing_options: SheetOptions::default(),
             drawing_workspace: drawing_workspace::Workspace::default(),
+            sheet_receiver: None,
             section_axis: 1,
             section_offset_mm: 0.0,
             drawing_job_receiver: None,
@@ -2133,7 +2135,11 @@ impl MyCadApp {
         })
     }
 
-    fn create_projection_sheet(&mut self){
+    fn create_projection_sheet(&mut self,ctx:&egui::Context){
+        if self.pending_load.is_some()||self.sheet_receiver.is_some(){self.status="模型或图纸任务正在执行".into();return;}
+        if self.drawing_options.annotations||self.drawing_options.feature_reference_notes||self.drawing_options.centerlines{
+            self.create_native_sheet(ctx);return;
+        }
         let result=(||->Result<_,String>{
             let topology=self.selected_drawing_topology()?;
             let title=self.models.get(topology.model_index).map_or("构件",|m|m.name.as_str()).to_owned();
@@ -2155,6 +2161,63 @@ impl MyCadApp {
                 self.status="已建立二维投影图纸（尚未附加自动标注）".into();
             },
             Err(error)=>self.status=error,
+        }
+    }
+
+    fn create_native_sheet(&mut self,ctx:&egui::Context){
+        let prepared=(||->Result<_,String>{
+            let topology=self.selected_drawing_topology()?;
+            if topology.recognizer_failure_count!=0{return Err("原版识别不完整，不能生成自动标注图纸".into());}
+            let geometry=topology.geometry_id.ok_or("几何身份缺失")?;
+            let mut cached=Vec::new();
+            for p in topology.projection_views.iter(){
+                let backend=p.drawing.diagnostics.messages.iter().find_map(|msg|
+                    msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
+                if backend!="Haecceity"{return Err("备用投影不能绑定原版尺寸".into());}
+                for curve in &p.drawing.curves{cached.push(drawing_requirements::projection_row(curve)?);}
+            }
+            Ok((geometry,topology.model_index,topology.projection_views.clone(),cached))
+        })();
+        let (geometry,model_index,views,cached)=match prepared{Ok(v)=>v,Err(e)=>{self.status=e;return;}};
+        let document=self.ir_document.clone();
+        let solid=self.models.get(model_index).and_then(|m|m.solid.clone());
+        let title=self.models.get(model_index).map_or_else(||"构件".into(),|m|m.name.clone());
+        let source=self.current_file.clone();
+        let options=self.drawing_options.clone();
+        let (tx,rx)=mpsc::channel();
+        self.sheet_receiver=Some(rx);
+        let ctx=ctx.clone();
+        let worker=thread::Builder::new().name("drafton-native-sheet".into()).spawn(move||{
+            let result=(||->Result<_,String>{
+                let (mut inventory,_,_)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source.as_deref(),geometry,
+                    |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry))?;
+                drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
+                let mut native=if options.annotations{drawing_sheet::native_dimensions(&inventory)?}else{Vec::new()};
+                if options.feature_reference_notes{native.extend(drawing_sheet::native_reference_dimensions(&inventory)?);}
+                let marks=if options.centerlines{drawing_sheet::native_centerlines(&inventory)?}else{Vec::new()};
+                if options.centerlines{inventory["native_centerline_report"]=drawing_sheet::centerline_report(&marks);}
+                let inputs:Vec<_>=views.iter().map(|p|SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend:"Haecceity",section:None}).collect();
+                let mut page=drawing_sheet::preview_native_sheet(&inputs,&options,&title,&native,&marks)?;
+                page.svg=drawing_sheet::attach_native_dimension_plan(page.svg,&inventory,geometry.0)?;
+                Ok((title,geometry,page))
+            })();
+            let _=tx.send(result);ctx.request_repaint();
+        });
+        match worker{Ok(_)=>self.status="正在生成原版 PMI 图纸".into(),Err(e)=>{self.sheet_receiver=None;self.status=format!("无法启动图纸任务：{e}");}}
+    }
+
+    fn poll_sheet(&mut self,ctx:&egui::Context){
+        let Some(rx)=self.sheet_receiver.as_ref()else{return;};
+        match rx.try_recv(){
+            Ok(result)=>{
+                self.sheet_receiver=None;
+                match result{
+                    Ok((title,geometry,page))=>{self.drawing_workspace.add(title,Some(geometry),page);self.status="原版尺寸规划图纸已建立；仅显示已验证并放置的标注".into();},
+                    Err(e)=>self.status=e,
+                }
+            },
+            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Disconnected)=>{self.sheet_receiver=None;self.status="图纸任务异常结束".into();}
         }
     }
 
@@ -2466,6 +2529,7 @@ impl MyCadApp {
         }
         self.current_file = Some(path.clone());
         self.drawing_workspace = drawing_workspace::Workspace::default();
+        self.sheet_receiver=None;
         // Release the previous document's exact B-Rep, OCCT solids and payload
         // references before the next loader thread starts. Holding two full
         // IR documents doubles peak memory and the second OCCT restore can
@@ -6254,6 +6318,7 @@ impl eframe::App for MyCadApp {
         self.poll_step_load(ui.ctx());
         self.poll_feature_recognition(ui.ctx());
         self.poll_drawing_job(ui.ctx());
+        self.poll_sheet(ui.ctx());
         self.capture_regression(ui.ctx());
         egui::Panel::top("ribbon").resizable(false).show(ui, |ui| {
             egui::Frame::new()
@@ -6537,7 +6602,7 @@ impl eframe::App for MyCadApp {
                                 }
                                 4 => {
                                     ribbon_popup_group(ui, "工作台", "▤", |popup| {
-                                        if popup.add_enabled(self.can_export_selected_drawing(),egui::Button::new("新建投影 Sheet")).clicked(){self.create_projection_sheet();popup.close();}
+                                        if popup.add_enabled(self.can_export_selected_drawing(),egui::Button::new("新建投影 Sheet")).clicked(){self.create_projection_sheet(popup.ctx());popup.close();}
                                         if popup.button("返回三维模型").clicked(){self.drawing_workspace.active=None;popup.close();}
                                     });
                                     ribbon_popup_group(ui, "图纸", "▣", |popup| {
