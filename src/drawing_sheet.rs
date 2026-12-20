@@ -363,6 +363,43 @@ mod tests {
         assert!(export_svg(&inputs,&options,"",None).is_err());
     }
     #[test]
+    fn production_annotation_validation(){
+        let v=view(ProjectionView::Front);
+        let mut a=DrawingAnnotationCandidate{
+            feature_index:None,feature_family:"test".into(),view:ProjectionView::Front,
+            kind:DrawingAnnotationKind::OverallDimension,text:"20".into(),
+            anchor:[10.,12.],geometry:vec![[0.,12.],[20.,12.]],
+            source:ProjectionSource::Edge(TopologyId(7)),related_sources:vec![],
+        };
+        let options=SheetOptions::default();
+        let render=|a:&DrawingAnnotationCandidate|{
+            let inputs=[SheetInput{view:ProjectionView::Front,drawing:&v,
+                annotations:std::slice::from_ref(a),backend:"Haecceity",section:None}];
+            export_svg(&inputs,&options,"test",Some("test"))
+        };
+        let svg=render(&a).unwrap();
+        assert!(svg.contains("data-source=\"edge:7\""));
+        assert!(svg.contains(">20</text>"));
+        a.source=ProjectionSource::Face(TopologyId(7));
+        assert!(render(&a).is_err());
+        a.related_sources.push(ProjectionSource::Edge(TopologyId(7)));
+        assert!(render(&a).is_ok());
+        a.geometry.pop();
+        assert!(render(&a).is_err());
+        a.geometry.clear();
+        assert!(render(&a).is_err());
+        a.geometry=vec![[0.,12.],[20.,12.]];
+        a.text.clear();
+        assert!(render(&a).is_err());
+        a.kind=DrawingAnnotationKind::HoleCenterline;
+        assert!(render(&a).is_ok());
+        a.anchor=[f64::NAN,0.];
+        assert!(render(&a).is_err());
+        a.anchor=[10.,12.];
+        a.view=ProjectionView::Top;
+        assert!(render(&a).is_err());
+    }
+    #[test]
     fn reference_backend_requires_explicit_opt_in(){
         let v=view(ProjectionView::Front);
         let input=[SheetInput{view:ProjectionView::Front,drawing:&v,annotations:&[],backend:"OCCT fallback",section:None}];
