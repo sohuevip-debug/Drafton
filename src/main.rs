@@ -2134,9 +2134,12 @@ impl MyCadApp {
             Err(error)=>{self.status=error;return;}
         };
         if !self.section_offset_mm.is_finite(){self.status="剖切偏移必须是有限数值".into();return;}
-        let (view,normal)=match self.section_axis {
+        let (view,axis)=match self.section_axis {
             0=>(ProjectionView::Right,[1.,0.,0.]),1=>(ProjectionView::Front,[0.,1.,0.]),_=>(ProjectionView::Top,[0.,0.,1.]),
         };
+        // Haecceity keeps the positive-normal half; the viewer must be on
+        // the removed side. Keep the coordinate offset independent of that sign.
+        let normal=view.camera().0.map(|v|-v);
         let offset=self.section_offset_mm;
         let document=self.ir_document.clone();
         let solid=self.models.get(model_index).and_then(|model|model.solid.clone());
@@ -2161,13 +2164,13 @@ impl MyCadApp {
                         let mut engine=step_upstream::StepEngine::open(std::path::Path::new(source_path),true)?;
                         let reference=step_upstream::document_reference(&document,geometry_id)?;
                         let mapped=engine.map(brep,&reference)?;
-                        upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,normal.map(|v|v*offset),normal)?
+                        upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,axis.map(|v|v*offset),normal)?
                     }else{
                         let unit_scale=document.units.convert_length(1.0,UnitSystem::Millimeter)
                             .filter(|s|s.is_finite()&&*s>0.).ok_or("长度单位未知，无法剖切")?;
                         let frames=cad_ir::topology::BRepParameterFrames::from_document(&document,geometry_id)
                             .map_err(|e|format!("B-Rep 参数帧无效：{e}"))?;
-                        upstream_hlr::project_section(brep,unit_scale,view,normal.map(|v|v*offset/unit_scale),normal,&frames)?
+                        upstream_hlr::project_section(brep,unit_scale,view,axis.map(|v|v*offset/unit_scale),normal,&frames)?
                     }
                 }else{
                     let solid=solid.ok_or("没有原生 STEP Solid")?;
@@ -2175,7 +2178,7 @@ impl MyCadApp {
                     let snapshot=step_snapshot::extract(&solid).map_err(|e|format!("B-Rep 快照失败：{e}"))?;
                     let mut engine=step_upstream::StepEngine::open(&source_path,false)?;
                     let mapped=engine.map(&snapshot.brep,&step_upstream::reference(&snapshot))?;
-                    upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,normal.map(|v|v*offset),normal)?
+                    upstream_hlr::project_part_section(&mapped.brep,&mapped.part,1.0,view,axis.map(|v|v*offset),normal)?
                 };
                 if contours.is_empty(){return Err("原版 Haecceity 没有返回剖切轮廓；请调整局部坐标偏移".into());}
                 let (curves,mut diagnostics)=drawing_engine::clean_curves(curves,view,DrawingTolerance::default())?;

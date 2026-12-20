@@ -7,6 +7,7 @@ use crate::machining::legacy_quiddity::{
     BRepProjectedCurve, ProjectionCurveClass, ProjectionCurveId, ProjectionSource, ProjectionView,
 };
 use cad_ir::topology::TopologyId;
+use quiddity::kernel::hlr::Exact;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DrawingLineClass {
@@ -37,6 +38,9 @@ pub struct DrawingCurve {
     pub view: ProjectionView,
     pub line_class: DrawingLineClass,
     pub points: Vec<[f64; 2]>,
+    /// Original Haecceity interval, kept independent of drawing endpoint cleanup.
+    pub exact: Option<Exact>,
+    pub source_segments: Vec<ProjectionCurveId>,
     pub original_segment_count: usize,
 }
 
@@ -103,15 +107,8 @@ impl DrawingSheet {
             ordered.push((kind, col, row, view));
         }
 
-        // HLR's local frame has Front X pointing toward -world-X. Flip only
-        // that horizontal coordinate so Front and Top align on the same +X
-        // drafting axis. The other camera frames already use +Y/+Z.
-        let map_point = |kind: ProjectionView, point: [f64; 2]| -> [f64; 2] {
-            match kind {
-                ProjectionView::Front => [-point[0], point[1]],
-                ProjectionView::Top | ProjectionView::Right | ProjectionView::Isometric => point,
-            }
-        };
+        // The shared Haecceity cameras already give consistently oriented drawing axes.
+        let map_point = |_kind: ProjectionView, point: [f64; 2]| point;
 
         let mut bounds = Vec::with_capacity(4);
         let mut max_span_x: f64 = 0.0;
@@ -528,7 +525,7 @@ pub fn clean_curves(
         input_curves: input.len(),
         ..Default::default()
     };
-    let mut seen = BTreeMap::<(DrawingLineClass, Vec<PointKey>), usize>::new();
+    let mut seen = BTreeMap::<(DrawingLineClass, Vec<PointKey>), Vec<usize>>::new();
     let mut output: Vec<DrawingCurve> = Vec::with_capacity(input.len());
 
     for curve in input {
@@ -549,10 +546,14 @@ pub fn clean_curves(
             continue;
         }
         let key = canonical_polyline_key(&points, tolerance.duplicate_mm)?;
-        if let Some(&existing_index) = seen.get(&(class, key.clone())) {
+        // Equal sampled polylines do not prove that analytic intervals are equal.
+        // Keep different (or unavailable) exact representations separate.
+        if let Some(existing_index) = seen.get(&(class, key.clone())).and_then(|indices|
+            indices.iter().copied().find(|&index| output[index].exact == curve.exact)) {
             diagnostics.removed_duplicates += 1;
             let existing: &mut DrawingCurve = &mut output[existing_index];
             existing.original_segment_count += 1;
+            existing.source_segments.push(curve.id);
             if !existing.source_entities.contains(&curve.source) {
                 existing.source_entities.push(curve.source);
             }
@@ -564,7 +565,7 @@ pub fn clean_curves(
             continue;
         }
         let index = output.len();
-        seen.insert((class, key), index);
+        seen.entry((class, key)).or_default().push(index);
         output.push(DrawingCurve {
             source: curve.source,
             source_topology_ids: source_ids(curve.source),
@@ -572,6 +573,8 @@ pub fn clean_curves(
             view,
             line_class: class,
             points,
+            exact: curve.exact,
+            source_segments: vec![curve.id],
             original_segment_count: 1,
         });
     }
@@ -636,6 +639,7 @@ pub fn clean_curves(
         if members.len() < 2 { continue; }
         for (index, is_start, old) in members {
             if distance(old, target) <= f64::EPSILON { continue; }
+            if output[index].exact.is_some() { continue; }
             let points = &mut output[index].points;
             if is_start { points[0] = target; } else {
                 let last = points.len() - 1;
@@ -747,6 +751,8 @@ mod tests {
             view: ProjectionView::Front,
             line_class: DrawingLineClass::VisibleOutline,
             points: points.to_vec(),
+            exact: None,
+            source_segments: Vec::new(),
             original_segment_count: 1,
         }
     }
@@ -1093,6 +1099,26 @@ mod tests {
         assert!(top_label < iso_label && iso_label < front_label && front_label < right_label);
         assert!(svg.contains(r#"<g transform="translate(600.000 0.000)">"#));
         assert!(svg.contains(r#"<g transform="translate(0.000 400.000)">"#));
+    }
+
+    #[test]
+    fn exact_intervals_survive_cleanup_without_merging_distinct_geometry(){
+        let make=|id:u64,exact:Exact|{
+            let source=ProjectionSource::Edge(TopologyId(id));
+            BRepProjectedCurve{ id:ProjectionCurveId{view:ProjectionView::Front,source,segment_index:0},
+                source,segment_index:0,visible:true,class:ProjectionCurveClass::Sharp,
+                points:vec![[0.,0.],[1.,0.]],exact:Some(exact)}
+        };
+        let first=Exact::Line([0.,0.],[1.,0.]);
+        let second=Exact::Line([0.,0.],[1.,0.0001]);
+        let (curves,diagnostics)=clean_curves(vec![make(1,first.clone()),make(2,first.clone()),make(3,second.clone())],
+            ProjectionView::Front,DrawingTolerance::default()).unwrap();
+        assert_eq!(curves.len(),2);
+        assert_eq!(diagnostics.removed_duplicates,1);
+        assert_eq!(curves[0].exact.as_ref(),Some(&first));
+        assert_eq!(curves[1].exact.as_ref(),Some(&second));
+        assert_eq!(curves[0].source_segments.len(),2);
+        assert_eq!(curves[0].points,vec![[0.,0.],[1.,0.]]);
     }
 
     #[test]

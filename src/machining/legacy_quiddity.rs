@@ -1463,22 +1463,8 @@ fn format_mm(value: f64) -> String {
     value.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// Orthographic frame matching OCCT gp_Ax2: X = up × Z, Y = Z × X.
-struct DrawingCamera {
-    x: [f64; 3],
-    y: [f64; 3],
-}
-impl DrawingCamera {
-    fn new(toward: [f64; 3], up: [f64; 3]) -> Option<Self> {
-        let z = vector_unit(toward)?;
-        let x = vector_unit(vector_cross(up, z))?;
-        let y = vector_unit(vector_cross(z, x))?;
-        Some(Self { x, y })
-    }
-    fn map(&self, p: [f64; 3]) -> [f64; 2] {
-        [vector_dot(p, self.x), vector_dot(p, self.y)]
-    }
-}
+// Share Haecceity's original camera frame with HLR and annotation placement.
+type DrawingCamera = quiddity::kernel::hlr::View;
 
 /// Build conservative, source-linked annotation candidates from accepted B-rep features.
 /// These are measured geometry candidates; final collision-aware placement/rendering remains
@@ -2068,10 +2054,10 @@ impl ProjectionView {
 
     pub const fn camera(self) -> ([f64; 3], [f64; 3]) {
         match self {
-            Self::Front => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            Self::Front => ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
             Self::Top => ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
             Self::Right => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-            Self::Isometric => ([1.0, 1.0, 1.0], [0.0, 0.0, 1.0]),
+            Self::Isometric => ([1.0, -1.0, 1.0], [0.0, 0.0, 1.0]),
         }
     }
 }
@@ -3284,6 +3270,12 @@ mod tests {
         }
         let top = DrawingCamera::new([0.0,0.0,1.0], [0.0,1.0,0.0]).unwrap();
         assert_eq!(top.map([2.0,3.0,4.0]), [2.0,3.0]);
+        let (direction,up)=ProjectionView::Front.camera();
+        let front=DrawingCamera::new(direction,up).unwrap();
+        assert_eq!(front.map([2.,3.,4.]),[2.,4.]);
+        let (direction,up)=ProjectionView::Right.camera();
+        let right=DrawingCamera::new(direction,up).unwrap();
+        assert_eq!(right.map([2.,3.,4.]),[3.,4.]);
     }
 
     #[test]

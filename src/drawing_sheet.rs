@@ -1,6 +1,7 @@
 //! Drawing-sheet presentation only. All curves, visibility and annotation
 //! evidence originate from the existing HLR/Quiddity pipelines.
 use std::fmt::Write;
+use quiddity::kernel::hlr::Exact;
 use crate::drawing_engine::{DrawingLineClass, DrawingView};
 use crate::machining::legacy_quiddity::{DrawingAnnotationCandidate, DrawingAnnotationKind, ProjectionSource, ProjectionView};
 
@@ -79,10 +80,7 @@ impl Bounds {
     fn union_axis(&mut self,other:Self,i:usize){self.min[i]=self.min[i].min(other.min[i]);self.max[i]=self.max[i].max(other.max[i]);}
 }
 
-fn mapped(view:ProjectionView,p:[f64;2])->[f64;2] {
-    // Use the existing camera convention, unchanged from the legacy sheet.
-    if view==ProjectionView::Front {[-p[0],p[1]]} else {p}
-}
+fn mapped(_view:ProjectionView,p:[f64;2])->[f64;2] {p}
 fn visible(class:DrawingLineClass,options:&SheetOptions)->bool {
     (options.hidden || !class.is_hidden()) && (options.smooth || !matches!(class,DrawingLineClass::VisibleSmooth|DrawingLineClass::HiddenSmooth))
 }
@@ -91,6 +89,88 @@ fn show_annotation(a:&DrawingAnnotationCandidate, o:&SheetOptions)->bool {
 }
 fn xml(s:&str)->String {s.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&apos;")}
 fn source(source:ProjectionSource)->(&'static str,u64) {match source {ProjectionSource::Face(id)=>("face",id.0),ProjectionSource::Edge(id)=>("edge",id.0)}}
+
+/// SVG supports exact straight lines and elliptical arcs. The rational spline
+/// payload is preserved as original parameters, while SVG displays the engine's
+/// sampled points; never advertise a polyline as an exact spline.
+fn exact_metadata(exact:&Exact)->Result<serde_json::Value,String>{
+    let value=match exact{
+        Exact::Line(a,b)=>serde_json::json!({"type":"line","start":a,"end":b}),
+        Exact::Conic{centre,radii,x_axis,y_axis,t0,t1}=>serde_json::json!({
+            "type":"conic","centre":centre,"radii":radii,"x_axis":x_axis,"y_axis":y_axis,"t0":t0,"t1":t1}),
+        Exact::Nurbs{degree,poles,weights,knots,t0,t1}=>serde_json::json!({
+            "type":"nurbs","degree":degree,"poles":poles,"weights":weights,"knots":knots,"t0":t0,"t1":t1}),
+        _=>return Err("未支持的原版精确投影曲线类型".into()),
+    };
+    fn has_null(value:&serde_json::Value)->bool{
+        match value{
+            serde_json::Value::Null=>true,
+            serde_json::Value::Array(items)=>items.iter().any(has_null),
+            serde_json::Value::Object(items)=>items.values().any(has_null),
+            _=>false,
+        }
+    }
+    if has_null(&value){return Err("原版精确参数包含非有限值".into());}
+    Ok(value)
+}
+
+fn include_exact_bounds(b:&mut Bounds,view:ProjectionView,exact:&Exact)->Result<(),String>{
+    let (t0,t1)=exact.range();
+    if !t0.is_finite()||!t1.is_finite(){return Err("精确曲线参数区间无效".into());}
+    for t in [t0,t1]{b.include(mapped(view,exact.at(t)))?;}
+    if let Exact::Conic{radii,x_axis,y_axis,..}=exact{
+        let lo=t0.min(t1);let hi=t0.max(t1);
+        // Extrema of the original ellipse over the original trimmed interval.
+        // Do not estimate a circle/ellipse from tessellated samples.
+        for i in 0..2{
+            let angle=(radii[1]*y_axis[i]).atan2(radii[0]*x_axis[i]);
+            for base in [angle,angle+std::f64::consts::PI]{
+                let t=base+((lo-base)/std::f64::consts::TAU).ceil()*std::f64::consts::TAU;
+                if t>=lo&&t<=hi{b.include(mapped(view,exact.at(t)))?;}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn svg_curve_path(points:&[[f64;2]],exact:Option<&Exact>,scale:f64,map:impl Fn([f64;2])->[f64;2])
+    ->Result<(String,&'static str,Option<serde_json::Value>),String>{
+    let mut path=String::new();
+    let metadata=exact.map(exact_metadata).transpose()?;
+    let representation=match exact{
+        Some(Exact::Line(a,b))=>{
+            let [x0,y0]=map(*a);let [x1,y1]=map(*b);
+            let _=write!(path,"M {x0:.9} {y0:.9} L {x1:.9} {y1:.9}");
+            "exact-line"
+        }
+        Some(curve @ Exact::Conic{radii,x_axis,y_axis,t0,t1,..})=>{
+            let span=t1-t0;
+            if radii.iter().any(|r|!r.is_finite()||*r<=0.)||!span.is_finite()||span.abs()>std::f64::consts::TAU+1e-6||span.abs()<1e-12{
+                return Err("原版椭圆弧参数无效或超出单周期".into());
+            }
+            let parts=(span.abs()/std::f64::consts::PI).ceil().max(1.) as usize;
+            let [x0,y0]=map(curve.at(*t0));
+            let _=write!(path,"M {x0:.9} {y0:.9}");
+            // The sheet map reflects Y. Preserve the handedness of the two
+            // original ellipse axes and the sign of its trimmed parameter.
+            let rotation=(-x_axis[1]).atan2(x_axis[0]).to_degrees();
+            let det=-(x_axis[0]*y_axis[1]-x_axis[1]*y_axis[0]);
+            if det.abs()<0.99{return Err("原版椭圆坐标轴不正交".into());}
+            let sweep=u8::from(span*det>0.);
+            for i in 1..=parts{
+                let t=t0+span*i as f64/parts as f64;
+                let [x,y]=map(curve.at(t));
+                let _=write!(path," A {:.9} {:.9} {rotation:.9} 0 {sweep} {x:.9} {y:.9}",radii[0]*scale,radii[1]*scale);
+            }
+            "exact-conic"
+        }
+        _=>{
+            for (i,&p) in points.iter().enumerate(){let [x,y]=map(p);let _=write!(path,"{} {x:.9} {y:.9} ",if i==0{"M"}else{"L"});}
+            if exact.is_some(){"sampled-nurbs-with-exact-data"}else{"sampled-upstream"}
+        }
+    };
+    Ok((path,representation,metadata))
+}
 
 pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, section_label:Option<&str>)->Result<String,String>{
     let [width,height]=options.paper.dimensions(options.landscape);
@@ -125,6 +205,7 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
         for c in &input.drawing.curves{
             if !visible(c.line_class,options){continue;}
             for &p in &c.points {b.include(mapped(input.view,p))?;}
+            if let Some(exact)=&c.exact{include_exact_bounds(&mut b,input.view,exact)?;}
         }
         if !b.valid(){return Err(format!("{} 无可绘制曲线",input.view.label()));}
         for a in input.annotations.iter().filter(|a|show_annotation(a,options)){
@@ -181,13 +262,14 @@ pub(crate) fn export_svg(inputs:&[SheetInput<'_>], options:&SheetOptions, title:
         let _=write!(svg,r#"<g data-view="{}" data-hlr-backend="{}"><text x="{}" y="{}" font-size="3.5" text-anchor="middle">{}</text>"#,xml(label),xml(input.backend),cx,top+*row as f64*cell_h+5.,xml(label));
         for c in input.drawing.curves.iter().filter(|c|visible(c.line_class,options)){
             if c.points.len()<2{continue;}
-            let mut path=String::new();
-            for (i,&p) in c.points.iter().enumerate(){let [x,y]=map(p);let _=write!(path,"{} {x:.6} {y:.6} ",if i==0{"M"}else{"L"});}
+            let (path,representation,metadata)=svg_curve_path(&c.points,c.exact.as_ref(),scale,&map)?;
+            let segments=c.source_segments.iter().map(|id|{let(k,n)=source(id.source);format!("{k}:{n}:{}",id.segment_index)}).collect::<Vec<_>>().join(" ");
+            let exact_attr=metadata.map(|value|format!(" data-exact-mm=\"{}\"",xml(&value.to_string()))).unwrap_or_default();
             let ids=c.source_topology_ids.iter().map(|id|id.0.to_string()).collect::<Vec<_>>().join(" ");
             let kinds=c.source_entities.iter().map(|s|source(*s).0).collect::<Vec<_>>().join(",");
             let stroke=if matches!(c.line_class,DrawingLineClass::VisibleOutline|DrawingLineClass::VisibleSharp){options.outline_mm}else{options.thin_mm};
             let dash=if c.line_class.is_hidden(){r#" stroke-dasharray="3 1.5""#}else{""};
-            let _=write!(svg,r#"<path d="{path}" data-source-topology-ids="{ids}" data-source-kinds="{kinds}" fill="none" stroke="black" stroke-width="{stroke}"{dash}/>"#);
+            let _=write!(svg,r#"<path d="{path}" data-source-topology-ids="{ids}" data-source-kinds="{kinds}" data-source-segments="{segments}" data-rendering="{representation}"{exact_attr} fill="none" stroke="black" stroke-width="{stroke}"{dash}/>"#);
         }
         for a in input.annotations.iter().filter(|a|show_annotation(a,options)){
             let (kind,id)=source(a.source);
@@ -212,7 +294,7 @@ mod tests {
     fn view(kind:ProjectionView)->DrawingView{
         let edge=ProjectionSource::Edge(TopologyId(7));
         let curve=DrawingCurve{source:edge,source_topology_ids:vec![TopologyId(7)],source_entities:vec![edge],
-            view:kind,line_class:DrawingLineClass::VisibleSharp,points:vec![[0.,0.],[20.,10.]],original_segment_count:1};
+            view:kind,line_class:DrawingLineClass::VisibleSharp,points:vec![[0.,0.],[20.,10.]],exact:None,source_segments:vec![],original_segment_count:1};
         let mut hidden=curve.clone();hidden.line_class=DrawingLineClass::HiddenSharp;
         DrawingView{view:Some(kind),curves:vec![curve,hidden],..Default::default()}
     }
@@ -240,4 +322,25 @@ mod tests {
         options.allow_reference_backend=true;
         assert!(export_svg(&input,&options,"",Some("A-A")).unwrap().contains("OCCT fallback"));
     }
+    #[test]
+    fn exact_line_and_full_ellipse_use_native_svg_geometry(){
+        let line=Exact::Line([1.,2.],[4.,6.]);
+        let (path,kind,meta)=svg_curve_path(&[],Some(&line),1.,|p|[p[0],-p[1]]).unwrap();
+        assert_eq!(kind,"exact-line");assert!(path.contains("L 4.000000000 -6.000000000"));assert!(meta.is_some());
+        let ellipse=Exact::Conic{centre:[0.,0.],radii:[5.,2.],x_axis:[1.,0.],y_axis:[0.,1.],t0:0.,t1:std::f64::consts::TAU};
+        let (path,kind,_)=svg_curve_path(&[],Some(&ellipse),2.,|p|[2.*p[0],-2.*p[1]]).unwrap();
+        assert_eq!(kind,"exact-conic");
+        assert_eq!(path.matches(" A ").count(),2);
+        assert!(path.contains("A 10.000000000 4.000000000"));
+        let mut b=Bounds::empty();include_exact_bounds(&mut b,ProjectionView::Front,&ellipse).unwrap();
+        assert!((b.span(0)-10.).abs()<1e-9 && (b.span(1)-4.).abs()<1e-9);
+    }
+    #[test]
+    fn rational_spline_data_is_preserved_without_claiming_svg_exactness(){
+        let nurbs=Exact::Nurbs{degree:1,poles:vec![[0.,0.],[2.,3.]],weights:vec![1.,2.],knots:vec![0.,0.,1.,1.],t0:0.,t1:1.};
+        let (_,kind,meta)=svg_curve_path(&[[0.,0.],[2.,3.]],Some(&nurbs),1.,|p|p).unwrap();
+        assert_eq!(kind,"sampled-nurbs-with-exact-data");
+        assert_eq!(meta.unwrap()["weights"],serde_json::json!([1.,2.]));
+    }
+
 }
