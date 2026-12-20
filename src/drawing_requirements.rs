@@ -593,7 +593,11 @@ fn requirement_inventory_impl(
         deferred_bindings.push(serde_json::json!({"id":deferred.id,"family":deferred.family,
             "reason":deferred.reason,"binding":bind_faces(&deferred.faces)?}));
     }
-    let native_placement=crate::native_pmi::place(brep,part,&input,&required,&requirement_links,section)?;
+    let reference_bindings=if section.is_none()&&records.complete!=Some(false){
+        crate::native_feature_notes::bindings(part,&input,&records.records,&conveyed,&bind_faces)?
+    }else{Vec::new()};
+    let (native_placement,reference_placement)=crate::native_pmi::place(brep,part,&input,&required,&requirement_links,section,&reference_bindings)?;
+    let reference_count=reference_placement.iter().filter(|row|row["status"]=="native_reference_placed").count();
     for (link,placement) in requirement_links.iter_mut().zip(&native_placement){
         if !link["native_cone_binding"].is_null()&&placement["status"]=="native_countersink_placed"{
             link["native_cone_binding"]["presentation_status"]=serde_json::json!("native_countersink_placed");
@@ -624,6 +628,7 @@ fn requirement_inventory_impl(
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
         "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":if placed_count>0{"native_partial"}else{"not_resolved"},
+        "native_feature_reference_bindings":reference_bindings,"native_feature_reference_placement":reference_placement,"native_feature_reference_placed_count":reference_count,
         "native_pmi_placement":native_placement,"native_pmi_placed_count":placed_count,"section_context":section_context,
         "candidate_status_counts":candidate_status_counts,
         "native_pmi_status_counts":placement_status_counts,"native_pmi_unplaced_reason_counts":unplaced_reason_counts,

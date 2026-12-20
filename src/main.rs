@@ -16,6 +16,7 @@ mod drawing_engine;
 mod drawing_sheet;
 mod drawing_requirements;
 mod native_pmi;
+mod native_feature_notes;
 mod upstream_hlr;
 mod step_snapshot;
 mod step_upstream;
@@ -2125,7 +2126,7 @@ impl MyCadApp {
 
     fn export_selected_drawing(&mut self, ctx:&egui::Context) {
         if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
-        let include_plan=self.drawing_options.annotations;
+        let include_plan=self.drawing_options.annotations||self.drawing_options.feature_reference_notes;
         let result=(||->Result<(String,usize,Option<cad_ir::GeometryId>,Vec<serde_json::Value>,Arc<Vec<ModelProjectionView>>),String>{
             let topology=self.selected_drawing_topology()?;
             if include_plan&&(topology.recognizer_failure_count!=0||topology.geometry_id.is_none()){
@@ -2172,12 +2173,15 @@ impl MyCadApp {
                 let (inventory,required,conveyed)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
                     |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry_id))?;
                 drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
-                let native=drawing_sheet::native_dimensions(&inventory)?;
+                let mut native=if options.annotations{drawing_sheet::native_dimensions(&inventory)?}else{Vec::new()};
+                let required_placed=native.len();
+                if options.feature_reference_notes{native.extend(drawing_sheet::native_reference_dimensions(&inventory)?);}
+                let reference_placed=native.len()-required_placed;
                 let inputs:Vec<_>=projection_views.iter().map(|p|SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend:"Haecceity",section:None}).collect();
                 let svg=drawing_sheet::export_svg_with_native(&inputs,&options,&title,None,&native)?;
                 let svg=drawing_sheet::attach_native_dimension_plan(svg,&inventory,geometry_id.0)?;
                 std::fs::write(&path,svg).map_err(|e|format!("写入 SVG 失败：{e}"))?;
-                Ok(format!("原版尺寸要求 {required} 项；Haecceity 已绘制 {} 项尺寸，未放置 {} 项；已表达或延后 {conveyed} 项：{}",native.len(),required.saturating_sub(native.len()),path.display()))
+                Ok(format!("原版尺寸要求 {required} 项；已绘制 {required_placed} 项尺寸、{reference_placed} 项参考标注；未绘制尺寸 {} 项；已表达或延后 {conveyed} 项：{}",required.saturating_sub(required_placed),path.display()))
             })();
             let _=sender.send(result);
             ctx.request_repaint();
@@ -6518,6 +6522,8 @@ impl eframe::App for MyCadApp {
                                     });
                                     ribbon_popup_group(ui, "标注", "↔", |popup| {
                                         popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及可验证标注");
+                                        popup.checkbox(&mut self.drawing_options.feature_reference_notes,"延后加工特征参考标注（普通图）");
+                                        popup.label("REF：圆角、倒角、槽、型腔、通道、凸台的原版识别值；不作为制造要求。");
                                         popup.label("原版 PMI：线性尺寸、孔深、孔/轴直径、计数孔径、孔轴位置、孔阵列节距、沉头孔大径及全锥角。剖视图仅放置已核验孔深。");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.annotation_stroke_mm,0.09..=0.5).text("PMI 标注线宽 mm"));
                                         popup.label("原版标注字形及布局由 Haecceity 生成，当前随图纸比例缩放。");

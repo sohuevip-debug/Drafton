@@ -146,8 +146,8 @@ pub(crate) fn depth_face_indices(binding:&HoleSizeBinding<'_>,r:&Required)->Opti
 /// the inventory until their native PMI feature semantics can be mapped.
 pub(crate) fn place(
     brep:&BRepTopology,part:&Part,input:&Input,required:&[Required],links:&[serde_json::Value],
-    section:Option<&SectionContext<'_>>,
-)->Result<Vec<serde_json::Value>,String>{
+    section:Option<&SectionContext<'_>>,reference_bindings:&[serde_json::Value],
+)->Result<(Vec<serde_json::Value>,Vec<serde_json::Value>),String>{
     if section.is_some_and(|s|!s.valid()){return Err("原版剖切坐标或视图不一致".into());}
     let cut_faces=section.map(SectionContext::cut_face_ids);
     if required.len()!=links.len(){return Err("尺寸规划与关联记录数不一致".into());}
@@ -344,7 +344,8 @@ pub(crate) fn place(
         place_grouped_bore_diameters(brep,part,input,required,links,&mut layout,&mut result)?;
         place_countersink_quantities(brep,part,required,links,&mut layout,&mut result)?;
     }
-    Ok(result)
+    let references=if section.is_none(){crate::native_feature_notes::place(brep,part,reference_bindings,&mut layout)?}else{Vec::new()};
+    Ok((result,references))
 }
 
 /// Diameter adapter: original explicitly supplied stage faces, one

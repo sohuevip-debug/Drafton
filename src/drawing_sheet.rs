@@ -56,6 +56,7 @@ pub(crate) struct SheetOptions {
     pub(crate) hidden_dash_mm: f64,
     pub(crate) hidden_gap_mm: f64,
     pub(crate) annotations: bool,
+    pub(crate) feature_reference_notes: bool,
     pub(crate) centerlines: bool,
     pub(crate) hatch: bool,
     pub(crate) hatch_spacing_mm: f64,
@@ -67,7 +68,7 @@ impl Default for SheetOptions {
         Self {paper:Paper::A3,landscape:true,frame:true,title_block:true,drawing_number:String::new(),author:String::new(),revision:String::new(),material:String::new(),checker:String::new(),
             binding_margin_mm:20.,frame_margin_mm:10.,frame_line_mm:0.5,
             scale:SheetScale::Auto,first_angle:true,isometric:true,hidden:true,smooth:false,outline_mm:0.5,thin_mm:0.25,
-            annotation_text_mm:3.5,annotation_stroke_mm:0.25,hidden_dash_mm:3.,hidden_gap_mm:1.5,annotations:false,centerlines:false,hatch:true,hatch_spacing_mm:3.,hatch_angle_deg:45.,allow_reference_backend:false}
+            annotation_text_mm:3.5,annotation_stroke_mm:0.25,hidden_dash_mm:3.,hidden_gap_mm:1.5,annotations:false,feature_reference_notes:false,centerlines:false,hatch:true,hatch_spacing_mm:3.,hatch_angle_deg:45.,allow_reference_backend:false}
     }
 }
 
@@ -213,6 +214,7 @@ pub(crate) struct NativeDimension {
     pub(crate) text:String,
     pub(crate) face_ids:Vec<u64>,
     pub(crate) section_only:bool,
+    pub(crate) reference_only:bool,
     pub(crate) polylines:Vec<Vec<[f64;2]>>,
 }
 
@@ -354,11 +356,55 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         if polylines.is_empty()||polylines.iter().any(|l|l.len()<2)||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){
             return Err("原版 PMI 笔画不完整".into());
         }
-        dimensions.push(NativeDimension{view,id:id.into(),text:text.into(),face_ids,section_only,polylines});
+        dimensions.push(NativeDimension{view,id:id.into(),text:text.into(),face_ids,section_only,reference_only:false,polylines});
     }
     if inventory["native_pmi_placed_count"].as_u64()!=Some(dimensions.len() as u64){
         return Err("原版 PMI 已布局计数不一致".into());
     }
+    Ok(dimensions)
+}
+
+/// Reference annotations are independent of established planner requirements.
+pub(crate) fn native_reference_dimensions(inventory:&serde_json::Value)->Result<Vec<NativeDimension>,String>{
+    let bindings=inventory["native_feature_reference_bindings"].as_array().ok_or("原版参考标注关联缺失")?;
+    let rows=inventory["native_feature_reference_placement"].as_array().ok_or("原版参考标注布局缺失")?;
+    let conveyed=inventory["conveyed"].as_array().ok_or("原版延后尺寸清单缺失")?;
+    if !inventory["section_context"].is_null()||rows.len()!=bindings.len(){return Err("原版参考标注作用域或数量不一致".into());}
+    let mut dimensions=Vec::new();
+    let mut seen=std::collections::BTreeSet::new();
+    for (binding,row) in bindings.iter().zip(rows){
+        let id=binding["reference_id"].as_str().ok_or("原版参考 ID 缺失")?;
+        if row["reference_id"].as_str()!=Some(id)||!seen.insert(id){return Err("原版参考身份重复或不符".into());}
+        if row["status"]=="unplaced"{continue;}
+        let deferred=binding["deferred_id"].as_str().ok_or("原版延后项 ID 缺失")?;
+        let record=binding["record_id"].as_str().filter(|s|!s.is_empty()).ok_or("原版参考特征身份缺失")?;
+        if id.strip_prefix("ref:")!=Some(record){return Err("原版参考记录身份不一致".into());}
+        if row["status"]!="native_reference_placed"||row["deferred_id"].as_str()!=Some(deferred)||
+            row["record_id"]!=binding["record_id"]||row["text"]!=binding["text"]||
+            !conveyed.iter().any(|c|c["id"].as_str()==Some(deferred)&&c["by"].as_array().is_some_and(Vec::is_empty)&&
+                c["why"].as_str().is_some_and(|s|s.starts_with("deferred:"))){
+            return Err("原版参考标注与延后记录不一致".into());
+        }
+        let text=row["text"].as_str().filter(|t|t.ends_with(" REF")).ok_or("原版参考标注缺少 REF")?;
+        let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版参考视图无效")?;
+        let face_ids=serde_json::from_value::<Vec<u64>>(row["face_topology_ids"].clone()).map_err(|e|format!("原版参考面无效：{e}"))?;
+        let expected=serde_json::from_value::<Vec<u64>>(binding["binding"]["face_topology_ids"].clone()).map_err(|e|format!("原版参考面无效：{e}"))?;
+        let site=row["site_face_topology_id"].as_u64().ok_or("原版参考位置面缺失")?;
+        let point=serde_json::from_value::<[f64;3]>(row["site_mm"].clone()).map_err(|e|format!("原版参考位置无效：{e}"))?;
+        if face_ids.is_empty()||face_ids!=expected||face_ids.iter().collect::<std::collections::BTreeSet<_>>().len()!=face_ids.len()||
+            !face_ids.contains(&site)||point.iter().any(|v|!v.is_finite())||
+            !binding["sites"].as_array().is_some_and(|sites|sites.iter().any(|f|
+                f["binding"]["face_topology_ids"][0].as_u64()==Some(site)&&
+                f["binding"]["projection_candidates"].as_array().is_some_and(|ps|ps.iter().any(|p|p["view"].as_str()==Some(view.label())&&p["hidden"]==false)))){
+            return Err("原版参考标注面、位置或可见投影不一致".into());
+        }
+        let polylines=serde_json::from_value::<Vec<Vec<[f64;2]>>>(row["polylines_mm"].clone()).map_err(|e|format!("原版参考笔画无效：{e}"))?;
+        if polylines.is_empty()||polylines.iter().any(|l|l.len()<2)||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){
+            return Err("原版参考笔画不完整".into());
+        }
+        dimensions.push(NativeDimension{view,id:id.into(),text:text.into(),face_ids,section_only:false,reference_only:true,polylines});
+    }
+    if inventory["native_feature_reference_placed_count"].as_u64()!=Some(dimensions.len() as u64){return Err("原版参考标注计数不一致".into());}
     Ok(dimensions)
 }
 
@@ -541,7 +587,8 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
         }
         for dimension in native.iter().filter(|d|d.view==input.view){
             let ids=dimension.face_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
-            let _=write!(svg,r#"<g data-native-pmi="Haecceity" data-requirement-id="{}" data-face-ids="{}" aria-label="{}">"#,
+            let id_kind=if dimension.reference_only{"data-reference-id"}else{"data-requirement-id"};
+            let _=write!(svg,r#"<g data-native-pmi="Haecceity" {id_kind}="{}" data-face-ids="{}" aria-label="{}">"#,
                 xml(&dimension.id),ids,xml(&dimension.text));
             for points in &dimension.polylines{
                 let (path,_,_)=svg_curve_path(points,None,scale,&map)?;
@@ -581,6 +628,32 @@ mod tests {
         assert!(!svg.contains("等轴测"));
         options.scale=SheetScale::Ten;
         assert!(export_svg(&inputs,&options,"",None).is_err());
+    }
+    #[test]
+    fn original_feature_reference_is_separate_from_required_pmi(){
+        let view=ProjectionView::Top.label();
+        let report=serde_json::json!({"required":[],"native_pmi_placement":[],"native_pmi_placed_count":0,
+            "conveyed":[{"id":"deferred:slots:1","by":[],"why":"deferred: owned by slots"}],
+            "native_feature_reference_bindings":[{"reference_id":"ref:slots/0","record_id":"slots/0","deferred_id":"deferred:slots:1",
+                "text":"SLOT W 6 L 20 REF","binding":{"face_topology_ids":[7]},
+                "sites":[{"binding":{"face_topology_ids":[7],"projection_candidates":[{"view":view,"hidden":false}]}}]}],
+            "native_feature_reference_placement":[{"reference_id":"ref:slots/0","record_id":"slots/0","deferred_id":"deferred:slots:1",
+                "status":"native_reference_placed","view":view,"text":"SLOT W 6 L 20 REF","face_topology_ids":[7],
+                "site_face_topology_id":7,"site_mm":[1.,2.,3.],"polylines_mm":[[[0.,0.],[1.,1.]]]}],
+            "native_feature_reference_placed_count":1});
+        assert!(native_dimensions(&report).unwrap().is_empty());
+        let refs=native_reference_dimensions(&report).unwrap();
+        assert_eq!(refs.len(),1);
+        assert!(refs[0].reference_only);
+        let mut bad=report.clone();
+        bad["conveyed"][0]["by"]=serde_json::json!(["manufacturing/size"]);
+        assert!(native_reference_dimensions(&bad).is_err());
+        let mut bad=report.clone();
+        bad["native_feature_reference_placement"][0]["site_face_topology_id"]=serde_json::json!(9);
+        assert!(native_reference_dimensions(&bad).is_err());
+        let mut bad=report.clone();
+        bad["native_feature_reference_placement"][0]["text"]=serde_json::json!("SLOT W 6 L 20");
+        assert!(native_reference_dimensions(&bad).is_err());
     }
     #[test]
     fn title_frame_hidden_line_and_scale_settings_reach_svg(){
