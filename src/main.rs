@@ -304,7 +304,16 @@ pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepReco
         "candidate_count":recognition.candidate_count,
         "rejected_candidate_count":recognition.rejected_candidate_count,
         "recognizer_failure_count":recognition.recognizer_failure_count,
-        "topology_feature_count": recognition.topo_features.len(),"diagnostics":recognition.diagnostics})
+        "topology_feature_count": recognition.topo_features.len(),
+        "native_geometry_relation_coverage":serde_json::json!({
+            "evaluated":recognition.topology.native_relations_evaluated,
+            "eligible_faces":recognition.topology.native_relation_eligible_faces,
+            "candidate_pairs":recognition.topology.native_relation_candidate_pairs,
+            "checked_pairs":recognition.topology.native_relation_checked_pairs,
+            "skipped_groups":recognition.topology.native_relation_skipped_groups,
+            "published_relations":recognition.topology.native_relation_count,
+            "complete":recognition.topology.native_relations_evaluated && recognition.topology.native_relation_skipped_groups==0}),
+        "diagnostics":recognition.diagnostics})
 }
 
 fn attach_upstream_annotations(views: &mut [ModelProjectionView], features: &[RecognizedFeature]) {
@@ -6364,6 +6373,7 @@ impl eframe::App for MyCadApp {
                                         ]),
                                         ("几何关系", &[
                                             topology_features::TopoGeomFeatureKind::CoaxialFaces,
+                                            topology_features::TopoGeomFeatureKind::SameDiameterCoaxialFaces,
                                             topology_features::TopoGeomFeatureKind::CoplanarFaces,
                                             topology_features::TopoGeomFeatureKind::ParallelFaces,
                                             topology_features::TopoGeomFeatureKind::PerpendicularFaces,
@@ -7006,6 +7016,14 @@ fn draw_geometry_topology_summary(
                 summary.unknown_adjacencies,
             ));
             ui.end_row();
+            ui.label("原版几何关系检查");
+            ui.label(if summary.native_relations_evaluated {format!("{}/{} 对；{} 项关系",summary.native_relation_checked_pairs,summary.native_relation_candidate_pairs,summary.native_relation_count)} else {"未执行".into()});
+            ui.end_row();
+            if summary.native_relation_skipped_groups>0 {
+                ui.label("几何关系覆盖");
+                ui.label(format!("{} 个范围未检查",summary.native_relation_skipped_groups));
+                ui.end_row();
+            }
             ui.label("边界 / 非流形 / 未引用边");
             ui.label(format!(
                 "{} / {} / {}",

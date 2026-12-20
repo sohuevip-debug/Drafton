@@ -493,6 +493,13 @@ pub struct GeometryTopologySummary {
     pub non_manifold_edges: usize,
     pub unreferenced_edges: usize,
     pub connected_face_regions: usize,
+    /// Per-definition scope of the original Haecceity measure predicates.
+    pub native_relations_evaluated: bool,
+    pub native_relation_eligible_faces: usize,
+    pub native_relation_candidate_pairs: usize,
+    pub native_relation_checked_pairs: usize,
+    pub native_relation_skipped_groups: usize,
+    pub native_relation_count: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -782,6 +789,92 @@ fn map_part_topology(brep: &BRepTopology, graph: &BrepAag, part: &Part,
     Ok(out)
 }
 
+/// A carrier supplied directly by Haecceity's public geometry measurement API.
+/// In 0.7.3 axis() only admits resolved analytic cylinders, not cones or spheres.
+#[derive(Clone, Copy)]
+enum NativeRelationCarrier {
+    Plane(quiddity::kernel::measure::Plane),
+    Axis(quiddity::kernel::measure::Axis),
+}
+
+/// No locally chosen angular, distance or radius tolerance: the original
+/// measure predicates are the same ones used by Quiddity datum candidates.
+fn native_relation_kinds(
+    a: NativeRelationCarrier, b: NativeRelationCarrier,
+) -> [Option<crate::topology::topology_features::TopoGeomFeatureKind>; 3] {
+    use crate::topology::topology_features::TopoGeomFeatureKind as K;
+    use quiddity::kernel::measure;
+    match (a,b) {
+        (NativeRelationCarrier::Plane(a), NativeRelationCarrier::Plane(b)) => [
+            measure::coplanar(&a,&b).then_some(K::CoplanarFaces),
+            measure::parallel(a.normal,b.normal).then_some(K::ParallelFaces),
+            measure::perpendicular(a.normal,b.normal).then_some(K::PerpendicularFaces),
+        ],
+        (NativeRelationCarrier::Axis(a), NativeRelationCarrier::Axis(b)) => [
+            measure::same_axis(&a,&b).then_some(K::CoaxialFaces),
+            measure::coaxial(&a,&b).then_some(K::SameDiameterCoaxialFaces),
+            if measure::parallel(a.direction,b.direction) { Some(K::ParallelAxes) }
+            else { measure::perpendicular(a.direction,b.direction).then_some(K::PerpendicularAxes) },
+        ],
+        (NativeRelationCarrier::Axis(a), NativeRelationCarrier::Plane(p))
+        | (NativeRelationCarrier::Plane(p), NativeRelationCarrier::Axis(a)) => [
+            measure::perpendicular(a.direction,p.normal).then_some(K::AxisParallelToPlane),
+            measure::parallel(a.direction,p.normal).then_some(K::AxisNormalToPlane),
+            None,
+        ],
+    }
+}
+
+/// The original API provides pair predicates, not an all-pairs result table.
+/// Enumerate each unordered pair once, scoped to its native solid (unowned
+/// faces form the separate open-topology scope). Do not materialize millions
+/// of pair records on large models: leave entire over-budget scopes unexamined
+/// and publish the precise coverage instead of reporting false zero results.
+const NATIVE_RELATION_PAIR_BUDGET: usize = 250_000;
+
+fn map_native_geometry_relations(
+    brep: &BRepTopology, part: &Part, summary: &mut GeometryTopologySummary,
+    pair_budget: usize,
+) -> Result<Vec<crate::topology::topology_features::TopoGeomFeature>,String> {
+    use crate::topology::topology_features::TopoGeomFeature;
+    use quiddity::kernel::measure;
+    crate::step_upstream::validate_ordered_domain(brep,part)?;
+    let mut groups: BTreeMap<Option<usize>,Vec<(TopologyId,NativeRelationCarrier)>> = BTreeMap::new();
+    for (index,face) in part.faces.iter().enumerate() {
+        let carrier = measure::plane(part,index).map(NativeRelationCarrier::Plane)
+            .or_else(|| measure::axis(part,index).map(NativeRelationCarrier::Axis));
+        if let Some(carrier) = carrier {
+            groups.entry(face.solid).or_default().push((brep.faces[index].id,carrier));
+        }
+    }
+    summary.native_relations_evaluated=true;
+    summary.native_relation_eligible_faces=groups.values().map(Vec::len).sum();
+    summary.native_relation_candidate_pairs=0;
+    summary.native_relation_checked_pairs=0;
+    summary.native_relation_skipped_groups=0;
+    summary.native_relation_count=0;
+    let mut out=Vec::new();
+    for faces in groups.values() {
+        let pairs=faces.len().saturating_mul(faces.len().saturating_sub(1))/2;
+        summary.native_relation_candidate_pairs=summary.native_relation_candidate_pairs.saturating_add(pairs);
+        if pairs>pair_budget.saturating_sub(summary.native_relation_checked_pairs) {
+            summary.native_relation_skipped_groups+=1;
+            continue;
+        }
+        summary.native_relation_checked_pairs+=pairs;
+        for (i,&(left,a)) in faces.iter().enumerate() {
+            for &(right,b) in faces.iter().skip(i+1) {
+                for kind in native_relation_kinds(a,b).into_iter().flatten() {
+                    out.push(TopoGeomFeature {kind,entity_id:left,entity_kind:"Face",
+                        related_entity_ids:vec![right],detail:"Haecceity measure 原版解析面关系（同一实体范围）".into()});
+                }
+            }
+        }
+    }
+    summary.native_relation_count=out.len();
+    Ok(out)
+}
+
 /// Update face-pair statistics from independently classified source edges.
 pub fn apply_native_adjacencies(
     brep: &BRepTopology,
@@ -871,10 +964,14 @@ pub(crate) fn recognize_mapped_part(brep:&BRepTopology,graph:&BrepAag,part:&Part
     crate::step_upstream::validate_ordered_domain(brep,part)?;
     let mut topology=summarize_aag_topology(brep,graph);
     let edge_adjacencies = classify_brep_adjacencies_from_part(graph, part);
-    let topo_features = map_part_topology(brep, graph, part, &edge_adjacencies)?;
+    let mut topo_features = map_part_topology(brep, graph, part, &edge_adjacencies)?;
+    topo_features.extend(map_native_geometry_relations(brep,part,&mut topology,NATIVE_RELATION_PAIR_BUDGET)?);
+    let mut diagnostics=diagnostics;
+    if topology.native_relation_skipped_groups>0 {
+        diagnostics.push(format!("Haecceity 几何关系检查 {}/{} 面对；{} 个实体范围超出上限未检查，不代表没有关系。",topology.native_relation_checked_pairs,topology.native_relation_candidate_pairs,topology.native_relation_skipped_groups));
+    }
     apply_aag_adjacencies(graph,&mut topology,&edge_adjacencies);
     if part.solids.is_empty() {
-        let mut diagnostics = diagnostics;
         diagnostics.push("该 B-Rep 没有闭合实体，仅完成几何/拓扑分析；本阶段暂不对开放 Shell/Sheet Body 执行加工特征识别。".into());
         return Ok(BRepRecognition {
             topo_features,
@@ -4048,6 +4145,57 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(actual,expected);
         assert_eq!(actual.len(),12);
+    }
+
+    #[test]
+    fn native_measure_relation_semantics_are_not_extended_by_adapter() {
+        use crate::topology::topology_features::TopoGeomFeatureKind as K;
+        use quiddity::kernel::measure::{Axis,Plane};
+        let axis=|point,direction,radius| NativeRelationCarrier::Axis(Axis::new(point,direction,radius));
+        let plane=|normal,point| NativeRelationCarrier::Plane(Plane::new(normal,point));
+        let kinds=|a,b| native_relation_kinds(a,b).into_iter().flatten().collect::<BTreeSet<_>>();
+        let x=axis([0.,0.,0.],[1.,0.,0.],2.);
+        let coaxial_other_radius=axis([5.,0.,0.],[-1.,0.,0.],3.);
+        let same=kinds(x,coaxial_other_radius);
+        assert!(same.contains(&K::CoaxialFaces));
+        assert!(same.contains(&K::ParallelAxes));
+        assert!(!same.contains(&K::SameDiameterCoaxialFaces));
+        assert!(kinds(x,axis([1.,0.,0.],[1.,0.,0.],2.)).contains(&K::SameDiameterCoaxialFaces));
+        assert!(!kinds(x,axis([0.,1.,0.],[1.,0.,0.],2.)).contains(&K::CoaxialFaces));
+        // These skew axes have square directions, not an intersection.
+        let skew=axis([0.,0.,10.],[0.,1.,0.],2.);
+        assert_eq!(kinds(x,skew),BTreeSet::from([K::PerpendicularAxes]));
+        let p=plane([0.,0.,1.],[0.,0.,0.]);
+        let opposite=plane([0.,0.,-1.],[0.,0.,0.]);
+        assert_eq!(kinds(p,opposite),BTreeSet::from([K::ParallelFaces]));
+        assert!(kinds(p,plane([0.,0.,1.],[3.,4.,0.])).contains(&K::CoplanarFaces));
+        assert_eq!(kinds(p,x),BTreeSet::from([K::AxisParallelToPlane]));
+        assert_eq!(kinds(p,axis([0.,0.,0.],[0.,0.,1.],2.)),BTreeSet::from([K::AxisNormalToPlane]));
+    }
+
+    #[test]
+    fn native_measure_cube_pairs_and_budget_are_exact() {
+        use crate::topology::topology_features::TopoGeomFeatureKind as K;
+        let solid=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::new(2.,3.,4.));
+        let source=crate::step_snapshot::extract(&solid).expect("native snapshot");
+        let built=build_haecceity_part(&source.brep,1.0).expect("Haecceity input");
+        let mut summary=GeometryTopologySummary::default();
+        let mapped=map_native_geometry_relations(&source.brep,&built.part,&mut summary,15).unwrap();
+        assert_eq!(summary.native_relation_eligible_faces,6);
+        assert_eq!(summary.native_relation_candidate_pairs,15);
+        assert_eq!(summary.native_relation_checked_pairs,15);
+        assert_eq!(mapped.iter().filter(|r|r.kind==K::ParallelFaces).count(),3);
+        assert_eq!(mapped.iter().filter(|r|r.kind==K::PerpendicularFaces).count(),12);
+        assert_eq!(mapped.iter().filter(|r|r.kind==K::CoplanarFaces).count(),0);
+        let face_ids=source.brep.faces.iter().map(|f|f.id).collect::<BTreeSet<_>>();
+        assert!(mapped.iter().all(|r|face_ids.contains(&r.entity_id)
+            && r.related_entity_ids.len()==1 && face_ids.contains(&r.related_entity_ids[0])
+            && r.entity_id!=r.related_entity_ids[0]));
+        let skipped=map_native_geometry_relations(&source.brep,&built.part,&mut summary,14).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(summary.native_relation_candidate_pairs,15);
+        assert_eq!(summary.native_relation_checked_pairs,0);
+        assert_eq!(summary.native_relation_skipped_groups,1);
     }
 
     #[test]

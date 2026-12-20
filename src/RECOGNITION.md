@@ -172,3 +172,24 @@ families. This is a temporary performance cost, not an alternative local
 algorithm. The headless evaluator reuses the full native document (no third
 recognition). Completion of all supplemental families is not a real-model
 accuracy or Windows build claim.
+
+### Phase 2: direct Haecceity analytic geometry relations
+
+The pinned native `kernel::measure` module exposes `plane`, `axis`,
+`parallel`, `perpendicular`, `coplanar`, `same_axis` and `coaxial`.
+Drafton enumerates unordered resolved analytic carriers per original solid
+(or the separate unowned/open topology scope) and publishes only these
+predicates' positive results, with both source Face IDs. No application
+tolerances or geometric fitting are introduced. In the original API
+`same_axis` means the same line at any radius; `coaxial` also requires the
+same diameter. Coplanar means same-facing plane normals, and perpendicular
+axis directions do not establish an actual intersection. The native axis
+extractor in this release admits cylinders only.
+
+The relation evaluation has an explicit per-definition 250,000 candidate-pair
+budget to protect large views from quadratic publication. A whole scope
+outside the budget is left unexamined, not silently truncated. Eligible
+faces, candidate/checked pairs, skipped scope count and relation count are
+exposed in the property summary and headless export. This coverage is
+separate from recognition of machining features and never implies complete
+coverage of other surface types.
