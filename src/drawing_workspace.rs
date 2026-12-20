@@ -87,6 +87,7 @@ struct Sheet{
     zoom:f32,
     pan:Vec2,
     selection:Option<ProjectionSource>,
+    feature_sources:Vec<ProjectionSource>,
 }
 #[derive(Default)]
 pub(crate) struct Workspace{
@@ -99,7 +100,7 @@ impl Workspace{
     pub(crate) fn add(&mut self,title:String,geometry:Option<cad_ir::GeometryId>,page:Page){
         self.next_id+=1;
         let id=self.next_id;
-        self.sheets.push(Sheet{id,title,geometry,page,zoom:1.,pan:Vec2::ZERO,selection:None});
+        self.sheets.push(Sheet{id,title,geometry,page,zoom:1.,pan:Vec2::ZERO,selection:None,feature_sources:Vec::new()});
         self.active=Some(id);
     }
     pub(crate) fn tabs(&mut self,ui:&mut egui::Ui){
@@ -138,8 +139,35 @@ impl Workspace{
         let Some(index)=index else{return false};
         let sheet=&mut self.sheets[index];
         sheet.selection=Some(source);
+        sheet.feature_sources.clear();
         self.active=Some(sheet.id);
         true
+    }
+    /// Highlight only directly attributable projection sources from an existing feature.
+    /// Prefer the page with the greatest number of distinct matching sources.
+    pub(crate) fn locate_feature_sources(&mut self,geometry:cad_ir::GeometryId,sources:&[ProjectionSource])->usize{
+        let mut best=None;
+        let mut best_count=0;
+        for (index,sheet) in self.sheets.iter().enumerate(){
+            if sheet.geometry!=Some(geometry){continue;}
+            let mut matched=Vec::new();
+            for line in &sheet.page.lines{
+                if let Some(source)=line.source{
+                    if sources.contains(&source)&&!matched.contains(&source){matched.push(source);}
+                }
+            }
+            let count=matched.len();
+            if count>best_count||(count>0&&count==best_count&&self.active==Some(sheet.id)){
+                best=Some((index,matched));
+                best_count=count;
+            }
+        }
+        let Some((index,matched))=best else{return 0};
+        let sheet=&mut self.sheets[index];
+        sheet.selection=None;
+        sheet.feature_sources=matched;
+        self.active=Some(sheet.id);
+        best_count
     }
     pub(crate) fn selected_source(&self)->Option<(cad_ir::GeometryId,ProjectionSource)>{
         let sheet=self.sheets.iter().find(|s|Some(s.id)==self.active)?;
@@ -159,7 +187,7 @@ impl Workspace{
             }
             remove=ui.button("删除 Sheet").clicked();
         });
-        ui.horizontal(|ui|{ui.label("名称");ui.text_edit_singleline(&mut sheet.title);ui.label(format!("选中：{:?}",sheet.selection));});
+        ui.horizontal(|ui|{ui.label("名称");ui.text_edit_singleline(&mut sheet.title);ui.label(format!("选中：{:?}；特征投影 {} 项",sheet.selection,sheet.feature_sources.len()));});
         if remove{self.sheets.retain(|s|s.id!=id);self.active=self.sheets.last().map(|s|s.id);return;}
         let (rect,response)=ui.allocate_exact_size(ui.available_size().max(Vec2::splat(1.)),Sense::click_and_drag());
         let painter=ui.painter_at(rect);
@@ -186,6 +214,7 @@ impl Workspace{
         let painter=painter.with_clip_rect(rect.intersect(paper));
         if response.clicked()&&!response.double_clicked(){
             sheet.selection=None;
+            sheet.feature_sources.clear();
             if let Some(mouse)=response.interact_pointer_pos().filter(|p|paper.contains(*p)){
                 let mut candidates=Vec::new();
                 for line in &sheet.page.lines{
@@ -201,7 +230,7 @@ impl Workspace{
             }
         }
         for line in sheet.page.hatch_lines.iter().chain(&sheet.page.lines){
-            let selected=line.source.is_some()&&line.source==sheet.selection;
+            let selected=line.source.is_some_and(|source|sheet.selection==Some(source)||sheet.feature_sources.contains(&source));
             let stroke=Stroke::new((line.width as f32*scale).max(0.6),if selected{Color32::from_rgb(0,110,220)}else{Color32::BLACK});
             let points:Vec<Pos2>=line.points.iter().copied().map(&map).collect();
             if let Some([dash,gap])=line.dash{
