@@ -275,6 +275,22 @@ mod tests{
             assert!(projections.iter().any(|row|row["view"].as_str()==Some(view.label())));
         }
         assert_eq!(report["dimension_anchor_status"],"not_resolved");
+        let links=report["requirement_links"].as_array().unwrap();
+        assert_eq!(links.len(),required);
+        for (link,requirement) in links.iter().zip(report["required"].as_array().unwrap()){
+            assert_eq!(link["requirement_id"],requirement["id"]);
+            assert_eq!(link["anchor_status"],"candidate_only");
+            for role in ["from_projected","to_projected"] {
+                if let Some(points)=link["links"][role].as_array(){
+                    assert_eq!(points.len(),crate::machining::legacy_quiddity::ProjectionView::ALL.len());
+                    for point in points {
+                        let xy=point["point_mm"].as_array().unwrap();
+                        assert_eq!(xy.len(),2);
+                        assert!(xy.iter().all(|v|v.as_f64().is_some_and(f64::is_finite)));
+                    }
+                }
+            }
+        }
         for (index,face) in report["faces"].as_array().unwrap().iter().enumerate(){
             assert_eq!(face["topology_id"].as_u64(),Some(snapshot.brep.faces[index].id.0));
         }
