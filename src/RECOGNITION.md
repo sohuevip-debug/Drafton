@@ -207,3 +207,26 @@ are created only for unique exact identities; unresolved links are exported
 separately as `unlinked_ui_members`, not guessed or counted as vanished
 physical pattern members. The original groups remain highlightable with
 the parent pattern and the property view shows the native member IDs.
+
+
+### Phase 2/3 corrective integration: native coverage and drawing requirements
+
+- A successful CAD-IR recognition publishes the original Haecceity relation
+  coverage from the mapped recognition result, not a second AAG-only summary.
+- An incomplete supplemental recognition/6 mapping is a recognition failure
+  for drawing eligibility; verified evidence/1 rows remain independently
+  audited and available. Mapping parity is not machining ground-truth accuracy.
+- Legacy feature/overall dimension-annotation builders compile only in tests
+  as historical regression comparators. Preview and ordinary SVG export no
+  longer derive hole depths, overall dimensions or centerlines from these
+  builders.
+- The output ribbon can attach the unchanged Quiddity native dimension
+  requirements inventory to the exported SVG metadata, with explicit
+  not-placed status. The native planner's fresh HLR projection index must
+  match the cached native projection (typed origin, segment, visibility,
+  samples and exact curve parameters); OCCT fallback cannot be bound to it.
+  Plain geometry export remains available without the planner.
+- Native PMI attachment/visible dimension placement is not yet certified.
+  Never represent the requirements inventory as a complete dimensioned
+  manufacturing drawing. Windows compilation and model-level accuracy
+  regression are separate acceptance gates.

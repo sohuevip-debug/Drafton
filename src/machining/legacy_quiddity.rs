@@ -2175,6 +2175,7 @@ pub struct DrawingAnnotationCandidate {
     pub related_sources: Vec<ProjectionSource>,
 }
 
+#[cfg(test)]
 fn annotation_source(feature: &RecognizedFeature) -> Option<ProjectionSource> {
     feature.defining_faces.first().copied()
         .or_else(|| feature.constituent_faces.first().copied())
@@ -2183,11 +2184,13 @@ fn annotation_source(feature: &RecognizedFeature) -> Option<ProjectionSource> {
         .or_else(|| feature.boundary_edges.first().copied().map(ProjectionSource::Edge))
 }
 
+#[cfg(test)]
 fn json_f64(value: Option<&Value>) -> Option<f64> {
     let value = value?;
     value.as_f64().or_else(|| value.get("value").and_then(Value::as_f64))
 }
 
+#[cfg(test)]
 fn json_axis_vector(value: Option<&Value>) -> Option<[f64; 3]> {
     if let Some(vector) = json_vec3(value) {
         return vector_unit(vector);
@@ -2200,17 +2203,20 @@ fn json_axis_vector(value: Option<&Value>) -> Option<[f64; 3]> {
     }
 }
 
+#[cfg(test)]
 fn format_mm(value: f64) -> String {
     let value = format!("{value:.2}");
     value.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 // Share Haecceity's original camera frame with HLR and annotation placement.
+#[cfg(test)]
 type DrawingCamera = quiddity::kernel::hlr::View;
 
 /// Build conservative, source-linked annotation candidates from accepted B-rep features.
 /// These are measured geometry candidates; final collision-aware placement/rendering remains
 /// the responsibility of the drawing layout engine.
+#[cfg(test)]
 pub fn build_drawing_annotation_candidates(
     features: &[RecognizedFeature],
     views: &[ProjectionView],
@@ -2499,6 +2505,7 @@ pub fn build_drawing_annotation_candidates(
 
 /// Overall projected width/height dimensions for orthographic views, measured from
 /// the exact B-rep vertex envelope in millimetres and linked to a source Face.
+#[cfg(test)]
 fn sources_at_projected_extreme(
     curves: &[BRepProjectedCurve],
     axis: usize,
@@ -2516,6 +2523,7 @@ fn sources_at_projected_extreme(
     sources.into_iter().collect()
 }
 
+#[cfg(test)]
 fn split_primary_source(
     sources: Vec<ProjectionSource>,
 ) -> Option<(ProjectionSource, Vec<ProjectionSource>)> {
@@ -2526,6 +2534,7 @@ fn split_primary_source(
 
 /// Overall orthographic dimensions measured from the actual HLR curves. Each dimension
 /// links both extremal source entities; it never points at an arbitrary first B-rep face.
+#[cfg(test)]
 pub fn build_overall_dimension_candidates(
     views: &[(ProjectionView, &[BRepProjectedCurve])],
 ) -> Vec<DrawingAnnotationCandidate> {
