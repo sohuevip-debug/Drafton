@@ -872,6 +872,43 @@ struct ModelRecognizedFeature {
     feature: RecognizedFeature,
 }
 
+/// Identity is scoped to the current document and recognition publication.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum FeatureEvidenceIdentity {
+    Original { evidence_index: usize, family: String, family_record_index: usize },
+    Native { recognition_id: String, family: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FeatureIdentity {
+    model_index: usize,
+    geometry_id: cad_ir::GeometryId,
+    evidence: FeatureEvidenceIdentity,
+}
+
+impl ModelRecognizedFeature {
+    fn identity(&self) -> Option<FeatureIdentity> {
+        let evidence = match self.feature.native_recognition_id.as_ref() {
+            Some(id) if !id.is_empty() => FeatureEvidenceIdentity::Native {
+                recognition_id: id.clone(), family: self.feature.family.clone(),
+            },
+            Some(_) => return None,
+            None => FeatureEvidenceIdentity::Original {
+                evidence_index: self.feature.evidence_index,
+                family: self.feature.family.clone(),
+                family_record_index: self.feature.family_record_index,
+            },
+        };
+        Some(FeatureIdentity { model_index: self.model_index, geometry_id: self.geometry_id?, evidence })
+    }
+}
+
+fn unique_feature_identity_index(results: &[ModelRecognizedFeature], identity: &FeatureIdentity) -> Option<usize> {
+    let mut matches = results.iter().enumerate().filter(|(_, item)| item.identity().as_ref() == Some(identity));
+    let (index, _) = matches.next()?;
+    if matches.next().is_some() { None } else { Some(index) }
+}
+
 /// Relation indices are local to a single recognition publication, not global IDs.
 /// Never allow a malformed record to link into another definition or occurrence.
 fn rebase_feature_relations(feature: &mut RecognizedFeature, base: usize, count: usize) {
@@ -3556,6 +3593,18 @@ impl MyCadApp {
                 self.feature_results = results;
                 self.geometry_topology_results = topology_results;
                 self.feature_diagnostics = diagnostics;
+                let mut identities = std::collections::HashSet::new();
+                let mut duplicate_count = 0;
+                let mut missing_count = 0;
+                for item in &self.feature_results {
+                    match item.identity() {
+                        Some(identity) => { if !identities.insert(identity) { duplicate_count += 1; } },
+                        None => missing_count += 1,
+                    }
+                }
+                if duplicate_count > 0 || missing_count > 0 {
+                    self.feature_diagnostics.push(format!("特征证据身份诊断：重复记录 {duplicate_count}，缺失身份 {missing_count}；不合并原始识别结果"));
+                }
                 self.active_feature_category = None;
                 self.tree_highlight_models.clear();
                 self.feature_highlight_models.clear();
@@ -4702,7 +4751,7 @@ impl MyCadApp {
                                                 if related.model_index != item.model_index || related.geometry_id != item.geometry_id { continue; }
                                                 let related_label = legacy_quiddity::family_label(&related.feature.family);
                                                 if ui.small_button(format!("定位 {}", related_label)).clicked() {
-                                                    selected_related_result = Some(*related_index);
+                                                    selected_related_result = related.identity();
                                                 }
                                             }
                                         });
@@ -4744,8 +4793,12 @@ impl MyCadApp {
         if let Some(index) = selected_result {
             self.select_feature_result(index);
         }
-        if let Some(index) = selected_related_result {
-            self.select_feature_result(index);
+        if let Some(identity) = selected_related_result {
+            if let Some(index) = unique_feature_identity_index(&self.feature_results, &identity) {
+                self.select_feature_result(index);
+            } else {
+                self.status = "关联特征缺少唯一证据身份，拒绝自动定位".into();
+            }
         }
         if let Some((topology_index, feature_index)) = selected_topology_feature {
             self.select_topology_feature(topology_index, feature_index);
