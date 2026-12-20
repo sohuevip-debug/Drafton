@@ -157,6 +157,28 @@ pub(crate) fn requirement_inventory(
             }
         }
     }
+    // Use the original pattern ID and member identities. Never reconstruct
+    // patterns from spacing or infer membership from projected circles.
+    let mut pattern_supports=Vec::new();
+    for pattern in &input.patterns {
+        let mut members=Vec::new();
+        for member in &pattern.members {
+            let mut supports=Vec::new();
+            for hole in input.holes.iter().filter(|h|&h.support.feature==member) {
+                supports.push(bind_faces(&hole.support.faces)?);
+            }
+            members.push(serde_json::json!({"feature":member,
+                "status":if supports.len()==1{"unique"}else if supports.is_empty(){"unresolved"}else{"ambiguous"},
+                "supports":supports}));
+        }
+        pattern_supports.push(serde_json::json!({"feature":pattern.id(),
+            "arrangement":pattern.arrangement,"members":members}));
+    }
+    let mut pattern_origins=Vec::new();
+    for support in quiddity::dimensioning::pattern_origins(&input) {
+        pattern_origins.push(serde_json::json!({"feature":support.feature,
+            "point_planner_frame":support.at,"binding":bind_faces(&support.faces)?}));
+    }
     let mut requirement_links=Vec::with_capacity(required.len());
     for requirement in &required {
         use quiddity::dimensioning::Kind;
@@ -191,7 +213,7 @@ pub(crate) fn requirement_inventory(
         "geometry_id":geometry_id.0,"status":"draft_requirements_not_final_dimensions",
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
-        "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"dimension_anchor_status":"not_resolved",
+        "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":"not_resolved",
     });
     // serde_json converts nonfinite floats to null; required nominals are
     // checked above; optional null metadata is intentionally retained.
