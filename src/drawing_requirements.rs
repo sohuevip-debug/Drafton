@@ -212,11 +212,28 @@ pub(crate) fn requirement_inventory(
         pattern_origins.push(serde_json::json!({"feature":support.feature,
             "point_planner_frame":support.at,"point_source_mm":source_point(support.at)?,"projected":project_point(support.at)?,"binding":bind_faces(&support.faces)?}));
     }
+    // Preserve the native tangent witness rather than substituting the cylinder axis.
+    let bind_support=|support:&quiddity::dimensioning::Support|->Result<serde_json::Value,String>{
+        let tangent=if let Some(t)=&support.tangent{
+            if !t.radius.is_finite() || t.radius<=0. {return Err("原生切点半径无效".into());}
+            serde_json::json!({"face":bind_faces(&[t.face])?,
+                "radius_mm":t.radius,"point_source_mm":source_point(t.point)?,
+                "projected":project_point(t.point)?,
+                "axis_point_source_mm":source_point(t.axis_point)?,
+                "axis_planner_frame":t.axis})
+        }else{serde_json::Value::Null};
+        Ok(serde_json::json!({"feature":support.feature,"body":support.body,
+            "plane":support.plane,"binding":bind_faces(&support.faces)?,
+            "point_source_mm":source_point(support.at)?,"projected":project_point(support.at)?,
+            "tangent":tangent}))
+    };
     let mut requirement_links=Vec::with_capacity(required.len());
     for requirement in &required {
         use quiddity::dimensioning::Kind;
         let links=match &requirement.kind {
-            Kind::Location{from,to,..}=>serde_json::json!({
+            Kind::Location{from,to,direction,..}=>serde_json::json!({
+                "from_support":bind_support(from)?,"to_support":bind_support(to)?,
+                "direction_planner_frame":direction,
                 "from":bind_faces(&from.faces)?,"to":bind_faces(&to.faces)?,
                 "from_feature":from.feature,"to_feature":to.feature,
                 "from_source_mm":source_point(from.at)?,"to_source_mm":source_point(to.at)?,
@@ -229,9 +246,7 @@ pub(crate) fn requirement_inventory(
                     .filter(|support|&support.feature==feature).collect();
                 let mut bindings=Vec::new();
                 for support in supports {
-                    bindings.push(serde_json::json!({"binding":bind_faces(&support.faces)?,
-                        "point_planner_frame":support.at,"point_source_mm":source_point(support.at)?,
-                        "projected":project_point(support.at)?}));
+                    bindings.push(bind_support(support)?);
                 }
                 serde_json::json!({"feature":feature,"role":role,"supports":bindings,
                     "support_status":if bindings.is_empty(){"unresolved"}else if bindings.len()==1{"native_feature_support"}else{"ambiguous"}})
