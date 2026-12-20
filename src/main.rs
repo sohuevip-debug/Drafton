@@ -4011,9 +4011,14 @@ impl MyCadApp {
             let mut matches = self.geometry_topology_results.iter().enumerate().filter(|(_, topology)| {
                 topology.model_index == model_index && topology.geometry_id == item.geometry_id
             });
-            let (topology_index, _) = matches.next()?;
+            let (topology_index, topology) = matches.next()?;
             if matches.next().is_some() { return None; }
-            Some((topology_index, entity_id, kind.to_owned()))
+            let known = match kind {
+                "Face" => topology.native_face_ids.contains_key(&entity_id),
+                "Edge" => topology.native_edge_ids.contains_key(&entity_id),
+                _ => false,
+            } || topology.topo_features.iter().any(|f| f.entity_kind == kind && f.entity_id == entity_id);
+            known.then(|| (topology_index, entity_id, kind.to_owned()))
         });
 
         self.tree_highlight_models.clear();
@@ -4152,6 +4157,28 @@ impl MyCadApp {
 
     /// Resolve a viewport face through existing certified native maps.
     /// Mesh segment indices are not source Edge IDs; do not cast them.
+    /// Locate an explicitly selected typed topology entity without re-recognition.
+    fn locate_selected_topology_in_sheet(&mut self) {
+        let Some((index,id,kind))=self.selected_topology_entity.as_ref() else{return};
+        let Some(topology)=self.geometry_topology_results.get(*index) else{return};
+        if Some(topology.model_index)!=self.selected_model{
+            self.status="拓扑选择与当前构件不一致".into();return;
+        }
+        let Some(geometry)=topology.geometry_id else{
+            self.status="当前拓扑缺少稳定几何身份".into();return;
+        };
+        let source=match kind.as_str(){
+            "Face"=>ProjectionSource::Face(*id),
+            "Edge"=>ProjectionSource::Edge(*id),
+            _=>{self.status="当前拓扑类型没有直接投影身份".into();return;}
+        };
+        if self.drawing_workspace.locate_source(geometry,source){
+            self.status="已定位工程图中的原始拓扑投影".into();
+        }else{
+            self.status="现有图纸没有该拓扑的直接投影记录".into();
+        }
+    }
+
     fn locate_selected_face_in_sheet(&mut self){
         let Some(model)=self.selected_model else{return};
         let Some(face)=self.selected_face else{return};
@@ -7285,8 +7312,12 @@ impl eframe::App for MyCadApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             self.drawing_workspace.tabs(ui);
-            if self.drawing_workspace.active.is_none()&&self.selected_face.is_some(){
-                if ui.button("在工程图中定位所选面").clicked(){self.locate_selected_face_in_sheet();}
+            if self.drawing_workspace.active.is_none(){
+                if self.selected_face.is_some(){
+                    if ui.button("在工程图中定位所选面").clicked(){self.locate_selected_face_in_sheet();}
+                }else if self.selected_topology_entity.as_ref().is_some_and(|(_,_,kind)|matches!(kind.as_str(),"Face"|"Edge")){
+                    if ui.button("在工程图中定位所选拓扑").clicked(){self.locate_selected_topology_in_sheet();}
+                }
             }
             if self.drawing_workspace.active.is_some(){
                 if let Some((geometry,source))=self.drawing_workspace.selected_source(){
