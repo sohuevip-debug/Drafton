@@ -2177,7 +2177,7 @@ impl MyCadApp {
                 let svg=drawing_sheet::export_svg_with_native(&inputs,&options,&title,None,&native)?;
                 let svg=drawing_sheet::attach_native_dimension_plan(svg,&inventory,geometry_id.0)?;
                 std::fs::write(&path,svg).map_err(|e|format!("写入 SVG 失败：{e}"))?;
-                Ok(format!("原版尺寸要求 {required} 项；Haecceity 已绘制 {} 项线性尺寸，未放置 {} 项；已表达或延后 {conveyed} 项：{}",native.len(),required.saturating_sub(native.len()),path.display()))
+                Ok(format!("原版尺寸要求 {required} 项；Haecceity 已绘制 {} 项尺寸，未放置 {} 项；已表达或延后 {conveyed} 项：{}",native.len(),required.saturating_sub(native.len()),path.display()))
             })();
             let _=sender.send(result);
             ctx.request_repaint();
@@ -6494,8 +6494,8 @@ impl eframe::App for MyCadApp {
                                         popup.add(egui::Slider::new(&mut self.drawing_options.thin_mm,0.09..=0.5).text("细线 mm"));
                                     });
                                     ribbon_popup_group(ui, "标注", "↔", |popup| {
-                                        popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及已验证线性标注");
-                                        popup.label("Haecceity 原版笔画；未确认的孔径、中心线等保留为未放置要求。");
+                                        popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及可验证标注");
+                                        popup.label("Haecceity 原版线性尺寸及单孔孔径；未确认的标注保留为未放置要求。");
                                         popup.separator();
                                         if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("导出原版尺寸规划 JSON")).on_hover_text("调用 Quiddity 原版要求规划，保留 Face/Edge 身份及已表达/延后项；不自动确定设计基准或公差").clicked(){
                                             self.start_dimension_requirement_export(popup.ctx());popup.close();

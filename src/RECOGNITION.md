@@ -245,3 +245,11 @@ fits their bounds with the drawing. The report retains every required and
 conveyed claim and reports native placement separately. This is not a complete
 manufacturing drawing or a claim of model-level accuracy. Native size, pattern,
 centreline, and datum/tolerance bindings remain a separate acceptance gate.
+
+The next native PMI slice also binds a solitary, unthreaded, single-wall bore
+with the original `bore.diameter` role. It checks native cylinder radius,
+original nominal, resolved mouth, original visibility ray and the non-mirrored
+orthographic view; `dimension_in` and `Layout::place` draw the annotation. The
+layout reserves accepted native linear strokes before adding diameter callouts.
+Compound, threaded, grouped, and ambiguous bores remain unplaced; no partial
+coverage is reported as a fully dimensioned drawing.

@@ -395,7 +395,7 @@ pub(crate) fn requirement_inventory(
         *candidate_status_counts.entry(status.to_owned()).or_default()+=1;
     }
     let native_placement=crate::native_pmi::place(brep,part,&input,&required,&requirement_links)?;
-    let placed_count=native_placement.iter().filter(|row|row["status"]=="native_linear_placed").count();
+    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"))).count();
     let counts=(required.len(),conveyed.len());
     let result=serde_json::json!({
         "schema":"drafton.quiddity-dimension-requirements.v1","engine":"Quiddity 0.7.3",
@@ -458,11 +458,12 @@ mod tests{
         }
         let placement=report["native_pmi_placement"].as_array().unwrap();
         assert_eq!(placement.len(),required);
-        let placed=placement.iter().filter(|r|r["status"]=="native_linear_placed").count();
+        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"))).count();
         assert_eq!(report["native_pmi_placed_count"].as_u64(),Some(placed as u64));
+        assert!(placed>0,"cube must have at least one original PMI linear placement: {placement:?}");
         for (row,req) in placement.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(row["requirement_id"],req["id"]);
-            if row["status"]=="native_linear_placed"{
+            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed")){
                 assert_eq!(row["nominal"],req["nominal"]);
                 assert!(row["polylines_mm"].as_array().is_some_and(|v|!v.is_empty()));
                 for face in row["face_topology_ids"].as_array().unwrap(){

@@ -201,7 +201,7 @@ pub(crate) struct NativeDimension {
     pub(crate) view:ProjectionView,
     pub(crate) id:String,
     pub(crate) text:String,
-    pub(crate) face_ids:[u64;2],
+    pub(crate) face_ids:Vec<u64>,
     pub(crate) polylines:Vec<Vec<[f64;2]>>,
 }
 
@@ -214,12 +214,14 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         let id=row["requirement_id"].as_str().ok_or("PMI 要求 ID 缺失")?;
         if req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份不一致".into());}
         if row["status"]=="unplaced"{continue;}
-        if row["status"]!="native_linear_placed"||row["nominal"]!=req["nominal"]{
+        if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"))||row["nominal"]!=req["nominal"]{
             return Err("原版 PMI 状态或名义值不一致".into());
         }
         let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版 PMI 视图不支持")?;
         let text=row["text"].as_str().filter(|t|!t.is_empty()).ok_or("原版 PMI 文字缺失")?;
-        let face_ids=serde_json::from_value::<[u64;2]>(row["face_topology_ids"].clone()).map_err(|e|format!("原版 PMI 面引用无效：{e}"))?;
+        let face_ids=serde_json::from_value::<Vec<u64>>(row["face_topology_ids"].clone()).map_err(|e|format!("原版 PMI 面引用无效：{e}"))?;
+        let expected=if row["status"]=="native_linear_placed"{2}else{1};
+        if face_ids.len()!=expected{return Err("原版 PMI 面引用数量不符".into());}
         let polylines=serde_json::from_value::<Vec<Vec<[f64;2]>>>(row["polylines_mm"].clone()).map_err(|e|format!("原版 PMI 笔画无效：{e}"))?;
         if polylines.is_empty()||polylines.iter().any(|l|l.len()<2)||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){
             return Err("原版 PMI 笔画不完整".into());
@@ -394,8 +396,9 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
             svg.push_str("</g>");
         }
         for dimension in native.iter().filter(|d|d.view==input.view){
-            let _=write!(svg,r#"<g data-native-pmi="Haecceity" data-requirement-id="{}" data-face-ids="{} {}" aria-label="{}">"#,
-                xml(&dimension.id),dimension.face_ids[0],dimension.face_ids[1],xml(&dimension.text));
+            let ids=dimension.face_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+            let _=write!(svg,r#"<g data-native-pmi="Haecceity" data-requirement-id="{}" data-face-ids="{}" aria-label="{}">"#,
+                xml(&dimension.id),ids,xml(&dimension.text));
             for points in &dimension.polylines{
                 let (path,_,_)=svg_curve_path(points,None,scale,&map)?;
                 let _=write!(svg,r#"<path d="{path}" fill="none" stroke="black" stroke-width="{}"/>"#,options.thin_mm);
@@ -470,6 +473,20 @@ mod tests {
         let mut stale=plan.clone();
         stale["native_pmi_placement"][0]["nominal"]=serde_json::json!(21.);
         assert!(native_dimensions(&stale).is_err());
+    }
+    #[test]
+    fn single_bore_pmi_keeps_one_face_and_original_notation(){
+        let report=serde_json::json!({"required":[{"id":"bore/1","nominal":8.}],
+            "native_pmi_placed_count":1,"native_pmi_placement":[
+                {"requirement_id":"bore/1","status":"native_diameter_placed","view":ProjectionView::Top.label(),
+                "nominal":8.,"text":"⌀8","face_topology_ids":[7],"polylines_mm":[[[0.,0.],[1.,1.]]]}
+            ]});
+        let native=native_dimensions(&report).unwrap();
+        assert_eq!(native[0].face_ids,vec![7]);
+        assert_eq!(native[0].text,"⌀8");
+        let mut bad=report.clone();
+        bad["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([7,8]);
+        assert!(native_dimensions(&bad).is_err());
     }
     #[test]
     fn production_annotation_validation(){
