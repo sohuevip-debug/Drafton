@@ -143,6 +143,11 @@ fn compare_hlr(brep:&BRepTopology, scale:Option<f64>, native:Option<&NativeHlrIn
                 mapped.source_entities.as_slice()==[raw.source] &&
                 mapped.source_segments.as_slice()==[raw.id] && mapped.points==raw.points &&
                 mapped.line_class.is_hidden()==!raw.visible &&
+                mapped.original_segment_count==1 &&
+                mapped.source_topology_ids.as_slice()==[match raw.source {
+                    crate::machining::legacy_quiddity::ProjectionSource::Edge(id) |
+                    crate::machining::legacy_quiddity::ProjectionSource::Face(id) => id,
+                }] &&
                 mapped.exact.is_some()==raw.exact.is_some()));
         json!({"view":v.label(),"haecceity":a_stats,"occt":b_stats,
             "native_publication_preserved":publication_pass,
