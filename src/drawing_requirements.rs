@@ -51,7 +51,7 @@ pub(crate) fn projection_row(curve:&crate::drawing_engine::DrawingCurve)->Result
         ProjectionSource::Face(id)=>("face",id),
     };
     let segment=curve.source_segments.first().ok_or("原版投影片段身份缺失")?;
-    if curve.source_segments.len()!=1 || curve.points.len()<2 ||
+    if curve.source_segments.len()!=1 || segment.view!=curve.view || segment.source!=curve.source || curve.points.len()<2 ||
         curve.points.iter().flatten().any(|v|!v.is_finite()){
         return Err("原版投影片段或坐标不完整".into());
     }
@@ -72,7 +72,14 @@ pub(crate) fn verify_projection_snapshot(cached:&[serde_json::Value],inventory:&
         rows.sort_unstable();
         rows
     };
-    if cached.is_empty()||canonical(cached)!=canonical(fresh){
+    let unique=|rows:&[serde_json::Value]|{
+        let mut seen=std::collections::BTreeSet::new();
+        rows.iter().all(|row|{
+            let (Some(view),Some(kind),Some(id),Some(segment))=(row["view"].as_str(),row["source_kind"].as_str(),row["topology_id"].as_u64(),row["segment_index"].as_u64())else{return false};
+            matches!(kind,"face"|"edge")&&!view.is_empty()&&seen.insert((view.to_owned(),kind.to_owned(),id,segment))
+        })
+    };
+    if cached.is_empty()||!unique(cached)||!unique(fresh)||canonical(cached)!=canonical(fresh){
         return Err("当前图纸与原版尺寸规划投影不一致；请重新导入及识别，避免关联旧拓扑。".into());
     }
     Ok(())
@@ -738,11 +745,13 @@ mod tests{
     }
     #[test]
     fn cached_projection_must_match_native_plan(){
-        let a=serde_json::json!({"view":"front","topology_id":1,"points_mm":[[0,0],[1,0]]});
-        let b=serde_json::json!({"view":"front","topology_id":2,"points_mm":[[0,0],[0,1]]});
+        let a=serde_json::json!({"view":"front","source_kind":"edge","segment_index":0,"topology_id":1,"points_mm":[[0,0],[1,0]]});
+        let b=serde_json::json!({"view":"front","source_kind":"edge","segment_index":0,"topology_id":2,"points_mm":[[0,0],[0,1]]});
         let report=serde_json::json!({"projection_index":[b.clone(),a.clone()]});
         assert!(verify_projection_snapshot(&[a.clone(),b.clone()],&report).is_ok());
         assert!(verify_projection_snapshot(&[a.clone()],&report).is_err());
+        let duplicate=serde_json::json!({"projection_index":[a.clone(),a.clone()]});
+        assert!(verify_projection_snapshot(&[a.clone(),a.clone()],&duplicate).is_err());
         let mut stale=b;
         stale["points_mm"]=serde_json::json!([[0,0],[0,2]]);
         assert!(verify_projection_snapshot(&[a,stale],&report).is_err());
