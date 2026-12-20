@@ -40,6 +40,7 @@ pub(crate) struct Workspace{
     next_id:u64,
     sheets:Vec<Sheet>,
     pub(crate) active:Option<u64>,
+    export_status:String,
 }
 impl Workspace{
     pub(crate) fn add(&mut self,title:String,geometry:Option<cad_ir::GeometryId>,page:Page){
@@ -53,11 +54,26 @@ impl Workspace{
         egui::ScrollArea::horizontal().id_salt("drawing_sheet_tabs").show(ui,|ui|{
             ui.horizontal(|ui|{
                 if ui.selectable_label(self.active.is_none(),"三维模型").clicked(){self.active=None;}
+                if ui.button("导出全部 Sheet").clicked(){
+                    if let Some(dir)=rfd::FileDialog::new().pick_folder(){
+                        let mut exported=0;
+                        let mut errors=Vec::new();
+                        for sheet in &self.sheets{
+                            let path=dir.join(format!("sheet_{:04}.svg",sheet.id));
+                            // Never silently overwrite an existing drawing.
+                            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut file|std::io::Write::write_all(&mut file,sheet.page.svg.as_bytes())){
+                                Ok(())=>exported+=1,Err(e)=>errors.push(format!("Sheet {}: {e}",sheet.id)),
+                            }
+                        }
+                        self.export_status=format!("已导出 {exported}/{} 张图纸；{}",self.sheets.len(),errors.join("; "));
+                    }
+                }
                 for sheet in &self.sheets{
                     if ui.selectable_label(self.active==Some(sheet.id),format!("Sheet {} · {}",sheet.id,sheet.title)).clicked(){self.active=Some(sheet.id);}
                 }
             });
         });
+        if !self.export_status.is_empty(){ui.label(&self.export_status);}
         ui.separator();
     }
     pub(crate) fn draw(&mut self,ui:&mut egui::Ui){
@@ -69,7 +85,7 @@ impl Workspace{
             if ui.button("适应图纸").clicked(){sheet.zoom=1.;sheet.pan=Vec2::ZERO;}
             if ui.button("导出当前 Sheet").clicked(){
                 if let Some(path)=rfd::FileDialog::new().add_filter("SVG",&["svg"]).set_file_name(&format!("sheet_{}.svg",sheet.id)).save_file(){
-                    if let Err(e)=std::fs::write(path,&sheet.page.svg){ui.label(format!("导出失败：{e}"));}
+                    self.export_status=match std::fs::write(path,&sheet.page.svg){Ok(())=>format!("Sheet {} 已导出",sheet.id),Err(e)=>format!("导出失败：{e}")};
                 }
             }
             remove=ui.button("删除 Sheet").clicked();
