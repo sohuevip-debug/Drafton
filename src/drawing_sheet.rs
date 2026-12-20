@@ -399,13 +399,15 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
     let required=inventory["required"].as_array().ok_or("原版尺寸要求缺失")?;
     if rows.len()!=required.len(){return Err("原版 PMI 布局结果数不一致".into());}
     let mut dimensions=Vec::new();
+    let mut seen=std::collections::BTreeSet::new();
     for (index,(row,req)) in rows.iter().zip(required).enumerate(){
         let id=row["requirement_id"].as_str().ok_or("PMI 要求 ID 缺失")?;
-        if req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份不一致".into());}
+        if id.is_empty()||!seen.insert(id)||req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份重复或不一致".into());}
         if row["status"]=="unplaced"{continue;}
         if !matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"|"native_bolt_circle_placed"))||row["nominal"]!=req["nominal"]{
             return Err("原版 PMI 状态或名义值不一致".into());
         }
+        if !req["nominal"].as_f64().is_some_and(|n|n.is_finite()&&n>0.){return Err("原版 PMI 名义值无效".into());}
         let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版 PMI 视图不支持")?;
         let text=row["text"].as_str().filter(|t|!t.is_empty()).ok_or("原版 PMI 文字缺失")?;
         let face_ids=serde_json::from_value::<Vec<u64>>(row["face_topology_ids"].clone()).map_err(|e|format!("原版 PMI 面引用无效：{e}"))?;
@@ -531,7 +533,7 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
                 if members.len()<3||row["pattern_id"]!=bolt["pattern_id"]||row["pattern_record_id"]!=bolt["record_id"]||
                     row["centre_source_mm"]!=bolt["centre_source_mm"]||centre.iter().any(|v|!v.is_finite())||
                     row["nominal"]!=bolt["diameter_mm"]||!text.starts_with("PCD ")||
-                    expected_ids.len()!=record_ids.len()||expected_ids.iter().any(|v|!v.as_str().is_some_and(|id|record_ids.contains(id)))||
+                    expected_ids.len()!=record_ids.len()||expected_ids.iter().filter_map(|v|v.as_str()).collect::<std::collections::BTreeSet<_>>()!=record_ids||
                     record_ids.len()!=members.len(){
                     return Err("原版分布圆尺寸、中心或成员不一致".into());
                 }
@@ -1022,6 +1024,25 @@ mod tests {
         assert!(native_dimensions(&stale).is_err());
     }
     #[test]
+    fn native_pmi_rejects_duplicate_requirements_and_invalid_nominals(){
+        let mut report=serde_json::json!({"required":[{"id":"length","nominal":20.}],"native_pmi_placed_count":1,
+            "native_pmi_placement":[{"requirement_id":"length","status":"native_linear_placed","view":ProjectionView::Front.label(),
+                "nominal":20.,"text":"20","face_topology_ids":[1,2],"polylines_mm":[[[0.,0.],[20.,0.]]]}]});
+        assert!(native_dimensions(&report).is_ok());
+        let mut duplicate=report.clone();
+        let req=duplicate["required"][0].clone();
+        let row=duplicate["native_pmi_placement"][0].clone();
+        duplicate["required"].as_array_mut().unwrap().push(req);
+        duplicate["native_pmi_placement"].as_array_mut().unwrap().push(row);
+        duplicate["native_pmi_placed_count"]=serde_json::json!(2);
+        assert!(native_dimensions(&duplicate).is_err());
+        for nominal in [serde_json::Value::Null,serde_json::json!("20"),serde_json::json!(-20.)]{
+            report["required"][0]["nominal"]=nominal.clone();
+            report["native_pmi_placement"][0]["nominal"]=nominal;
+            assert!(native_dimensions(&report).is_err());
+        }
+    }
+    #[test]
     fn single_bore_pmi_keeps_one_face_and_original_notation(){
         let report=serde_json::json!({"required":[{"id":"bore/1","nominal":8.}],
             "requirement_links":[{"requirement_id":"bore/1","links":{"role":"bore.diameter"},"native_stage_binding":{"face_topology_ids":[7],"record_id":"holes/0"}}],
@@ -1144,6 +1165,9 @@ mod tests {
                     {"feature":"b","site_face_topology_id":8,"site_mm":[2.,0.,0.]},{"feature":"c","site_face_topology_id":9,"site_mm":[3.,0.,0.]}],
                 "polylines_mm":[[[0.,0.],[1.,1.]]]}]});
         assert!(native_dimensions(&report).is_ok());
+        let mut duplicate=report.clone();
+        duplicate["requirement_links"][0]["native_bolt_circle_binding"]["member_record_ids"]=serde_json::json!(["holes/0","holes/0","holes/2"]);
+        assert!(native_dimensions(&duplicate).is_err());
         let mut invalid=report.clone();
         invalid["native_pmi_placement"][0]["count"]=serde_json::json!(3);
         assert!(native_dimensions(&invalid).is_err());
