@@ -436,6 +436,8 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
                 members.len()!=covers.len()||covers.iter().filter_map(|v|v.as_str()).collect::<std::collections::BTreeSet<_>>().len()!=members.len()||
                 covers.iter().any(|v|!v.as_str().is_some_and(|id|members.contains_key(id)))||
                 members.values().any(|v|v.as_str().is_none_or(str::is_empty))||
+                members.values().filter_map(|v|v.as_str()).collect::<std::collections::BTreeSet<_>>().len()!=members.len()||
+                row["pattern_record_id"]!=binding["pattern_record_id"]||row["pattern_record_id"].as_str().is_none_or(str::is_empty)||
                 row["pattern_id"]!=binding["pattern_id"]||row["pattern_id"].as_str().is_none_or(str::is_empty)||
                 intervals>=members.len() as u64||binding["intervals"]!=row["intervals"]||
                 req["pattern"]["pitch"]["intervals"]!=row["intervals"]||
@@ -1070,11 +1072,11 @@ mod tests {
         let view=ProjectionView::Top.label();
         let report=serde_json::json!({"required":[{"id":"pattern/pitch","nominal":20.,"pattern":{"pitch":{"intervals":2}},"covers":["a","b","c"]}],
             "requirement_links":[{"requirement_id":"pattern/pitch","nominal_consistent_views":[view],
-                "native_pitch_binding":{"pattern_id":"pattern[a,b,c]","intervals":2,"members":{"a":"holes/0","b":"holes/1","c":"holes/2"},
+                "native_pitch_binding":{"pattern_id":"pattern[a,b,c]","pattern_record_id":"hole_patterns/0","intervals":2,"members":{"a":"holes/0","b":"holes/1","c":"holes/2"},
                     "from_feature":"a","to_feature":"b","from":{"face_topology_ids":[1]},"to":{"face_topology_ids":[2]}}}],
             "native_pmi_placed_count":1,"native_pmi_placement":[{"requirement_id":"pattern/pitch","status":"native_pattern_pitch_placed",
                 "view":view,"nominal":20.,"text":"20 PITCH (2 INTERVALS)","face_topology_ids":[1,2],"witness_face_topology_ids":[1,2],
-                "pattern_id":"pattern[a,b,c]","intervals":2,"witnesses_mm":[[0.,0.,0.],[20.,0.,0.]],"polylines_mm":[[[0.,0.],[20.,0.]]]}]});
+                "pattern_id":"pattern[a,b,c]","pattern_record_id":"hole_patterns/0","intervals":2,"witnesses_mm":[[0.,0.,0.],[20.,0.,0.]],"polylines_mm":[[[0.,0.],[20.,0.]]]}]});
         assert!(native_dimensions(&report).is_ok());
         let mut bad=report.clone();
         bad["native_pmi_placement"][0]["intervals"]=serde_json::json!(3);
@@ -1084,6 +1086,12 @@ mod tests {
         assert!(native_dimensions(&bad).is_err());
         let mut bad=report.clone();
         bad["requirement_links"][0]["native_pitch_binding"]["to_feature"]=serde_json::json!("unrelated");
+        assert!(native_dimensions(&bad).is_err());
+        let mut bad=report.clone();
+        bad["native_pmi_placement"][0]["pattern_record_id"]=serde_json::json!("hole_patterns/1");
+        assert!(native_dimensions(&bad).is_err());
+        let mut bad=report.clone();
+        bad["requirement_links"][0]["native_pitch_binding"]["members"]["b"]=serde_json::json!("holes/0");
         assert!(native_dimensions(&bad).is_err());
     }
     #[test]

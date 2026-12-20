@@ -477,10 +477,20 @@ fn requirement_inventory_impl(
                 if found.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
                 ids.insert(feature,record.id.as_str());
             }
-            Some((pattern.id(),*intervals,ids))
+            let member_ids=ids.values().copied().collect::<std::collections::BTreeSet<_>>();
+            if member_ids.len()!=ids.len(){return None;}
+            let mut native_patterns=records.records.iter().filter(|r|r.family=="hole_patterns"&&
+                match &pattern.arrangement{
+                    quiddity::dimensioning::Arrangement::Line=>r.record_type=="LinearArray",
+                    quiddity::dimensioning::Arrangement::Grid=>matches!(r.record_type.as_str(),"RectGrid"|"RectangularHoleSet"),
+                    _=>false,
+                }&&r.members.len()==member_ids.len()&&r.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()==member_ids);
+            let record=native_patterns.next()?;
+            if native_patterns.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
+            Some((pattern.id(),record.id.as_str(),*intervals,ids))
         })();
-        let native_pitch_binding=if let Some((id,intervals,members))=native_pitch{
-            serde_json::json!({"pattern_id":id,"intervals":intervals,"members":members,
+        let native_pitch_binding=if let Some((id,record_id,intervals,members))=native_pitch{
+            serde_json::json!({"pattern_id":id,"pattern_record_id":record_id,"intervals":intervals,"members":members,
                 "from":links["from"],"to":links["to"],"from_feature":links["from_feature"],"to_feature":links["to_feature"]})
         }else{serde_json::Value::Null};
         let stage_binding=match crate::native_pmi::hole_size_binding(&input,requirement){

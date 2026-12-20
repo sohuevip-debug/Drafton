@@ -340,6 +340,7 @@ pub(crate) fn place(
         }
         if pattern_pitch{
             result[index]["pattern_id"]=links[index]["native_pitch_binding"]["pattern_id"].clone();
+            result[index]["pattern_record_id"]=links[index]["native_pitch_binding"]["pattern_record_id"].clone();
             result[index]["intervals"]=links[index]["native_pitch_binding"]["intervals"].clone();
         }
         if is_depth{
