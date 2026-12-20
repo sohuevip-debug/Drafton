@@ -16,16 +16,30 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
         ("pockets","Pocket")=>("POCKET",&[("width","W"),("length","L"),("depth","D")]),
         ("channels","Channel")=>("CHANNEL",&[("width","W")]),
         ("bosses","BossRecord")=>("BOSS",&[("diameter","DIA"),("height","H")]),
+        ("annular_grooves","AnnularGroove")=>("ANNULAR GROOVE",&[("inner_radius","RI"),("outer_radius","RO"),("depth","D")]),
+        ("face_grooves","FaceGroove")=>("FACE GROOVE",&[("inner_diameter","ID"),("outer_diameter","OD"),("depth","D")]),
+        ("round_grooves","RoundGroove")=>("ROUND GROOVE",&[("ring_diameter","RING DIA"),("bottom_radius","R"),("width","W"),("depth","D")]),
+        ("polygonal_bosses","PolygonalBoss")=>("POLYGONAL BOSS",&[("across_flats","AF")]),
+        ("polygonal_stock","PolygonalStock")=>("POLYGONAL STOCK",&[("across_flats","AF")]),
         _=>return None,
     };
     let values=fields.iter().map(|&(key,_)|record.parameters.get(key)?.as_f64().filter(|v|v.is_finite()&&*v>0.).map(|v|(key,v))).collect::<Option<Vec<_>>>()?;
+    let value=|key:&str|record.parameters.get(key).and_then(serde_json::Value::as_f64);
+    match record.family.as_str(){
+        "annular_grooves" if value("inner_radius")? >= value("outer_radius")?=>return None,
+        "face_grooves" if value("inner_diameter")? >= value("outer_diameter")?=>return None,
+        "round_grooves" if !matches!(record.parameters.get("host").and_then(serde_json::Value::as_str),Some("bore"|"shaft"|"face"))=>return None,
+        "polygonal_bosses" if !matches!(record.parameters.get("side_count").and_then(serde_json::Value::as_u64),Some(4|6))=>return None,
+        "polygonal_stock" if record.parameters.get("side_count").and_then(serde_json::Value::as_u64)!=Some(6)=>return None,
+        _=>{},
+    }
     Some((label,values))
 }
 
 fn note_text(label:&str,values:&[(&str,f64)])->Result<String,String>{
     let mut text=label.to_string();
     for &(key,value) in values{
-        let prefix=match key{"radius"=>"R","leg1"=>"LEG1 ","leg2"=>"LEG2 ","width"=>"W ","length"=>"L ","depth"=>"D ","diameter"=>"DIA ","height"=>"H ",_=>return Err("未知原版参考量".into())};
+        let prefix=match key{"radius"=>"R","leg1"=>"LEG1 ","leg2"=>"LEG2 ","width"=>"W ","length"=>"L ","depth"=>"D ","diameter"=>"DIA ","height"=>"H ","inner_radius"=>"RI ","outer_radius"=>"RO ","inner_diameter"=>"ID ","outer_diameter"=>"OD ","ring_diameter"=>"RING DIA ","bottom_radius"=>"R","across_flats"=>"AF ",_=>return Err("未知原版参考量".into())};
         let value=pmi::Decimal::parse(&value.to_string()).map_err(|e|format!("原版参考量数字转换失败：{e:?}"))?;
         text.push_str(&format!(" {prefix}{}",presentation::tolerance::number(&value)));
     }
@@ -46,6 +60,7 @@ pub(crate) fn bindings(
         let core=record.faces.iter().copied().collect::<BTreeSet<_>>();
         if core.is_empty()||core.len()!=record.faces.len()||core.iter().any(|&f|f>=part.faces.len()){continue;}
         let constituents=record.constituent_faces.iter().copied().collect::<BTreeSet<_>>();
+        if record.id.is_empty()||constituents.len()!=record.constituent_faces.len()||constituents.iter().any(|&f|f>=part.faces.len()){continue;}
         let mut deferred=input.deferred.iter().filter(|d|{
             if d.family!=record.family{return false;}
             let faces=d.faces.iter().copied().collect::<BTreeSet<_>>();
@@ -148,6 +163,32 @@ mod tests{
         assert_eq!(note_text(label,&values).unwrap(),"SLOT W 6 L 20 REF");
         record.parameters.remove("length");
         assert!(quantities(&record).is_none());
+    }
+    #[test]
+    fn native_groove_and_polygonal_quantities_keep_original_semantics(){
+        let make=|family:&str,kind:&str,parameters:serde_json::Value|{
+            let mut record=Record::new(format!("{family}/0"),family.into(),kind.into(),vec![1],parameters.as_object().unwrap().clone());
+            record.evidence_status=EvidenceStatus::Verified;
+            record
+        };
+        let mut annular=make("annular_grooves","AnnularGroove",serde_json::json!({"inner_radius":5.,"outer_radius":8.,"depth":2.}));
+        let (label,values)=quantities(&annular).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"ANNULAR GROOVE RI 5 RO 8 D 2 REF");
+        annular.parameters.insert("inner_radius".into(),serde_json::json!(9.));
+        assert!(quantities(&annular).is_none());
+        let face=make("face_grooves","FaceGroove",serde_json::json!({"inner_diameter":10.,"outer_diameter":16.,"depth":2.}));
+        let (label,values)=quantities(&face).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"FACE GROOVE ID 10 OD 16 D 2 REF");
+        let mut round=make("round_grooves","RoundGroove",serde_json::json!({"host":"shaft","ring_diameter":20.,"bottom_radius":2.,"width":3.,"depth":1.}));
+        let (label,values)=quantities(&round).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"ROUND GROOVE RING DIA 20 R2 W 3 D 1 REF");
+        round.parameters.remove("host");
+        assert!(quantities(&round).is_none());
+        let mut polygon=make("polygonal_bosses","PolygonalBoss",serde_json::json!({"side_count":6,"across_flats":12.,"base":0.,"top":4.}));
+        let (label,values)=quantities(&polygon).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"POLYGONAL BOSS AF 12 REF");
+        polygon.parameters.insert("side_count".into(),serde_json::json!(5));
+        assert!(quantities(&polygon).is_none());
     }
     #[test]
     fn channel_reference_does_not_invent_a_length(){
