@@ -486,6 +486,7 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
             let recognition=legacy_quiddity::recognize_mapped_part(&mapped.brep,&mapped.graph,&mapped.part,scale,
                 vec!["Original Haecceity STEP reader; independently verified source IDs".into()])?;
             let mut export=upstream_evaluation_export(&recognition,gid);
+            export["native_recognition_reference"]=legacy_quiddity::native_recognition_reference(&mapped.part,&recognition);
             export["case_id"]=serde_json::json!(id);
             export["source_native_face_bijection"]=serde_json::json!(true);
             export["source_native_edge_bijection"]=serde_json::json!(true);

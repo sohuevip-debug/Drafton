@@ -117,3 +117,23 @@ each individual edge's class; per-edge attribution remains unchanged.
 Retired AAG and transition-candidate buttons are removed; verified original
 fillet/chamfer groups remain. The generic geometric relationship buttons
 still await an applicable original native relationship API.
+
+### Phase 2: full native recognition reference and native subtypes
+
+The STEP headless evaluator now runs Quiddity's separate native
+`recognise_with` and `recognition::document` reference (recognition/6)
+against the already identity-verified Haecceity Part. The report contains the
+full native document and counts per family, unique defining-face matches,
+exact constituent-face and parameter equality, and unmatched/ambiguous
+records. Native unproved/refusal/support records are not counted as verified
+manufacturing features. The two native publication APIs have different
+coverage and frame handling; a difference is a diagnostic, not by itself a
+ground-truth false negative. The reference is evaluation-only, so normal
+interactive recognition is not run twice.
+
+Additional menu filters project the published TurnedBody profile segment
+kind/side and bores, Fillet side/turned and Chamfer turned fields, and the
+original deserialised HolePattern variants. They do not classify geometry or
+create occurrences. An external cone segment is not automatically a shaft
+feature. Full recognition-only families still require explicit source-ID and
+membership mapping before they can be added to the Evidence-based GUI.

@@ -121,6 +121,17 @@ pub fn family_label(family: &str) -> &str {
         "native_round_annular_recess" => "OCCT 外圆底环槽几何证据",
         "native_internal_round_recess" => "OCCT 内圆底环槽几何证据",
         "holes" => "孔（全部）",
+        "turned_external_cone" => "含外锥段回转体",
+        "turned_internal_cone" => "含内锥段回转体",
+        "turned_with_bores" => "含内孔回转体",
+        "fillet_convex" => "凸侧圆角",
+        "fillet_concave" => "凹侧圆角",
+        "fillet_turned" => "回转圆角",
+        "chamfer_turned" => "回转倒角",
+        "hole_pattern_linear" => "直线孔阵列",
+        "hole_pattern_grid" => "矩形网格孔阵列",
+        "hole_pattern_rectangle" => "矩形孔组",
+        "hole_pattern_circle" => "圆周孔阵列",
         "hole_through" => "通孔",
         "hole_blind" => "盲孔",
         "hole_counterbore" => "沉孔",
@@ -203,12 +214,12 @@ pub fn family_label(family: &str) -> &str {
 
 pub const MACHINING_MENU_GROUPS: &[(&str, &[&str])] = &[
 ("孔类", &["holes", "hole_through", "hole_blind", "hole_counterbore", "hole_countersink", "hole_spotface", "hole_additional_steps", "hole_unknown_bottom", "countersinks", "double_d_bores", "circular_blind_steps", "modelled_threads"]),
-("轴类", &["turned_bodies", "turned_steps", "cylindrical_profiles", "flats", "grooves", "annular_grooves", "face_grooves", "round_grooves", "tapers", "v_grooves", "helical_springs"]),
+("轴类", &["turned_bodies", "turned_external_cone", "turned_internal_cone", "turned_with_bores", "turned_steps", "cylindrical_profiles", "flats", "grooves", "annular_grooves", "face_grooves", "round_grooves", "tapers", "v_grooves", "helical_springs"]),
 ("槽类", &["slots", "oriented_slots", "recess_channel", "recess_rectangular_channel", "recess_obround_channel", "semicircular_blind_slots", "v_channels", "rectangular_through_notches"]),
 ("型腔类", &["section_recesses", "recess_pocket", "recess_rectangular_pocket", "recess_circular_pocket", "recess_obround_pocket", "recess_polygonal_pocket", "recess_edge_open", "recess_passage", "section_passages", "prismatic_through_cuts", "interior_voids", "cylindrical_pockets", "cylindrical_passages", "cylindrical_channels", "cylindrical_seats"]),
 ("凸台/台阶", &["bosses", "polygonal_bosses", "polygonal_stock", "pads", "through_steps", "local_steps", "angled_steps", "paired_ramp_steps", "oblique_through_steps", "polygonal_oblique_through_steps", "gusset_ribs", "plates"]),
-("倒角/圆角", &["chamfers", "oriented_chamfers", "internal_bevels", "fillets", "blends", "fillet_chains", "fillet_groups"]),
-("阵列/重复", &["hole_patterns", "slot_patterns", "pocket_patterns", "circular_face_patterns", "oriented_slot_patterns", "section_recess_patterns", "gusset_rib_patterns"]),
+("倒角/圆角", &["chamfers", "chamfer_turned", "oriented_chamfers", "internal_bevels", "fillets", "fillet_convex", "fillet_concave", "fillet_turned", "blends", "fillet_chains", "fillet_groups"]),
+("阵列/重复", &["hole_patterns", "hole_pattern_linear", "hole_pattern_grid", "hole_pattern_rectangle", "hole_pattern_circle", "slot_patterns", "pocket_patterns", "circular_face_patterns", "oriented_slot_patterns", "section_recess_patterns", "gusset_rib_patterns"]),
 ("薄壁/其他", &["thin_wall_bodies", "sheet_metal_bodies", "freeform_surfaces"]),
 ];
 
@@ -236,6 +247,17 @@ fn machining_menu_covers_pinned_native_physical_families() {
 /// UI views over native published records, never new physical occurrences.
 pub fn machining_selector_family(selector: &str) -> &str {
     match selector {
+        "turned_external_cone" => "turned_bodies",
+        "turned_internal_cone" => "turned_bodies",
+        "turned_with_bores" => "turned_bodies",
+        "fillet_convex" => "fillets",
+        "fillet_concave" => "fillets",
+        "fillet_turned" => "fillets",
+        "chamfer_turned" => "chamfers",
+        "hole_pattern_linear" => "hole_patterns",
+        "hole_pattern_grid" => "hole_patterns",
+        "hole_pattern_rectangle" => "hole_patterns",
+        "hole_pattern_circle" => "hole_patterns",
         "hole_through" => "holes",
         "hole_blind" => "holes",
         "hole_counterbore" => "holes",
@@ -257,7 +279,7 @@ pub fn machining_selector_family(selector: &str) -> &str {
     }
 }
 
-/// Match only Quiddity 0.7.3's published HoleRecord and SectionRecessClassification.
+/// Match only Quiddity 0.7.3 published record fields and native enum variants.
 pub fn machining_selector_matches(selector: &str, family: &str, record: &Value) -> bool {
     if machining_selector_family(selector) != family {
         return false;
@@ -268,7 +290,23 @@ pub fn machining_selector_matches(selector: &str, family: &str, record: &Value) 
     let shape = classification.and_then(|c| c.get("section_shape")).and_then(Value::as_str);
     let has_object = |key: &str| record.get(key).is_some_and(Value::is_object);
     let has_steps = |key: &str| record.get(key).and_then(Value::as_array).is_some_and(|v| !v.is_empty());
+    let profile_has = |side: &str, segment: &str| record.get("profile").and_then(Value::as_array)
+        .is_some_and(|segments| segments.iter().any(|s| s.get("side").and_then(Value::as_str) == Some(side)
+            && s.get("kind").and_then(Value::as_str) == Some(segment)));
+    // Deserialize the original untagged enum, rather than guessing from pitch or coordinates.
+    let hole_pattern = || serde_json::from_value::<quiddity::HolePattern>(record.clone()).ok();
     match selector {
+        "turned_external_cone" => profile_has("external", "cone"),
+        "turned_internal_cone" => profile_has("internal", "cone"),
+        "turned_with_bores" => has_steps("bores"),
+        "fillet_convex" => record.get("side").and_then(Value::as_str) == Some("convex"),
+        "fillet_concave" => record.get("side").and_then(Value::as_str) == Some("concave"),
+        "fillet_turned" => record.get("turned").and_then(Value::as_bool) == Some(true),
+        "chamfer_turned" => record.get("turned").and_then(Value::as_bool) == Some(true),
+        "hole_pattern_linear" => matches!(hole_pattern(), Some(quiddity::HolePattern::LinearArray { .. })),
+        "hole_pattern_grid" => matches!(hole_pattern(), Some(quiddity::HolePattern::RectGrid { .. })),
+        "hole_pattern_rectangle" => matches!(hole_pattern(), Some(quiddity::HolePattern::RectangularHoleSet { .. })),
+        "hole_pattern_circle" => matches!(hole_pattern(), Some(quiddity::HolePattern::BoltCircle { .. })),
         "hole_through" => bottom == Some("through"),
         "hole_blind" => matches!(bottom, Some("flat" | "drill_point")),
         "hole_counterbore" => has_object("cbore"),
@@ -311,6 +349,29 @@ fn native_subtype_filters_preserve_evidence_semantics() {
     let channel = serde_json::json!({"classification":{"feature_kind":"channel","section_shape":"obround"}});
     assert!(machining_selector_matches("recess_obround_channel", "section_recesses", &channel));
     assert!(!machining_selector_matches("recess_obround_pocket", "section_recesses", &channel));
+}
+
+#[cfg(test)]
+#[test]
+fn native_profile_treatment_and_pattern_filters() {
+    let turned = serde_json::json!({"profile":[{"kind":"cone","side":"external"}],"bores":[]});
+    assert!(machining_selector_matches("turned_external_cone","turned_bodies",&turned));
+    assert!(!machining_selector_matches("turned_internal_cone","turned_bodies",&turned));
+    assert!(!machining_selector_matches("turned_with_bores","turned_bodies",&turned));
+    let fillet = serde_json::json!({"side":"concave","turned":true});
+    assert!(machining_selector_matches("fillet_concave","fillets",&fillet));
+    assert!(machining_selector_matches("fillet_turned","fillets",&fillet));
+    assert!(!machining_selector_matches("fillet_convex","fillets",&fillet));
+    assert!(!machining_selector_matches("chamfer_turned","fillets",&fillet));
+    assert!(!machining_selector_matches("chamfer_turned","chamfers",&serde_json::json!({})));
+    // Use the pinned original typed enum as the fixture, not invented geometry.
+    let linear = serde_json::json!({"holes":[],"pitch":5.0,"direction":[1.0,0.0,0.0]});
+    assert!(machining_selector_matches("hole_pattern_linear","hole_patterns",&linear));
+    assert!(!machining_selector_matches("hole_pattern_circle","hole_patterns",&linear));
+    let circle = serde_json::json!({"holes":[],"diameter":20.0,"center":[0.0,0.0,0.0]});
+    assert!(machining_selector_matches("hole_pattern_circle","hole_patterns",&circle));
+    assert!(!machining_selector_matches("hole_pattern_linear","hole_patterns",&circle));
+    assert!(!machining_selector_matches("hole_pattern_circle","hole_patterns",&serde_json::json!({"diameter":20.0})));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1248,6 +1309,100 @@ fn inventory_parity_summary(
         "exact_record_parameters_and_face_edge_indices_verified": true,
         "original_candidate_count": original.candidates.len(),
         "original_rejected_candidate_count": original.rejected_candidates.len()})
+}
+
+/// Independent full native recognition reference for headless evaluation.
+/// The production EvidenceDocument adapter is deliberately unchanged here:
+/// recognition/6 and evidence/1 are different publication contracts.
+pub fn native_recognition_reference(part: &Part, mapped: &BRepRecognition) -> Value {
+    let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let recognition = quiddity::recognise_with(part, &quiddity::RecognitionOptions::default());
+        quiddity::recognition::document(&recognition, part.faces.len())
+    }));
+    let Ok(native) = native else {
+        return serde_json::json!({"complete":false,"error":"original recognition document panicked"});
+    };
+    let complete = native.complete != Some(false) && native.failures.is_empty()
+        && native.schema_version == "quiddity-rust/recognition/6"
+        && native.coordinate_space == "file" && native.face_count == part.faces.len();
+    let comparison = if complete && mapped.original_inventory_parity.is_some() {
+        Some(compare_native_reference_records(&native.records, &mapped.features))
+    } else { None };
+    serde_json::json!({"complete":complete,"comparison":comparison,
+        "reference_document":native,
+        "scope":"native recognition/6 vs Drafton evidence/1; exact record values, no geometric reclassification"})
+}
+
+/// Match only a unique original verified family + defining-face set. The
+/// reference has its own family order and is not matched by record ordinal.
+/// Distinct or ambiguous records stay visible instead of being greedily paired.
+fn compare_native_reference_records(
+    original: &[quiddity::recognition::Record],
+    mapped: &[RecognizedFeature],
+) -> Value {
+    use quiddity::features::evidence::EvidenceStatus;
+    type Key = (String, Vec<usize>);
+    fn key(family: &str, faces: &[usize]) -> Key {
+        let mut faces = faces.to_vec();
+        faces.sort_unstable();
+        (family.to_owned(), faces)
+    }
+    let mut reference_groups: BTreeMap<Key, Vec<&quiddity::recognition::Record>> = BTreeMap::new();
+    let mut mapped_groups: BTreeMap<Key, Vec<&RecognizedFeature>> = BTreeMap::new();
+    // Original verified, mapped, uniquely matched, exact constituents,
+    // exact parameters, unproved, refusal, excluded supporting records.
+    let mut counts: BTreeMap<String, [usize; 8]> = BTreeMap::new();
+    for r in original {
+        let row = counts.entry(r.family.clone()).or_default();
+        if r.is_refusal() { row[6] += 1; continue; }
+        let raw = Value::Object(r.parameters.clone());
+        if quiddity_record_role(&r.family, &raw) == QuiddityRecordRole::SupportingEvidence {
+            row[7] += 1;
+            continue;
+        }
+        if r.evidence_status != EvidenceStatus::Verified { row[5] += 1; continue; }
+        row[0] += 1;
+        reference_groups.entry(key(&r.family, &r.faces)).or_default().push(r);
+    }
+    for f in mapped {
+        counts.entry(f.family.clone()).or_default()[1] += 1;
+        mapped_groups.entry(key(&f.family, &f.defining_face_indices)).or_default().push(f);
+    }
+    let keys: BTreeSet<_> = reference_groups.keys().chain(mapped_groups.keys()).cloned().collect();
+    let mut details = Vec::new();
+    let mut exact = true;
+    for k in keys {
+        let originals = reference_groups.get(&k).map(Vec::as_slice).unwrap_or(&[]);
+        let published = mapped_groups.get(&k).map(Vec::as_slice).unwrap_or(&[]);
+        let row = counts.get_mut(&k.0).expect("family counted");
+        let mut constituent_equal = false;
+        let mut parameters_equal = false;
+        let outcome = match (originals, published) {
+            ([r], [f]) if !k.1.is_empty() => {
+                row[2] += 1;
+                constituent_equal = key(&r.family, &r.constituent_faces).1
+                    == key(&f.family, &f.constituent_face_indices).1;
+                parameters_equal = Value::Object(r.parameters.clone()) == f.parameters;
+                row[3] += usize::from(constituent_equal);
+                row[4] += usize::from(parameters_equal);
+                if constituent_equal && parameters_equal { "exact" } else { "record_difference" }
+            }
+            ([], _) => "only_drafton_evidence",
+            (_, []) => "only_native_recognition",
+            _ => "ambiguous_identity",
+        };
+        exact &= outcome == "exact";
+        details.push(serde_json::json!({"family":k.0,"defining_face_indices":k.1,
+            "native_record_ids":originals.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),
+            "drafton_evidence_indices":published.iter().map(|f|f.evidence_index).collect::<Vec<_>>(),
+            "outcome":outcome,"constituent_faces_exact":constituent_equal,"parameters_exact":parameters_equal}));
+    }
+    let families: BTreeMap<_,_> = counts.into_iter().map(|(family,c)| (family,
+        serde_json::json!({"native_verified":c[0],"drafton_accepted":c[1],"unique_face_matches":c[2],
+            "exact_constituent_matches":c[3],"exact_parameter_matches":c[4],
+            "native_unproved":c[5],"native_refusals":c[6],"native_support":c[7]}))).collect();
+    serde_json::json!({"exact_verified_record_parity":exact,"families":families,"records":details,
+        "ground_truth_accuracy_verified":false})
 }
 
 /// Verifies the publication adapter, not the recognizer. All physical values
@@ -3107,6 +3262,31 @@ mod tests {
             boundary_chains: Vec::new(),
             relations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn native_reference_reports_missing_unproved_and_parameter_differences() {
+        use quiddity::features::evidence::EvidenceStatus;
+        use quiddity::recognition::Record;
+        let mut r = Record::new("holes/0".into(), "holes".into(), "HoleRecord".into(),
+            vec![2], serde_json::json!({"diameter":8.0}).as_object().unwrap().clone());
+        r.constituent_faces = vec![2,3];
+        r.evidence_status = EvidenceStatus::Verified;
+        let mut f = empty_recognized_feature("holes", serde_json::json!({"diameter":9.0}));
+        f.defining_face_indices = vec![2];
+        f.constituent_face_indices = vec![3,2];
+        let mut missing = Record::new("tapers/0".into(), "tapers".into(), "Taper".into(),
+            vec![4], serde_json::Map::new());
+        missing.evidence_status = EvidenceStatus::Verified;
+        let unproved = Record::new("holes/1".into(), "holes".into(), "HoleRecord".into(),
+            vec![8], serde_json::Map::new());
+        let report = compare_native_reference_records(&[r,missing,unproved], &[f]);
+        assert_eq!(report["exact_verified_record_parity"], false);
+        assert_eq!(report["families"]["holes"]["exact_constituent_matches"], 1);
+        assert_eq!(report["families"]["holes"]["exact_parameter_matches"], 0);
+        assert_eq!(report["families"]["holes"]["native_unproved"], 1);
+        assert_eq!(report["families"]["tapers"]["native_verified"], 1);
+        assert_eq!(report["families"]["tapers"]["drafton_accepted"], 0);
     }
 
     #[test]
