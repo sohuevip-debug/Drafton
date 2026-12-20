@@ -21,9 +21,12 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
         ("round_grooves","RoundGroove")=>("ROUND GROOVE",&[("ring_diameter","RING DIA"),("bottom_radius","R"),("width","W"),("depth","D")]),
         ("polygonal_bosses","PolygonalBoss")=>("POLYGONAL BOSS",&[("across_flats","AF")]),
         ("polygonal_stock","PolygonalStock")=>("POLYGONAL STOCK",&[("across_flats","AF")]),
+        ("semicircular_blind_slots","SemicircularBlindSlot")=>("ROUND BOTTOM BLIND SLOT",&[("length","L"),("radius","R"),("straight_height","STRAIGHT H")]),
+        ("v_channels","VChannel")=>("V CHANNEL",&[("length","L"),("width","W"),("depth","D"),("included_angle_degrees","INCLUDED ANGLE")]),
+        ("rectangular_through_notches","RectangularThroughNotch")=>("THROUGH NOTCH",&[("width","W"),("depth","D"),("thickness","THICKNESS")]),
         _=>return None,
     };
-    let values=fields.iter().map(|&(key,_)|record.parameters.get(key)?.as_f64().filter(|v|v.is_finite()&&*v>0.).map(|v|(key,v))).collect::<Option<Vec<_>>>()?;
+    let mut values=fields.iter().map(|&(key,_)|record.parameters.get(key)?.as_f64().filter(|v|v.is_finite()&&*v>0.).map(|v|(key,v))).collect::<Option<Vec<_>>>()?;
     let value=|key:&str|record.parameters.get(key).and_then(serde_json::Value::as_f64);
     match record.family.as_str(){
         "annular_grooves" if value("inner_radius")? >= value("outer_radius")?=>return None,
@@ -33,15 +36,23 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
         "polygonal_stock" if record.parameters.get("side_count").and_then(serde_json::Value::as_u64)!=Some(6)=>return None,
         _=>{},
     }
+    if record.family=="v_channels"&&value("included_angle_degrees")?>=180.{return None;}
+    let optional=match record.family.as_str(){"v_channels"=>Some("trough_radius"),"rectangular_through_notches"=>Some("corner_radius"),_=>None};
+    if let Some(key)=optional{
+        if let Some(raw)=record.parameters.get(key).filter(|v|!v.is_null()){
+            values.push((key,raw.as_f64().filter(|v|v.is_finite()&&*v>0.)?));
+        }
+    }
     Some((label,values))
 }
 
 fn note_text(label:&str,values:&[(&str,f64)])->Result<String,String>{
     let mut text=label.to_string();
     for &(key,value) in values{
-        let prefix=match key{"radius"=>"R","leg1"=>"LEG1 ","leg2"=>"LEG2 ","width"=>"W ","length"=>"L ","depth"=>"D ","diameter"=>"DIA ","height"=>"H ","inner_radius"=>"RI ","outer_radius"=>"RO ","inner_diameter"=>"ID ","outer_diameter"=>"OD ","ring_diameter"=>"RING DIA ","bottom_radius"=>"R","across_flats"=>"AF ",_=>return Err("未知原版参考量".into())};
+        let prefix=match key{"radius"=>"R","leg1"=>"LEG1 ","leg2"=>"LEG2 ","width"=>"W ","length"=>"L ","depth"=>"D ","diameter"=>"DIA ","height"=>"H ","inner_radius"=>"RI ","outer_radius"=>"RO ","inner_diameter"=>"ID ","outer_diameter"=>"OD ","ring_diameter"=>"RING DIA ","bottom_radius"=>"R","across_flats"=>"AF ","straight_height"=>"STRAIGHT H ","included_angle_degrees"=>"INCLUDED ANGLE ","thickness"=>"THICKNESS ","trough_radius"=>"TROUGH R","corner_radius"=>"CORNER R",_=>return Err("未知原版参考量".into())};
         let value=pmi::Decimal::parse(&value.to_string()).map_err(|e|format!("原版参考量数字转换失败：{e:?}"))?;
         text.push_str(&format!(" {prefix}{}",presentation::tolerance::number(&value)));
+        if key=="included_angle_degrees"{text.push('°');}
     }
     text.push_str(" REF");
     Ok(text)
@@ -189,6 +200,25 @@ mod tests{
         assert_eq!(note_text(label,&values).unwrap(),"POLYGONAL BOSS AF 12 REF");
         polygon.parameters.insert("side_count".into(),serde_json::json!(5));
         assert!(quantities(&polygon).is_none());
+    }
+    #[test]
+    fn original_section_features_keep_angle_and_height_roles(){
+        let make=|family:&str,kind:&str,parameters:serde_json::Value|{
+            let mut r=Record::new(format!("{family}/0"),family.into(),kind.into(),vec![1],parameters.as_object().unwrap().clone());
+            r.evidence_status=EvidenceStatus::Verified;
+            r
+        };
+        let slot=make("semicircular_blind_slots","SemicircularBlindSlot",serde_json::json!({"length":20.,"radius":3.,"straight_height":4.}));
+        let (label,values)=quantities(&slot).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"ROUND BOTTOM BLIND SLOT L 20 R3 STRAIGHT H 4 REF");
+        let mut channel=make("v_channels","VChannel",serde_json::json!({"length":20.,"width":8.,"depth":4.,"included_angle_degrees":90.,"trough_radius":1.}));
+        let (label,values)=quantities(&channel).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"V CHANNEL L 20 W 8 D 4 INCLUDED ANGLE 90° TROUGH R1 REF");
+        channel.parameters.insert("included_angle_degrees".into(),serde_json::json!(180.));
+        assert!(quantities(&channel).is_none());
+        let notch=make("rectangular_through_notches","RectangularThroughNotch",serde_json::json!({"width":8.,"depth":4.,"thickness":2.,"corner_radius":null}));
+        let (label,values)=quantities(&notch).unwrap();
+        assert_eq!(note_text(label,&values).unwrap(),"THROUGH NOTCH W 8 D 4 THICKNESS 2 REF");
     }
     #[test]
     fn channel_reference_does_not_invent_a_length(){
