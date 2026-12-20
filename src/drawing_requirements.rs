@@ -300,6 +300,13 @@ pub(crate) fn requirement_inventory(
             },
             _=>serde_json::Value::Null,
         };
+        // The native role binding is more specific than the whole hole
+        // support: step diameters must never borrow another stage's visibility.
+        let stage_binding=match crate::native_pmi::hole_size_binding(&input,requirement){
+            Some(binding)=>bind_faces(binding.stage)?,
+            None=>serde_json::Value::Null,
+        };
+        let native_stage_visible_views=visible_views(&stage_binding);
         let from_visible=visible_views(&links["from"]);
         let to_visible=visible_views(&links["to"]);
         let common_visible:Vec<_>=from_visible.iter().filter(|v|to_visible.contains(v)).collect();
@@ -376,6 +383,7 @@ pub(crate) fn requirement_inventory(
             "start":start,"start_visible_views":start_visible,
             "from_visible_views":from_visible,"to_visible_views":to_visible,
             "common_visible_views":common_visible,"size_visible_views":size_visible,
+            "native_stage_binding":stage_binding,"native_stage_visible_views":native_stage_visible_views,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
             "nominal_consistent_views":nominal_consistent_views,

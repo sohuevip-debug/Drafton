@@ -7,6 +7,51 @@ fn omitted(requirement:&Required,reason:&str)->serde_json::Value{
     serde_json::json!({"requirement_id":requirement.id,"status":"unplaced","reason":reason})
 }
 
+/// Exact identity of the original planner's physical hole size. This is
+/// only a role-to-payload binding: do not discover cylinders from geometry.
+pub(crate) struct HoleSizeBinding<'a>{
+    pub(crate) hole:&'a quiddity::dimensioning::Hole,
+    pub(crate) stage:&'a [usize],
+    pub(crate) start:&'a [usize],
+    pub(crate) ends:&'a [quiddity::dimensioning::DepthEnd],
+    pub(crate) nominal:f64,
+}
+
+pub(crate) fn hole_size_binding<'a>(input:&'a Input,r:&Required)->Option<HoleSizeBinding<'a>>{
+    use quiddity::dimensioning::SizeKind;
+    let Kind::Size{feature,role,kind,..}=&r.kind else{return None};
+    if r.count!=1||r.pattern.is_some(){return None;}
+    let mut holes=input.holes.iter().filter(|h|&h.support.feature==feature);
+    let hole=holes.next()?;
+    if holes.next().is_some()||input.is_threaded(hole){return None;}
+    let (stage,start,ends,nominal)=match (role.as_str(),kind){
+        ("bore.diameter",SizeKind::Diameter)=>{
+            let stage=if !hole.stage.is_empty(){hole.stage.as_slice()}
+                else if hole.details.is_empty() && hole.carriers.is_empty(){hole.support.faces.as_slice()}
+                else{return None};
+            (stage,&[][..],&[][..],hole.diameter)
+        },
+        ("bore.depth",SizeKind::Length)=>{
+            use quiddity::features::holes::Bottom;
+            if matches!(hole.bottom,Bottom::Unknown|Bottom::Through){return None;}
+            let (nominal,start,ends)=input.bore_depth(hole)?;
+            (hole.stage.as_slice(),start,ends,nominal)
+        },
+        _=>{
+            let mut details=hole.details.iter().filter(|s|&s.role==role&&s.kind==*kind);
+            let detail=details.next()?;
+            if details.next().is_some(){return None;}
+            (detail.stage.as_slice(),detail.start.as_slice(),detail.ends.as_slice(),detail.nominal)
+        }
+    };
+    let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
+    if stage.is_empty()||!nominal.is_finite()||!r.nominal.is_finite()||
+        (nominal-r.nominal).abs()>tol{return None;}
+    if stage.iter().any(|f|!hole.support.faces.contains(f))||
+        stage.iter().copied().collect::<std::collections::BTreeSet<_>>().len()!=stage.len(){return None;}
+    Some(HoleSizeBinding{hole,stage,start,ends,nominal})
+}
+
 /// Only lower an unambiguous, single planar face at each end. The planner
 /// owns the nominal, and Haecceity owns both witnesses and every drawn stroke.
 /// Group, curved end, pattern, other size, and unknown tolerance contracts stay in
@@ -101,7 +146,7 @@ pub(crate) fn place(
     Ok(result)
 }
 
-/// A deliberately narrow diameter adapter: one original bore wall, one
+/// Diameter adapter: original explicitly supplied stage faces, one
 /// original dimension, no grouped/pattern/thread semantics. Native measure,
 /// callout site, visibility ray and presentation perform the geometry work.
 fn place_bore_diameters(
@@ -112,20 +157,21 @@ fn place_bore_diameters(
     use quiddity::kernel::{measure,rays::RayCaster};
     let mut caster=None;
     for (index,r) in required.iter().enumerate(){
-        let Kind::Size{feature,role,kind:SizeKind::Diameter,..}=&r.kind else{continue};
-        if role!="bore.diameter"||r.count!=1||r.pattern.is_some(){continue;}
-        let mut holes=input.holes.iter().filter(|h|&h.support.feature==feature);
-        let Some(hole)=holes.next()else{continue};
-        if holes.next().is_some()||input.is_threaded(hole)||hole.support.faces.len()!=1{continue;}
-        let face=hole.support.faces[0];
-        if face>=brep.faces.len()||face>=part.faces.len(){return Err("原版孔径面索引越界".into());}
-        // The original planner leaves carriers empty for a bore without planar floors.
-        if !hole.carriers.is_empty()&&hole.carriers.as_slice()!=[face] {continue;}
-        if !hole.details.is_empty(){continue;}
+        let Kind::Size{role,kind:SizeKind::Diameter,..}=&r.kind else{continue};
+        let Some(binding)=hole_size_binding(input,r)else{continue};
+        if role=="countersink.diameter"{continue;}
+        if binding.stage.iter().any(|&f|f>=part.faces.len()||f>=brep.faces.len()){
+            return Err("原版孔径面索引越界".into());
+        }
+        let faces=binding.stage;
         let tol=1e-7_f64.max(r.nominal.abs()*1e-9);
-        let Some(axis)=measure::axis(part,face)else{result[index]=omitted(r,"native_bore_axis_unavailable");continue};
+        let Some(axis)=measure::axis(part,faces[0])else{result[index]=omitted(r,"native_bore_axis_unavailable");continue};
+        // Validate only the planner's constituents; never add a cylinder
+        // because its radius or axis happens to match.
         if r.nominal<=0.||!axis.radius.is_finite()||
-            (2.*axis.radius-r.nominal).abs()>tol||(hole.diameter-r.nominal).abs()>tol{
+            (2.*axis.radius-r.nominal).abs()>tol||
+            !faces.iter().all(|&f|measure::axis(part,f).is_some_and(|other|
+                measure::coaxial(&axis,&other) && (2.*other.radius-r.nominal).abs()<=tol)){
             result[index]=omitted(r,"native_bore_diameter_disagrees");continue;
         }
         let tolerance=match &r.tolerance{
@@ -134,20 +180,20 @@ fn place_bore_diameters(
             _=>continue,
         };
         let mut model=pmi::PartPmi::default();
-        model.features.push(pmi::Feature::Items(vec![pmi::Anchor::Face(pmi::FaceIndex(face))]));
+        model.features.push(pmi::Feature::Items(faces.iter().map(|&face|pmi::Anchor::Face(pmi::FaceIndex(face))).collect()));
         let feature_id=pmi::FeatureId(0);
         let mut dimension=pmi::Dimension::new(r.dimension_kind(|_|feature_id),tolerance);
         let decimal=pmi::Decimal::parse(&r.nominal.to_string()).map_err(|e|format!("原版孔径数字转换失败：{e:?}"))?;
         dimension.nominal=Some(pmi::Value::length(decimal,pmi::LengthUnit::Millimetre));
         if r.reference.is_some(){dimension.modifiers.push(pmi::DimensionModifier::Reference);}
         let callout=presentation::dimension_in(&dimension,&model);
-        let eligible=links[index]["size_visible_views"].as_array().ok_or("原版孔径视图候选缺失")?;
+        let eligible=links[index]["native_stage_visible_views"].as_array().ok_or("原版孔径阶段视图候选缺失")?;
         let ray=caster.get_or_insert_with(||RayCaster::for_faces(part,(0..part.faces.len()).collect()));
         let extent=part.bounds().diagonal().max(1.);
         let mut selected=None;
         for (point,_,site_face,mouth_normal) in presentation::placement::callout_sites(part,&model,feature_id){
             let Some(normal)=mouth_normal else{continue};
-            if site_face!=face||point.iter().any(|v|!v.is_finite())||
+            if !faces.contains(&site_face)||point.iter().any(|v|!v.is_finite())||
                 !measure::parallel(normal,axis.direction){continue;}
             let Some(view)=ProjectionView::ORTHOGRAPHIC.into_iter().find(|&view|
                 eligible.iter().any(|v|v.as_str()==Some(view.label()))&&
@@ -155,10 +201,10 @@ fn place_bore_diameters(
             // Original visibility query from the actual native rim site.
             // An indeterminate or obstructed ray is not a visible hole mouth.
             if ray.any_hit(point,normal,tol,extent*2.)!=Some(false){continue;}
-            selected=Some((view,point,normal));
+            selected=Some((view,point,normal,site_face));
             break;
         }
-        let Some((view,point,normal))=selected else{result[index]=omitted(r,"native_hole_mouth_not_visible");continue};
+        let Some((view,point,normal,site_face))=selected else{result[index]=omitted(r,"native_hole_mouth_not_visible");continue};
         // Public native placement owns the leader, glyphs, spacing and
         // collision handling. No Drafton-generated arrow or size text.
         let placed=layout.place(point,Some(normal),&callout);
@@ -175,7 +221,8 @@ fn place_bore_diameters(
         result[index]=serde_json::json!({
             "requirement_id":r.id,"status":"native_diameter_placed","view":view.label(),
             "nominal":r.nominal,"text":presentation::dimension_text(&dimension),
-            "face_topology_ids":[brep.faces[face].id.0],"mouth_site_mm":point,
+            "face_topology_ids":faces.iter().map(|&f|brep.faces[f].id.0).collect::<Vec<_>>(),
+            "role":role,"mouth_face_topology_id":brep.faces[site_face].id.0,"mouth_site_mm":point,
             "annotation_normal":placed.normal,"polylines_mm":polylines,
         });
     }

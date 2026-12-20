@@ -253,3 +253,15 @@ orthographic view; `dimension_in` and `Layout::place` draw the annotation. The
 layout reserves accepted native linear strokes before adding diameter callouts.
 Compound, threaded, grouped, and ambiguous bores remain unplaced; no partial
 coverage is reported as a fully dimensioned drawing.
+
+### Phase 3: Native compound bore diameter stages
+
+The adapter reads the exact `Size.stage` and role emitted by Quiddity, including
+counterbore, spotface and explicitly indexed near/far steps. The bore's own
+stage or the original simple-through-wall support is used only when given.
+Haecceity axis/coaxial queries verify those constituents; no search for similar
+cylinders is performed. All stage IDs remain in the SVG and the mouth face
+must belong to that stage. The selected view must contain that stage's visible
+projection, not merely some other face of the same compound hole. A cone,
+thread, pattern, or unresolved stage remains unplaced. Split cylindrical
+stages preserve all original face IDs, not just the chosen callout rim.

@@ -210,7 +210,7 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
     let required=inventory["required"].as_array().ok_or("原版尺寸要求缺失")?;
     if rows.len()!=required.len(){return Err("原版 PMI 布局结果数不一致".into());}
     let mut dimensions=Vec::new();
-    for (row,req) in rows.iter().zip(required){
+    for (index,(row,req)) in rows.iter().zip(required).enumerate(){
         let id=row["requirement_id"].as_str().ok_or("PMI 要求 ID 缺失")?;
         if req["id"].as_str()!=Some(id){return Err("PMI 与原版要求身份不一致".into());}
         if row["status"]=="unplaced"{continue;}
@@ -220,8 +220,19 @@ pub(crate) fn native_dimensions(inventory:&serde_json::Value)->Result<Vec<Native
         let view=ProjectionView::ORTHOGRAPHIC.into_iter().find(|v|row["view"].as_str()==Some(v.label())).ok_or("原版 PMI 视图不支持")?;
         let text=row["text"].as_str().filter(|t|!t.is_empty()).ok_or("原版 PMI 文字缺失")?;
         let face_ids=serde_json::from_value::<Vec<u64>>(row["face_topology_ids"].clone()).map_err(|e|format!("原版 PMI 面引用无效：{e}"))?;
-        let expected=if row["status"]=="native_linear_placed"{2}else{1};
-        if face_ids.len()!=expected{return Err("原版 PMI 面引用数量不符".into());}
+        let actual=face_ids.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        if actual.len()!=face_ids.len()||actual.is_empty(){return Err("原版 PMI 面引用重复或缺失".into());}
+        if row["status"]=="native_linear_placed"{
+            if face_ids.len()!=2{return Err("原版 PMI 线性面引用数量不符".into());}
+        }else{
+            let link=&inventory["requirement_links"][index];
+            let expected=serde_json::from_value::<std::collections::BTreeSet<u64>>(link["native_stage_binding"]["face_topology_ids"].clone())
+                .map_err(|e|format!("原版孔径阶段面引用缺失：{e}"))?;
+            if link["requirement_id"].as_str()!=Some(id)||row["role"]!=link["links"]["role"]||
+                expected!=actual||!row["mouth_face_topology_id"].as_u64().is_some_and(|f|actual.contains(&f)){
+                return Err("原版孔径阶段或孔口身份不一致".into());
+            }
+        }
         let polylines=serde_json::from_value::<Vec<Vec<[f64;2]>>>(row["polylines_mm"].clone()).map_err(|e|format!("原版 PMI 笔画无效：{e}"))?;
         if polylines.is_empty()||polylines.iter().any(|l|l.len()<2)||polylines.iter().flatten().flatten().any(|v|!v.is_finite()){
             return Err("原版 PMI 笔画不完整".into());
@@ -477,9 +488,10 @@ mod tests {
     #[test]
     fn single_bore_pmi_keeps_one_face_and_original_notation(){
         let report=serde_json::json!({"required":[{"id":"bore/1","nominal":8.}],
+            "requirement_links":[{"requirement_id":"bore/1","links":{"role":"bore.diameter"},"native_stage_binding":{"face_topology_ids":[7]}}],
             "native_pmi_placed_count":1,"native_pmi_placement":[
                 {"requirement_id":"bore/1","status":"native_diameter_placed","view":ProjectionView::Top.label(),
-                "nominal":8.,"text":"⌀8","face_topology_ids":[7],"polylines_mm":[[[0.,0.],[1.,1.]]]}
+                "nominal":8.,"text":"⌀8","role":"bore.diameter","face_topology_ids":[7],"mouth_face_topology_id":7,"polylines_mm":[[[0.,0.],[1.,1.]]]}
             ]});
         let native=native_dimensions(&report).unwrap();
         assert_eq!(native[0].face_ids,vec![7]);
@@ -487,6 +499,12 @@ mod tests {
         let mut bad=report.clone();
         bad["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([7,8]);
         assert!(native_dimensions(&bad).is_err());
+        let mut split=report.clone();
+        split["requirement_links"][0]["native_stage_binding"]["face_topology_ids"]=serde_json::json!([7,8]);
+        split["native_pmi_placement"][0]["face_topology_ids"]=serde_json::json!([8,7]);
+        assert!(native_dimensions(&split).is_ok());
+        split["native_pmi_placement"][0]["mouth_face_topology_id"]=serde_json::json!(9);
+        assert!(native_dimensions(&split).is_err());
     }
     #[test]
     fn production_annotation_validation(){
