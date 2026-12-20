@@ -299,6 +299,7 @@ pub(crate) fn requirement_inventory(
                 return Err("原生尺寸方向不是单位向量".into());
             }
             for &view in &views {
+                if view==crate::machining::legacy_quiddity::ProjectionView::Isometric {continue;}
                 let (toward,up)=view.camera();
                 let camera=quiddity::kernel::hlr::View::new(toward,up).ok_or("尺寸投影相机无效")?;
                 let a=camera.map(origin);
@@ -314,7 +315,7 @@ pub(crate) fn requirement_inventory(
                     let measured=((q[0]-p[0])*(b[0]-a[0])+
                         (q[1]-p[1])*(b[1]-a[1])).abs()/projected_length;
                     let tolerance=1e-7_f64.max(requirement.nominal.abs()*1e-9);
-                    if measured.is_finite() && (measured-requirement.nominal).abs()<=tolerance {
+                    if requirement.nominal>0. && measured.is_finite() && (measured-requirement.nominal).abs()<=tolerance {
                         nominal_consistent_views.push(view.label());
                     }
                 }
@@ -419,6 +420,7 @@ mod tests{
             assert!(eligible.iter().all(|v|common.contains(v)));
             let consistent=link["nominal_consistent_views"].as_array().unwrap();
             assert!(consistent.iter().all(|v|eligible.contains(v)));
+            assert!(eligible.iter().all(|v|v.as_str()!=Some(crate::machining::legacy_quiddity::ProjectionView::Isometric.label())));
             match link["view_assignment_status"].as_str().unwrap(){
                 "unique_eligible_view"=>{
                     assert_eq!(consistent.len(),1);
