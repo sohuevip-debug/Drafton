@@ -122,6 +122,18 @@ pub(crate) fn requirement_inventory(
         ).collect();
         Ok(serde_json::json!({"face_topology_ids":ids,"projection_candidates":candidates}))
     };
+    // Use the same native camera construction as HLR, with no sheet offset.
+    let project_point=|point:[f64;3]|->Result<Vec<serde_json::Value>,String>{
+        let world=source_point(point)?;
+        views.iter().map(|&view|{
+            let (direction,up)=view.camera();
+            let camera=quiddity::kernel::hlr::View::new(direction,up)
+                .ok_or("尺寸投影相机无效")?;
+            let xy=camera.map(world);
+            if xy.iter().any(|v|!v.is_finite()){return Err("尺寸二维投影无效".into());}
+            Ok(serde_json::json!({"view":view.label(),"point_mm":xy}))
+        }).collect()
+    };
     let bind_ends=|ends:&[quiddity::dimensioning::DepthEnd]|->Result<Vec<serde_json::Value>,String>{
         use quiddity::dimensioning::Anchor;
         ends.iter().map(|end|{
@@ -141,7 +153,7 @@ pub(crate) fn requirement_inventory(
                 },
                 Anchor::AxisPoint{point,faces}=>{
                     if point.iter().any(|v|!v.is_finite()){return Err("深度轴线端点无效".into());}
-                    serde_json::json!({"kind":"axis_point","point_planner_frame":point,"point_source_mm":source_point(*point)?,"binding":bind_faces(faces)?})
+                    serde_json::json!({"kind":"axis_point","point_planner_frame":point,"point_source_mm":source_point(*point)?,"projected":project_point(*point)?,"binding":bind_faces(faces)?})
                 },
                 _=>return Err("未知原生深度端点类型".into()),
             };
@@ -183,20 +195,8 @@ pub(crate) fn requirement_inventory(
     let mut pattern_origins=Vec::new();
     for support in quiddity::dimensioning::pattern_origins(&input) {
         pattern_origins.push(serde_json::json!({"feature":support.feature,
-            "point_planner_frame":support.at,"point_source_mm":source_point(support.at)?,"binding":bind_faces(&support.faces)?}));
+            "point_planner_frame":support.at,"point_source_mm":source_point(support.at)?,"projected":project_point(support.at)?,"binding":bind_faces(&support.faces)?}));
     }
-    // Use the same native camera construction as HLR, with no sheet offset.
-    let project_point=|point:[f64;3]|->Result<Vec<serde_json::Value>,String>{
-        let world=source_point(point)?;
-        views.iter().map(|&view|{
-            let (direction,up)=view.camera();
-            let camera=quiddity::kernel::hlr::View::new(direction,up)
-                .ok_or("尺寸投影相机无效")?;
-            let xy=camera.map(world);
-            if xy.iter().any(|v|!v.is_finite()){return Err("尺寸二维投影无效".into());}
-            Ok(serde_json::json!({"view":view.label(),"point_mm":xy}))
-        }).collect()
-    };
     let mut requirement_links=Vec::with_capacity(required.len());
     for requirement in &required {
         use quiddity::dimensioning::Kind;
@@ -214,7 +214,9 @@ pub(crate) fn requirement_inventory(
                     .filter(|support|&support.feature==feature).collect();
                 let mut bindings=Vec::new();
                 for support in supports {
-                    bindings.push(bind_faces(&support.faces)?);
+                    bindings.push(serde_json::json!({"binding":bind_faces(&support.faces)?,
+                        "point_planner_frame":support.at,"point_source_mm":source_point(support.at)?,
+                        "projected":project_point(support.at)?}));
                 }
                 serde_json::json!({"feature":feature,"supports":bindings,
                     "support_status":if bindings.is_empty(){"unresolved"}else{"native_feature_support"}})
