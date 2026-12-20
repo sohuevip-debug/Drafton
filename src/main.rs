@@ -1967,6 +1967,7 @@ struct MyCadApp {
     drawing_options: SheetOptions,
     drawing_workspace: drawing_workspace::Workspace,
     sheet_receiver: Option<mpsc::Receiver<Result<(String,cad_ir::GeometryId,drawing_workspace::Page),String>>>,
+    batch_sheet_receiver: Option<mpsc::Receiver<(Vec<(String,cad_ir::GeometryId,drawing_workspace::Page)>,Vec<String>,usize)>>,
     section_axis: usize,
     section_offset_mm: f64,
     drawing_job_receiver: Option<mpsc::Receiver<Result<String,String>>>,
@@ -2055,6 +2056,7 @@ impl MyCadApp {
             drawing_options: SheetOptions::default(),
             drawing_workspace: drawing_workspace::Workspace::default(),
             sheet_receiver: None,
+            batch_sheet_receiver: None,
             section_axis: 1,
             section_offset_mm: 0.0,
             drawing_job_receiver: None,
@@ -2136,7 +2138,7 @@ impl MyCadApp {
     }
 
     fn create_projection_sheet(&mut self,ctx:&egui::Context){
-        if self.pending_load.is_some()||self.sheet_receiver.is_some(){self.status="模型或图纸任务正在执行".into();return;}
+        if self.pending_load.is_some()||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some(){self.status="模型或图纸任务正在执行".into();return;}
         if self.drawing_options.annotations||self.drawing_options.feature_reference_notes||self.drawing_options.centerlines{
             self.create_native_sheet(ctx);return;
         }
@@ -2204,6 +2206,81 @@ impl MyCadApp {
             let _=tx.send(result);ctx.request_repaint();
         });
         match worker{Ok(_)=>self.status="正在生成原版 PMI 图纸".into(),Err(e)=>{self.sheet_receiver=None;self.status=format!("无法启动图纸任务：{e}");}}
+    }
+
+    /// Batch only the existing analysed definition geometry, not occurrences.
+    /// All annotated pages use the same native evidence contract as a single page.
+    fn create_batch_sheets(&mut self,ctx:&egui::Context){
+        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some(){
+            self.status="模型、识别或图纸任务正在执行".into();return;
+        }
+        let mut seen=std::collections::BTreeSet::new();
+        let mut jobs=Vec::new();
+        let mut errors=Vec::new();
+        let options=self.drawing_options.clone();
+        let include_plan=options.annotations||options.feature_reference_notes||options.centerlines;
+        for topology in &self.geometry_topology_results{
+            let Some(id)=topology.geometry_id else{errors.push(format!("构件 {} 缺少定义几何身份",topology.model_index));continue;};
+            if !seen.insert(id.0){continue;}
+            let title=self.models.get(topology.model_index).map_or_else(||format!("Geometry {}",id.0),|m|m.name.clone());
+            if include_plan&&topology.recognizer_failure_count!=0{
+                errors.push(format!("{title}：原版识别不完整"));continue;
+            }
+            let solid=self.models.get(topology.model_index).and_then(|m|m.solid.clone());
+            jobs.push((title,id,topology.projection_views.clone(),solid));
+        }
+        if jobs.is_empty(){self.status=format!("没有可出图的已识别定义；{}",errors.join("；"));return;}
+        let total=jobs.len()+errors.len();
+        let document=self.ir_document.clone();
+        let source=self.current_file.clone();
+        let (tx,rx)=mpsc::channel();
+        self.batch_sheet_receiver=Some(rx);
+        let ctx=ctx.clone();
+        let worker=thread::Builder::new().name("drafton-batch-sheets".into()).spawn(move||{
+            let mut pages=Vec::new();
+            for (title,id,views,solid) in jobs{
+                let result=(||->Result<drawing_workspace::Page,String>{
+                    let inputs:Vec<_>=views.iter().map(|p|{
+                        let backend=p.drawing.diagnostics.messages.iter().find_map(|msg|
+                            msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
+                        SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend,section:None}
+                    }).collect();
+                    if !include_plan{return drawing_sheet::preview_projection_sheet(&inputs,&options,&title);}
+                    let mut cached=Vec::new();
+                    for input in &inputs{
+                        if input.backend!="Haecceity"{return Err("备用投影不能绑定原版尺寸".into());}
+                        for curve in &input.drawing.curves{cached.push(drawing_requirements::projection_row(curve)?);}
+                    }
+                    let (mut inventory,_,_)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source.as_deref(),id,
+                        |brep,part|drawing_requirements::requirement_inventory(brep,part,id))?;
+                    drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
+                    let mut native=if options.annotations{drawing_sheet::native_dimensions(&inventory)?}else{Vec::new()};
+                    if options.feature_reference_notes{native.extend(drawing_sheet::native_reference_dimensions(&inventory)?);}
+                    let marks=if options.centerlines{drawing_sheet::native_centerlines(&inventory)?}else{Vec::new()};
+                    if options.centerlines{inventory["native_centerline_report"]=drawing_sheet::centerline_report(&marks);}
+                    let mut page=drawing_sheet::preview_native_sheet(&inputs,&options,&title,&native,&marks)?;
+                    page.svg=drawing_sheet::attach_native_dimension_plan(page.svg,&inventory,id.0)?;
+                    Ok(page)
+                })();
+                match result{Ok(page)=>pages.push((title,id,page)),Err(e)=>errors.push(format!("{title} ({}): {e}",id.0))}
+            }
+            let _=tx.send((pages,errors,total));ctx.request_repaint();
+        });
+        match worker{Ok(_)=>self.status=format!("正在批量生成 {total} 项定义图纸"),Err(e)=>{self.batch_sheet_receiver=None;self.status=format!("无法启动批量出图：{e}");}}
+    }
+
+    fn poll_batch_sheets(&mut self,ctx:&egui::Context){
+        let Some(rx)=self.batch_sheet_receiver.as_ref()else{return;};
+        match rx.try_recv(){
+            Ok((pages,errors,total))=>{
+                self.batch_sheet_receiver=None;
+                let count=pages.len();
+                for (title,id,page) in pages{self.drawing_workspace.add(title,Some(id),page);}
+                self.status=format!("批量出图 {count}/{total}；失败 {} 项。{}",errors.len(),errors.join("；"));
+            },
+            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Disconnected)=>{self.batch_sheet_receiver=None;self.status="批量出图任务异常结束".into();}
+        }
     }
 
     fn poll_sheet(&mut self,ctx:&egui::Context){
@@ -2530,6 +2607,7 @@ impl MyCadApp {
         self.current_file = Some(path.clone());
         self.drawing_workspace = drawing_workspace::Workspace::default();
         self.sheet_receiver=None;
+        self.batch_sheet_receiver=None;
         // Release the previous document's exact B-Rep, OCCT solids and payload
         // references before the next loader thread starts. Holding two full
         // IR documents doubles peak memory and the second OCCT restore can
@@ -6319,6 +6397,7 @@ impl eframe::App for MyCadApp {
         self.poll_feature_recognition(ui.ctx());
         self.poll_drawing_job(ui.ctx());
         self.poll_sheet(ui.ctx());
+        self.poll_batch_sheets(ui.ctx());
         self.capture_regression(ui.ctx());
         egui::Panel::top("ribbon").resizable(false).show(ui, |ui| {
             egui::Frame::new()
@@ -6603,6 +6682,7 @@ impl eframe::App for MyCadApp {
                                 4 => {
                                     ribbon_popup_group(ui, "工作台", "▤", |popup| {
                                         if popup.add_enabled(self.can_export_selected_drawing(),egui::Button::new("新建投影 Sheet")).clicked(){self.create_projection_sheet(popup.ctx());popup.close();}
+                                        if popup.add_enabled(!self.geometry_topology_results.is_empty(),egui::Button::new("批量建立定义图纸")).clicked(){self.create_batch_sheets(popup.ctx());popup.close();}
                                         if popup.button("返回三维模型").clicked(){self.drawing_workspace.active=None;popup.close();}
                                     });
                                     ribbon_popup_group(ui, "图纸", "▣", |popup| {
