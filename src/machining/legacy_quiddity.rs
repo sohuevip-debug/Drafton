@@ -1520,6 +1520,32 @@ fn native_member_result_index(
     Ok(first)
 }
 
+/// Validate the exact published membership contract, including the count of
+/// embedded members. A missing GUI feature row is not missing native evidence.
+fn native_pattern_member_contract(record: &quiddity::recognition::Record) -> Result<&'static str,String> {
+    let (field, family) = match record.family.as_str() {
+        "gusset_rib_patterns" => ("ribs","gusset_ribs"),
+        "slot_patterns" => ("slots","slots"),
+        "pocket_patterns" => ("pockets","pockets"),
+        "section_recess_patterns" => ("members","section_recesses"),
+        _ => return Err("unknown native derived-member contract".into()),
+    };
+    let published=record.parameters.get(field).and_then(Value::as_array)
+        .ok_or("native pattern member payload is missing")?;
+    if record.members.is_empty() || published.len()!=record.members.len() {
+        return Err("native pattern member count differs from published payload".into());
+    }
+    if family=="section_recesses" {
+        for (ordinal,id) in published.iter().zip(&record.members) {
+            let index=ordinal.as_u64().ok_or("invalid original section recess ordinal")?;
+            if id!=&format!("section_recesses/{index}") {
+                return Err("native section recess member ordinal differs from record ID".into());
+            }
+        }
+    }
+    Ok(family)
+}
+
 fn append_verified_native_records(
     records: &[quiddity::recognition::Record], brep: &BRepTopology, native_edge_count: usize,
     scale: f64, evidence_len: usize, mapped: &mut BRepRecognition,
@@ -1534,6 +1560,7 @@ fn append_verified_native_records(
     let evidence_families: BTreeSet<_> = mapped.features.iter().map(|f| f.family.clone()).collect();
     let mut counts: BTreeMap<String,[usize;4]> = BTreeMap::new();
     let mut rejected = Vec::new();
+    let mut unlinked_members = Vec::new();
     // Independent records first, then derived records. A failed member lookup
     // refuses only that supplemental record, without mutating accepted results.
     for derived in [false, true] {
@@ -1545,7 +1572,7 @@ fn append_verified_native_records(
                 row[2] += 1; continue;
             }
             row[0] += 1;
-            let build = (|| -> Result<(RecognizedFeature,Vec<usize>),String> {
+            let build = (|| -> Result<(RecognizedFeature,Vec<usize>,Vec<Value>),String> {
                 if evidence_families.contains(&r.family) {
                     return Err("family already published by evidence/1; refused duplicate namespace".into());
                 }
@@ -1555,20 +1582,45 @@ fn append_verified_native_records(
                 let prefix = format!("{}/",r.family);
                 let family_record_index = r.id.strip_prefix(prefix.as_str())
                     .and_then(|index| index.parse::<usize>().ok()).ok_or("invalid native record ID")?;
-                let mut members = Vec::new();
+                let mut links = Vec::<(String,Option<usize>)>::new();
+                let mut unlinked = Vec::new();
                 let mut groups = Vec::new();
-                if derived && r.members.is_empty() { return Err("derived record has no native members".into()); }
+                let mut seen_member_ids = BTreeSet::new();
+                let base_family = if derived { Some(native_pattern_member_contract(r)?) } else { None };
                 if !derived && !r.members.is_empty() { return Err("unmapped native member relation".into()); }
                 for id in &r.members {
+                    if !seen_member_ids.insert(id.as_str()) { return Err("duplicate native member ID".into()); }
                     let member = by_id.get(id.as_str()).ok_or("native member ID absent from document")?;
-                    let result_index = native_member_result_index(member,&mapped.features)?;
-                    if members.contains(&result_index) { return Err("duplicate native member".into()); }
+                    if base_family!=Some(member.family.as_str()) || member.is_refusal()
+                        || member.evidence_status!=EvidenceStatus::Verified || member.faces.is_empty()
+                        || !member.faces.iter().all(|face| member.constituent_faces.contains(face)) {
+                        return Err("native member is unverified, wrong family, or has invalid defining faces".into());
+                    }
                     if !member.constituent_faces.iter().all(|face| r.constituent_faces.contains(face)) {
                         return Err("native member constituent faces outside the owner record".into());
                     }
-                    members.push(result_index);
+                    // The native member is present and valid regardless of whether
+                    // Evidence has a separate feature row (e.g. a pocket consolidated
+                    // in section_recesses). Keep every original group, never guess a link.
+                    let link=match native_member_result_index(member,&mapped.features) {
+                        Ok(index)=>Some(index),
+                        Err(reason)=>{
+                            unlinked.push(serde_json::json!({"pattern":r.id,"member":id,"reason":reason}));
+                            None
+                        }
+                    };
+                    links.push((id.clone(),link));
                     groups.push(member.constituent_faces.clone());
                 }
+                let mut link_counts=BTreeMap::<usize,usize>::new();
+                for (_,link) in &links { if let Some(i)=link { *link_counts.entry(*i).or_default()+=1; } }
+                let members:Vec<usize>=links.into_iter().filter_map(|(id,link)| {
+                    let index=link?;
+                    if link_counts[&index]!=1 {
+                        unlinked.push(serde_json::json!({"pattern":r.id,"member":id,"reason":"multiple native members share one UI row"}));
+                        None
+                    } else { Some(index) }
+                }).collect();
                 validate_feature_face_indices(&r.faces,&r.constituent_faces,&[],&groups,face_ids.len())?;
                 let parameters = Value::Object(r.parameters.clone());
                 let defining_edge_indices = parse_edge_indices(&parameters)?;
@@ -1587,14 +1639,17 @@ fn append_verified_native_records(
                     defining_edge_indices, defining_edges, boundary_edges:Vec::new(), boundary_chains:Vec::new(),
                     native_member_evidence_indices:Vec::new(), relations:Vec::new(),
                 };
-                Ok((record,members))
+                Ok((record,members,unlinked))
             })();
             match build {
-                Ok((mut feature, members)) => {
+                Ok((mut feature, members, unlinked)) => {
+                    unlinked_members.extend(unlinked);
                     if let Some(kind) = member_relation_kind(&r.family) {
                         let owner = mapped.features.len();
-                        feature.relations.push(FeatureRelation {kind,related_feature_indices:members.clone(),
-                            detail:"Quiddity recognition/6 原版成员。".into()});
+                        if !members.is_empty() {
+                            feature.relations.push(FeatureRelation {kind,related_feature_indices:members.clone(),
+                                detail:format!("Quiddity 原版 {} 个成员；{} 个具独立界面定位入口。",r.members.len(),members.len())});
+                        }
                         for member in members {
                             mapped.features[member].relations.push(FeatureRelation {kind,related_feature_indices:vec![owner],
                                 detail:format!("属于 Quiddity 原版 {}",r.id)});
@@ -1615,7 +1670,7 @@ fn append_verified_native_records(
         "native_verified":c[0],"published":c[1],"native_unproved_or_refused":c[2],"adapter_refused":c[3]
     }))).collect();
     serde_json::json!({"complete":rejected.is_empty(),"source_schema":"quiddity-rust/recognition/6",
-        "families":families,"rejected":rejected})
+        "families":families,"rejected":rejected,"unlinked_ui_members":unlinked_members})
 }
 
 /// Independent full native recognition reference for headless evaluation.
@@ -3627,7 +3682,9 @@ mod tests {
         ];
         original[1].evidence_status=EvidenceStatus::Unproved;
         original[4].members=vec!["section_recesses/1".into(),"section_recesses/0".into()];
+        original[4].parameters.insert("members".into(),serde_json::json!([1,0]));
         original[5].members=vec!["slots/99".into()];
+        original[5].parameters.insert("slots".into(),serde_json::json!([{}]));
         let mut mapped=BRepRecognition::default();
         for index in [2,3] {
             let mut f=empty_recognized_feature("section_recesses",serde_json::json!({}));
@@ -3648,6 +3705,32 @@ mod tests {
         assert_eq!(report["families"]["round_grooves"]["native_unproved_or_refused"],1);
         assert_eq!(report["families"]["slot_patterns"]["adapter_refused"],1);
         assert_eq!(report["complete"],false);
+    }
+
+    #[test]
+    fn native_verified_pocket_pattern_survives_without_separate_evidence_rows() {
+        use quiddity::recognition::Record;
+        use quiddity::features::evidence::EvidenceStatus;
+        let solid=cadrum::Solid::cube(cadrum::DVec3::ZERO,cadrum::DVec3::new(2.,3.,4.));
+        let snapshot=crate::step_snapshot::extract(&solid).expect("native snapshot");
+        let brep=&snapshot.brep;
+        let make=|id:&str,family:&str,ty:&str,faces:Vec<usize>| {
+            let mut r=Record::new(id.into(),family.into(),ty.into(),faces.clone(),serde_json::Map::new());
+            r.constituent_faces=faces; r.evidence_status=EvidenceStatus::Verified; r
+        };
+        let first=make("pockets/0","pockets","Pocket",vec![0]);
+        let second=make("pockets/1","pockets","Pocket",vec![1]);
+        let mut pattern=make("pocket_patterns/0","pocket_patterns","PocketArray",vec![0,1]);
+        pattern.members=vec![second.id.clone(),first.id.clone()];
+        pattern.parameters.insert("pockets".into(),serde_json::json!([{},{}]));
+        let mut mapped=BRepRecognition::default();
+        let report=append_verified_native_records(&[first,second,pattern],brep,brep.edges.len(),1.,0,&mut mapped);
+        assert_eq!(report["complete"],true);
+        assert_eq!(mapped.features.len(),1);
+        assert_eq!(mapped.features[0].instance_face_groups,vec![vec![brep.faces[1].id],vec![brep.faces[0].id]]);
+        assert_eq!(mapped.features[0].native_recognition_member_ids,vec!["pockets/1".to_string(),"pockets/0".to_string()]);
+        assert!(mapped.features[0].relations.is_empty());
+        assert_eq!(report["unlinked_ui_members"].as_array().unwrap().len(),2);
     }
 
     #[test]

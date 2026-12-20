@@ -193,3 +193,17 @@ faces, candidate/checked pairs, skipped scope count and relation count are
 exposed in the property summary and headless export. This coverage is
 separate from recognition of machining features and never implies complete
 coverage of other surface types.
+
+### Phase 2: native pattern members independent of GUI aliases
+
+A verified recognition/6 pattern now keeps all native member IDs and exact
+constituent groups even when an independent evidence/1 row is absent, such
+as a pocket consolidated into section_recesses. Its native member payload
+count, expected family, verification status, unique IDs, section-recess
+ordinals, source index bounds, and inclusion within the parent's constituent
+set must all pass. A missing, malformed or unproved **native** member still
+refuses the entire pattern. Optional links to existing independent GUI rows
+are created only for unique exact identities; unresolved links are exported
+separately as `unlinked_ui_members`, not guessed or counted as vanished
+physical pattern members. The original groups remain highlightable with
+the parent pattern and the property view shows the native member IDs.

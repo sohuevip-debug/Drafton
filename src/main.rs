@@ -4320,8 +4320,9 @@ impl MyCadApp {
                                             let refs = group.iter().take(6)
                                                 .map(|face| face.0.to_string()).collect::<Vec<_>>();
                                             ui.label(egui::RichText::new(format!(
-                                                "实例 {}：{} Face · {}",
+                                                "实例 {}（{}）：{} Face · {}",
                                                 group_index + 1,
+                                                item.feature.native_recognition_member_ids.get(group_index).map(String::as_str).unwrap_or("evidence/1"),
                                                 group.len(),
                                                 refs.join(", "),
                                             )).small().weak());
