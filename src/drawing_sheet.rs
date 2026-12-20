@@ -228,13 +228,18 @@ pub(crate) struct NativeCenterline {
     centre:[f64;2],
     radius:f64,
     pitch_circle:bool,
+    axis_segment:Option<[[f64;2];2]>,
+    axis_evidence:Vec<serde_json::Value>,
+    section_only:bool,
 }
 
 pub(crate) fn centerline_report(marks:&[NativeCenterline])->serde_json::Value{
     serde_json::json!({"status":"native_bound_sheet_decoration_only","count":marks.len(),
         "marks":marks.iter().map(|m|serde_json::json!({"source_id":m.id,"view":m.view.label(),
-            "kind":if m.pitch_circle{"pitch_circle"}else{"cross"},"face_topology_ids":m.face_ids,
-            "rim_edge_topology_ids":m.rim_ids,"centre_mm":m.centre,"radius_mm":m.radius})).collect::<Vec<_>>()})
+            "kind":if m.axis_segment.is_some(){"axis"}else if m.pitch_circle{"pitch_circle"}else{"cross"},"face_topology_ids":m.face_ids,
+            "rim_edge_topology_ids":m.rim_ids,"centre_mm":m.centre,"radius_mm":m.radius,
+            "axis_segment_mm":m.axis_segment,"section_only":m.section_only,
+            "axis_projection_sources":m.axis_evidence.iter().map(|r|serde_json::json!({"source_kind":r["source_kind"],"topology_id":r["topology_id"],"segment_index":r["segment_index"]})).collect::<Vec<_>>() })).collect::<Vec<_>>()})
 }
 
 /// A sheet decoration, not a new recognised feature or physical projected
@@ -275,14 +280,66 @@ fn centre_mark(id:&str,view:ProjectionView,site:&serde_json::Value,binding:&serd
     if rims.is_empty(){return None;}
     // Centred on the original native axis; all matching full rims share that
     // projected centre. Keep their typed edge identities for traceability.
-    Some(NativeCenterline{view,id:id.into(),face_ids,rim_ids:rims.into_iter().collect(),centre,radius,pitch_circle:false})
+    Some(NativeCenterline{view,id:id.into(),face_ids,rim_ids:rims.into_iter().collect(),centre,radius,pitch_circle:false,axis_segment:None,axis_evidence:Vec::new(),section_only:false})
+}
+
+/// Transform the two original native depth witnesses onto the certified bore
+/// axis. This is drafting geometry only: no fitting or search for end planes.
+fn depth_axis_mark(id:&str,view:ProjectionView,row:&serde_json::Value,binding:&serde_json::Value,projections:&[serde_json::Value],section:&serde_json::Value)->Option<NativeCenterline>{
+    use quiddity::kernel::{geom,hlr::View};
+    let point=serde_json::from_value::<[f64;3]>(row["axis_point_mm"].clone()).ok()?;
+    let axis=serde_json::from_value::<[f64;3]>(row["axis_direction"].clone()).ok()?;
+    let feet=serde_json::from_value::<[[f64;3];2]>(row["witnesses_mm"].clone()).ok()?;
+    let nominal=row["nominal"].as_f64()?;
+    let radius=row["axis_radius_mm"].as_f64()?;
+    let (toward,up)=view.camera();
+    if !point.iter().chain(axis.iter()).chain(feet.iter().flatten()).all(|v|v.is_finite())||
+        !radius.is_finite()||radius<=0.||!nominal.is_finite()||nominal<=0.||
+        (geom::dot(axis,axis)-1.).abs()>1e-8||geom::dot(axis,toward).abs()>1e-8{return None;}
+    let t=feet.map(|p|geom::dot(geom::sub(p,point),axis));
+    let tol=1e-7_f64.max(nominal*1e-9);
+    if ((t[1]-t[0]).abs()-nominal).abs()>tol{return None;}
+    let world=t.map(|station|geom::add(point,geom::scale(axis,station)));
+    let section_only=!section.is_null();
+    if section_only{
+        let origin=serde_json::from_value::<[f64;3]>(section["origin_mm"].clone()).ok()?;
+        let normal=serde_json::from_value::<[f64;3]>(section["normal"].clone()).ok()?;
+        if !origin.iter().chain(normal.iter()).all(|v|v.is_finite())||(geom::dot(normal,normal)-1.).abs()>1e-8||
+            (geom::dot(normal,toward)+1.).abs()>1e-8||
+            world.iter().any(|&p|geom::dot(geom::sub(p,origin),normal).abs()>tol){return None;}
+    }
+    let camera=View::new(toward,up)?;
+    let segment=world.map(|p|camera.map(p));
+    if segment.iter().flatten().any(|v|!v.is_finite())||
+        ((segment[1][0]-segment[0][0]).hypot(segment[1][1]-segment[0][1])-nominal).abs()>tol{return None;}
+    let face_ids=serde_json::from_value::<Vec<u64>>(binding["face_topology_ids"].clone()).ok()?;
+    let placed=serde_json::from_value::<std::collections::BTreeSet<u64>>(row["stage_face_topology_ids"].clone()).ok()?;
+    if face_ids.is_empty()||placed!=face_ids.iter().copied().collect::<std::collections::BTreeSet<_>>(){return None;}
+    let edges=binding["boundary_edge_topology_ids"].as_array()?;
+    let cut=section["cut_face_topology_ids"].as_array();
+    let mut evidence=Vec::new();
+    for p in binding["projection_candidates"].as_array()?{
+        if p["view"].as_str()!=Some(view.label())||p["hidden"]!=false||p["exact"].is_null()||!projections.contains(p){continue;}
+        let Some(source)=p["topology_id"].as_u64()else{continue};
+        let bound=if section_only{
+            p["source_kind"]=="face"&&p["line_class"]=="VisibleSharp"&&face_ids.contains(&source)&&
+                cut.is_some_and(|a|a.iter().any(|v|v.as_u64()==Some(source)))
+        }else{
+            (p["source_kind"]=="face"&&face_ids.contains(&source))||
+                (p["source_kind"]=="edge"&&edges.iter().any(|v|v.as_u64()==Some(source)))
+        };
+        if bound{evidence.push(p.clone());}
+    }
+    if evidence.is_empty(){return None;}
+    Some(NativeCenterline{view,id:id.into(),face_ids,rim_ids:Vec::new(),
+        centre:[(segment[0][0]+segment[1][0])*0.5,(segment[0][1]+segment[1][1])*0.5],
+        radius,pitch_circle:false,axis_segment:Some(segment),axis_evidence:evidence,section_only})
 }
 
 /// Reuse the native placement certificates (including grouped members).
 /// Unplaced requirements do not produce speculative decoration.
 pub(crate) fn native_centerlines(inventory:&serde_json::Value)->Result<Vec<NativeCenterline>,String>{
     use quiddity::kernel::hlr::View;
-    if !inventory["section_context"].is_null(){return Ok(Vec::new());}
     // Perform all existing requirement, count, member and face checks first.
     let dimensions=native_dimensions(inventory)?;
     let rows=inventory["native_pmi_placement"].as_array().ok_or("原版 PMI 布局缺失")?;
@@ -295,6 +352,9 @@ pub(crate) fn native_centerlines(inventory:&serde_json::Value)->Result<Vec<Nativ
         let link=&inventory["requirement_links"][index];
         let mut marks=Vec::new();
         match row["status"].as_str(){
+            Some("native_depth_placed")=>{
+                if let Some(mark)=depth_axis_mark(id,view,row,&link["native_stage_binding"],projections,&inventory["section_context"]){marks.push(mark);}
+            },
             Some("native_diameter_placed") if row["placement_family"]=="hole"=>{
                 if let Some(mark)=centre_mark(id,view,row,&link["native_stage_binding"],projections){
                     if (mark.radius*2.-row["nominal"].as_f64().unwrap_or(f64::NAN)).abs()<=1e-7_f64.max(mark.radius*2e-9){marks.push(mark);}
@@ -321,14 +381,14 @@ pub(crate) fn native_centerlines(inventory:&serde_json::Value)->Result<Vec<Nativ
                     if radius.is_finite()&&radius>0.&&centre.iter().all(|v|v.is_finite())&&
                         marks.iter().all(|m|((m.centre[0]-centre[0]).hypot(m.centre[1]-centre[1])-radius).abs()<=0.0026){
                         let rim_ids=marks.iter().flat_map(|m|m.rim_ids.iter().copied()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-                        marks.push(NativeCenterline{view,id:id.into(),face_ids:dimension.face_ids.clone(),rim_ids,centre,radius,pitch_circle:true});
+                        marks.push(NativeCenterline{view,id:id.into(),face_ids:dimension.face_ids.clone(),rim_ids,centre,radius,pitch_circle:true,axis_segment:None,axis_evidence:Vec::new(),section_only:false});
                     }
                 }
             },
             _=>{},
         }
         for mark in marks{
-            if !result.iter().any(|other|other.view==mark.view&&other.pitch_circle==mark.pitch_circle&&other.face_ids==mark.face_ids&&other.rim_ids==mark.rim_ids){result.push(mark);}
+            if !result.iter().any(|other|other.view==mark.view&&other.pitch_circle==mark.pitch_circle&&other.axis_segment==mark.axis_segment&&other.face_ids==mark.face_ids&&other.rim_ids==mark.rim_ids){result.push(mark);}
         }
     }
     Ok(result)
@@ -565,7 +625,7 @@ pub(crate) fn export_svg_with_native(inputs:&[SheetInput<'_>], options:&SheetOpt
 }
 
 pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], options:&SheetOptions, title:&str, section_label:Option<&str>,native:&[NativeDimension],centerlines:&[NativeCenterline])->Result<String,String>{
-    if !centerlines.is_empty()&&(!options.centerlines||section_label.is_some()){return Err("中心线普通视图作用域不一致".into());}
+    if !centerlines.is_empty()&&(!options.centerlines||centerlines.iter().any(|m|m.section_only!=section_label.is_some())){return Err("中心线视图作用域不一致".into());}
     if native.iter().any(|d|d.section_only!=section_label.is_some()){
         return Err("原版 PMI 的普通/剖视图作用域不一致".into());
     }
@@ -634,6 +694,14 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
             for &point in dimension.polylines.iter().flatten(){b.include(mapped(input.view,point))?;}
         }
         for mark in centerlines.iter().filter(|m|m.view==input.view){
+            if let Some(segment)=mark.axis_segment{
+                if input.backend!="Haecceity"||mark.axis_evidence.is_empty()||!mark.axis_evidence.iter().all(|expected|
+                    input.drawing.curves.iter().any(|c|crate::drawing_requirements::projection_row(c).ok().as_ref()==Some(expected))){
+                    return Err("轴中心线缺少当前原版投影来源".into());
+                }
+                for p in segment{b.include(mapped(input.view,p))?;}
+                continue;
+            }
             if input.backend!="Haecceity"||mark.rim_ids.is_empty()||!mark.rim_ids.iter().all(|&id|input.drawing.curves.iter().any(|c|
                 c.source==ProjectionSource::Edge(cad_ir::topology::TopologyId(id))&&!c.line_class.is_hidden()&&c.exact.is_some()&&
                     (mark.pitch_circle||crate::drawing_requirements::projection_row(c).ok().is_some_and(|row|circular_rim(&row,input.view,mark.centre,mark.radius)==Some(id))))){
@@ -751,9 +819,15 @@ pub(crate) fn export_svg_with_native_centerlines(inputs:&[SheetInput<'_>], optio
             let radius=mark.radius*scale;
             let faces=mark.face_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
             let rims=mark.rim_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
-            let kind=if mark.pitch_circle{"pitch_circle"}else{"cross"};
+            let kind=if mark.axis_segment.is_some(){"axis"}else if mark.pitch_circle{"pitch_circle"}else{"cross"};
             let _=write!(svg,r#"<g data-native-centerline="{kind}" data-source-id="{}" data-face-ids="{faces}" data-rim-edge-ids="{rims}" fill="none" stroke="black" stroke-width="{}" stroke-dasharray="6 1.5 1 1.5">"#,xml(&mark.id),options.thin_mm);
-            if mark.pitch_circle{
+            if let Some(segment)=mark.axis_segment{
+                let [a,b]=segment.map(|p|map(p));
+                let length=(b[0]-a[0]).hypot(b[1]-a[1]);
+                if !length.is_finite()||length<=0.{return Err("轴中心线图纸长度无效".into());}
+                let dx=(b[0]-a[0])*1.5/length;let dy=(b[1]-a[1])*1.5/length;
+                let _=write!(svg,r#"<path d="M {:.9} {:.9} L {:.9} {:.9}"/>"#,a[0]-dx,a[1]-dy,b[0]+dx,b[1]+dy);
+            }else if mark.pitch_circle{
                 let _=write!(svg,r#"<circle cx="{x:.9}" cy="{y:.9}" r="{radius:.9}"/>"#);
             }else{
                 let r=radius+1.5;
@@ -808,6 +882,29 @@ mod tests {
         assert!(centre_mark("native-bore",view,&site,&stale,&[row.clone()]).is_none());
         stale=binding;stale["boundary_edge_topology_ids"]=serde_json::json!([18]);
         assert!(centre_mark("native-bore",view,&site,&stale,&[row]).is_none());
+    }
+    #[test]
+    fn native_depth_axis_requires_true_size_and_current_cut_stage(){
+        let view=ProjectionView::Top;
+        let (toward,_)=view.camera();
+        let axis=[1.,0.,0.];
+        let row=serde_json::json!({"axis_point_mm":[0.,0.,0.],"axis_direction":axis,"axis_radius_mm":2.,
+            "nominal":10.,"witnesses_mm":[[0.,2.,0.],[10.,2.,0.]],"stage_face_topology_ids":[8]});
+        let projection=serde_json::json!({"view":view.label(),"source_kind":"face","topology_id":8,
+            "exact":{"type":"line","start":[0.,2.],"end":[10.,2.]},"hidden":false,"line_class":"VisibleSharp","segment_index":0});
+        let binding=serde_json::json!({"face_topology_ids":[8],"boundary_edge_topology_ids":[],"projection_candidates":[projection.clone()]});
+        let section=serde_json::json!({"origin_mm":[0.,0.,0.],"normal":toward.map(|v|-v),"cut_face_topology_ids":[8]});
+        let mark=depth_axis_mark("depth",view,&row,&binding,&[projection.clone()],&section).unwrap();
+        assert!(mark.section_only);
+        assert!(mark.axis_segment.is_some());
+        assert_eq!(centerline_report(&[mark])["marks"][0]["kind"],"axis");
+        let mut stale=section.clone();stale["cut_face_topology_ids"]=serde_json::json!([9]);
+        assert!(depth_axis_mark("depth",view,&row,&binding,&[projection.clone()],&stale).is_none());
+        let mut stale=row.clone();stale["nominal"]=serde_json::json!(9.);
+        assert!(depth_axis_mark("depth",view,&stale,&binding,&[projection.clone()],&section).is_none());
+        stale=row.clone();stale["axis_direction"]=serde_json::json!(toward);
+        assert!(depth_axis_mark("depth",view,&stale,&binding,&[projection.clone()],&section).is_none());
+        assert!(depth_axis_mark("depth",view,&row,&binding,&[],&section).is_none());
     }
     #[test]
     fn centre_mark_requires_native_full_visible_rim(){

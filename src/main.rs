@@ -2204,7 +2204,7 @@ impl MyCadApp {
     fn start_section_export(&mut self,ctx:&egui::Context) {
         if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
         let (model_index,geometry_id)=match self.selected_drawing_topology(){
-            Ok(t) if self.drawing_options.annotations&&t.recognizer_failure_count!=0=>{self.status="原版识别不完整；取消自动尺寸后可单独导出剖视图".into();return;},
+            Ok(t) if (self.drawing_options.annotations||self.drawing_options.centerlines)&&t.recognizer_failure_count!=0=>{self.status="原版识别不完整；取消自动尺寸和中心线后可单独导出剖视图".into();return;},
             Ok(t)=>match t.geometry_id{Some(id)=>(t.model_index,id),None=>{self.status="几何身份不可用".into();return;}},
             Err(error)=>{self.status=error;return;}
         };
@@ -2228,11 +2228,11 @@ impl MyCadApp {
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-haecceity-section".into()).spawn(move||{
             let result=(||->Result<String,String>{
-                let (curves,contours,inventory)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
+                let (curves,contours,mut inventory)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
                     |brep,part|{
                         let origin=axis.map(|v|v*offset);
                         let (curves,contours)=upstream_hlr::project_part_section(brep,part,1.0,view,origin,normal)?;
-                        let inventory=if options.annotations{
+                        let inventory=if options.annotations||options.centerlines{
                             let context=native_pmi::SectionContext{view,origin,normal,curves:&curves};
                             Some(drawing_requirements::section_requirement_inventory(brep,part,geometry_id,&context)?.0)
                         }else{None};
@@ -2249,13 +2249,19 @@ impl MyCadApp {
                 let native=if let Some(report)=&inventory{
                     let cached=drawing.curves.iter().map(drawing_requirements::projection_row).collect::<Result<Vec<_>,_>>()?;
                     drawing_requirements::verify_projection_snapshot(&cached,report)?;
-                    drawing_sheet::native_dimensions(report)?
+                    if options.annotations{drawing_sheet::native_dimensions(report)?}else{Vec::new()}
                 }else{Vec::new()};
-                let svg=drawing_sheet::export_svg_with_native(&input,&options,&title,Some(&label),&native)?;
+                let centerlines=if options.centerlines{
+                    let report=inventory.as_mut().ok_or("剖视原版中心线关联缺失")?;
+                    let marks=drawing_sheet::native_centerlines(report)?;
+                    report["native_centerline_report"]=drawing_sheet::centerline_report(&marks);
+                    marks
+                }else{Vec::new()};
+                let svg=drawing_sheet::export_svg_with_native_centerlines(&input,&options,&title,Some(&label),&native,&centerlines)?;
                 let svg=if let Some(report)=&inventory{drawing_sheet::attach_native_dimension_plan(svg,report,geometry_id.0)?}else{svg};
                 std::fs::write(&path,svg).map_err(|e|format!("写入剖视图失败：{e}"))?;
                 let hatch=if !options.hatch{"未启用剖面线".into()}else if let Some(reason)=&section.hatch_refusal{format!("只绘制轮廓，未填充：{reason}")}else{format!("{} 个闭环已按奇偶规则填充",section.closed_loops.len())};
-                Ok(format!("Haecceity 剖视图已导出（{} 条原版剖切轮廓；{}；{} 项原版剖切尺寸）：{}",contours.len(),hatch,native.len(),path.display()))
+                Ok(format!("Haecceity 剖视图已导出（{} 条原版剖切轮廓；{}；{} 项原版剖切尺寸；{} 项中心线）：{}",contours.len(),hatch,native.len(),centerlines.len(),path.display()))
             })();
             let _=sender.send(result);
             ctx.request_repaint();
@@ -6535,7 +6541,7 @@ impl eframe::App for MyCadApp {
                                     ribbon_popup_group(ui, "标注", "↔", |popup| {
                                         popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及可验证标注");
                                         popup.checkbox(&mut self.drawing_options.feature_reference_notes,"延后加工特征参考标注（普通图）");
-                                        popup.checkbox(&mut self.drawing_options.centerlines,"孔中心标记及分布圆（普通图）");
+                                        popup.checkbox(&mut self.drawing_options.centerlines,"孔中心标记、轴中心线及分布圆");
                                         popup.label("REF：圆角、倒角、槽、型腔、通道、凸台的原版识别值；不作为制造要求。");
                                         popup.label("原版 PMI：线性尺寸、孔深、孔/轴直径、计数孔径、孔轴位置、孔阵列节距、分布圆直径、沉头孔大径及全锥角。剖视图仅放置已核验孔深。");
                                         popup.add(egui::Slider::new(&mut self.drawing_options.annotation_stroke_mm,0.09..=0.5).text("PMI 标注线宽 mm"));

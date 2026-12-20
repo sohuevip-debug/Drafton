@@ -341,6 +341,11 @@ pub(crate) fn place(
         }
         if is_depth{
             let binding=hole_size_binding(input,r).ok_or("原版深度绑定丢失")?;
+            if let Some(axis)=quiddity::kernel::measure::axis(part,binding.stage[0]){
+                result[index]["axis_point_mm"]=serde_json::json!(axis.point);
+                result[index]["axis_direction"]=serde_json::json!(axis.direction);
+                result[index]["axis_radius_mm"]=serde_json::json!(axis.radius);
+            }
             result[index]["stage_face_topology_ids"]=serde_json::json!(binding.stage.iter().map(|&f|brep.faces[f].id.0).collect::<Vec<_>>());
             if section.is_some(){result[index]["section_bound"]=serde_json::json!(true);}
             if let Kind::Size{role,..}=&r.kind{result[index]["role"]=serde_json::json!(role);}
