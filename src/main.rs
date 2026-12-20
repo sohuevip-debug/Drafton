@@ -319,16 +319,6 @@ pub(crate) fn upstream_evaluation_export(recognition: &legacy_quiddity::BRepReco
         "diagnostics":recognition.diagnostics})
 }
 
-fn attach_upstream_annotations(views: &mut [ModelProjectionView], features: &[RecognizedFeature]) {
-    let ids = views.iter().map(|p|p.view).collect::<Vec<_>>();
-    let inputs = views.iter().map(|p|(p.view,p.curves.as_slice())).collect::<Vec<_>>();
-    let mut annotations = legacy_quiddity::build_drawing_annotation_candidates(features,&ids);
-    annotations.extend(legacy_quiddity::build_overall_dimension_candidates(&inputs));
-    for projection in views {
-        projection.annotations = annotations.iter().filter(|a|a.view==projection.view).cloned().collect();
-    }
-}
-
 // The manifest reports every input, including import/identity failures.
 // No window, GPU resource or projection pipeline is initialized.
 // Check namespaces without depending on native or source traversal order.
@@ -2132,25 +2122,55 @@ impl MyCadApp {
         })
     }
 
-    fn export_selected_drawing(&mut self) {
-        let result=(||->Result<(String,String),String>{
+    fn export_selected_drawing(&mut self, ctx:&egui::Context) {
+        if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
+        let include_plan=self.drawing_options.annotations;
+        let result=(||->Result<(String,usize,Option<cad_ir::GeometryId>),String>{
             let topology=self.selected_drawing_topology()?;
+            if include_plan&&(topology.recognizer_failure_count!=0||topology.geometry_id.is_none()){
+                return Err("原版识别不完整或几何身份缺失；不能附加尺寸规划。可选择仅导出投影。".into());
+            }
             let title=self.models.get(topology.model_index).map_or("构件",|model|model.name.as_str());
             let inputs:Vec<_>=topology.projection_views.iter().map(|projection|{
                 let backend=projection.drawing.diagnostics.messages.iter().find_map(|msg|
                     msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
-                SheetInput{view:projection.view,drawing:&projection.drawing,annotations:&projection.annotations,backend,section:None}
+                SheetInput{view:projection.view,drawing:&projection.drawing,annotations:&[],backend,section:None}
             }).collect();
             let svg=drawing_sheet::export_svg(&inputs,&self.drawing_options,title,None)?;
-            Ok((svg,topology.geometry_id.map_or_else(||"selected".into(),|id|id.0.to_string())))
+            Ok((svg,topology.model_index,topology.geometry_id))
         })();
-        let (svg,label)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
-        if let Some(path)=rfd::FileDialog::new().add_filter("SVG 工程图",&["svg"])
-            .set_file_name(&format!("geometry_{label}.svg")).save_file(){
+        let (svg,model_index,geometry_id)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
+        let label=geometry_id.map_or_else(||"selected".into(),|id|id.0.to_string());
+        let Some(path)=rfd::FileDialog::new().add_filter("SVG 工程图",&["svg"])
+            .set_file_name(&format!("geometry_{label}.svg")).save_file()else{return;};
+        if !include_plan {
             self.status=match std::fs::write(&path,svg){
-                Ok(())=>format!("工程图已按当前图框、比例和标注样式导出：{}",path.display()),
+                Ok(())=>format!("工程图投影已导出（未放置自动尺寸）：{}",path.display()),
                 Err(error)=>format!("写入 SVG 失败：{error}"),
             };
+            return;
+        }
+        let Some(geometry_id)=geometry_id else{self.status="几何身份缺失".into();return;};
+        let document=self.ir_document.clone();
+        let solid=self.models.get(model_index).and_then(|model|model.solid.clone());
+        let source_path=self.current_file.clone();
+        let (sender,receiver)=mpsc::channel();
+        self.drawing_job_receiver=Some(receiver);
+        let ctx=ctx.clone();
+        let worker=thread::Builder::new().name("drafton-native-drawing-plan".into()).spawn(move||{
+            let result=(||->Result<String,String>{
+                let (inventory,required,conveyed)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
+                    |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry_id))?;
+                let svg=drawing_sheet::attach_native_dimension_plan(svg,&inventory,geometry_id.0)?;
+                std::fs::write(&path,svg).map_err(|e|format!("写入 SVG 失败：{e}"))?;
+                Ok(format!("投影和 Quiddity 原版尺寸清单已导出：{required} 项要求 / {conveyed} 项已表达或延后；尚未放置尺寸线：{}",path.display()))
+            })();
+            let _=sender.send(result);
+            ctx.request_repaint();
+        });
+        match worker{
+            Ok(_)=>self.status="正在调用 Quiddity 原版尺寸规划…".into(),
+            Err(error)=>{self.drawing_job_receiver=None;self.status=format!("无法启动尺寸规划线程：{error}");}
         }
     }
 
@@ -3027,24 +3047,7 @@ impl MyCadApp {
                     };
                     match recognition {
                         Ok(recognition) => {
-                            let projection_view_ids = projection_views.iter()
-                                .map(|projection| projection.view)
-                                .collect::<Vec<_>>();
-                            let projection_inputs = projection_views.iter()
-                                .map(|projection| (projection.view, projection.curves.as_slice()))
-                                .collect::<Vec<_>>();
-                            let mut annotations = legacy_quiddity::build_drawing_annotation_candidates(
-                                &recognition.features, &projection_view_ids,
-                            );
-                            annotations.extend(legacy_quiddity::build_overall_dimension_candidates(
-                                &projection_inputs,
-                            ));
-                            let mut projection_views = projection_views;
-                            for projection in &mut projection_views {
-                                projection.annotations = annotations.iter()
-                                    .filter(|annotation| annotation.view == projection.view)
-                                    .cloned().collect();
-                            }
+                            // Original HLR geometry only; dimensions are planned on demand.
                             let projection_views = Arc::new(projection_views);
                             Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);
                             let topo_features=recognition.topo_features;
@@ -3218,16 +3221,13 @@ impl MyCadApp {
                     };
                     let mut topo_features = Vec::new();
                     let mut summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
-                    let mut projection_views = project_geometry_views(
+                    let projection_views = project_geometry_views(
                         brep, 1.0, geometry_id, Some(&native), &mut diagnostics,&snapshot.frames,Some(&mapped),
                     );
                     let recognition = legacy_quiddity::recognize_mapped_part(
                         &mapped.brep,&mapped.graph,&mapped.part,1.0,
                         vec!["Original Haecceity STEP reader; independently verified source IDs".into()],
                     );
-                    if let Ok(recognition) = &recognition {
-                        attach_upstream_annotations(&mut projection_views, &recognition.features);
-                    }
                     let projection_views = Arc::new(projection_views);
                     let (supporting_evidence, candidate_count, rejected_count, failure_count) =
                         match recognition {
@@ -6480,9 +6480,8 @@ impl eframe::App for MyCadApp {
                                         popup.add(egui::Slider::new(&mut self.drawing_options.thin_mm,0.09..=0.5).text("细线 mm"));
                                     });
                                     ribbon_popup_group(ui, "标注", "↔", |popup| {
-                                        popup.checkbox(&mut self.drawing_options.annotations,"原版识别关联标注候选");
-                                        popup.checkbox(&mut self.drawing_options.centerlines,"中心线");
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.annotation_text_mm,2.5..=7.0).text("字高 mm"));
+                                        popup.checkbox(&mut self.drawing_options.annotations,"SVG 附带 Quiddity 原版尺寸清单");
+                                        popup.label("尺寸线及中心线：待原版 PMI 落点验证，不使用本地推测。");
                                         popup.separator();
                                         if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("导出原版尺寸规划 JSON")).on_hover_text("调用 Quiddity 原版要求规划，保留 Face/Edge 身份及已表达/延后项；不自动确定设计基准或公差").clicked(){
                                             self.start_dimension_requirement_export(popup.ctx());popup.close();
@@ -6517,7 +6516,7 @@ impl eframe::App for MyCadApp {
                                     });
                                     ribbon_popup_group(ui, "输出", "⇩", |popup| {
                                         if popup.add_enabled(self.can_export_selected_drawing(),egui::Button::new("导出工程图 SVG")).clicked(){
-                                            self.export_selected_drawing();popup.close();
+                                            self.export_selected_drawing(popup.ctx());popup.close();
                                         }
                                         popup.label(if self.can_export_selected_drawing(){"投影就绪"}else{"先选择已识别 B-Rep"});
                                     });

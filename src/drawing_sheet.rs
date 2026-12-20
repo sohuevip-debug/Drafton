@@ -57,7 +57,7 @@ impl Default for SheetOptions {
     fn default() -> Self {
         Self {paper:Paper::A3,landscape:true,frame:true,title_block:true,drawing_number:String::new(),author:String::new(),
             scale:SheetScale::Auto,first_angle:true,isometric:true,hidden:true,smooth:false,outline_mm:0.5,thin_mm:0.25,
-            annotation_text_mm:3.5,annotations:true,centerlines:true,hatch:true,hatch_spacing_mm:3.,hatch_angle_deg:45.,allow_reference_backend:false}
+            annotation_text_mm:3.5,annotations:false,centerlines:false,hatch:true,hatch_spacing_mm:3.,hatch_angle_deg:45.,allow_reference_backend:false}
     }
 }
 
@@ -92,6 +92,23 @@ fn show_annotation(a:&DrawingAnnotationCandidate, o:&SheetOptions)->bool {
     if a.kind==DrawingAnnotationKind::HoleCenterline {o.centerlines} else {o.annotations}
 }
 fn xml(s:&str)->String {s.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&apos;")}
+/// Preserve the native plan verbatim, without inventing drawing anchors.
+pub(crate) fn attach_native_dimension_plan(mut svg:String, inventory:&serde_json::Value, geometry_id:u64)->Result<String,String>{
+    if inventory["schema"]!="drafton.quiddity-dimension-requirements.v1"
+        || inventory["geometry_id"].as_u64()!=Some(geometry_id)
+        || inventory["status"]!="draft_requirements_not_final_dimensions"
+        || inventory["dimension_anchor_status"]!="not_resolved"
+        || !inventory["required"].is_array() || !inventory["conveyed"].is_array(){
+        return Err("原版尺寸规划身份或契约不匹配".into());
+    }
+    let end=svg.rfind("</svg>").ok_or("SVG 结构不完整")?;
+    if svg.contains("id=\"quiddity-dimension-plan\""){return Err("SVG 已包含原版尺寸规划".into());}
+    let json=serde_json::to_string(inventory).map_err(|e|format!("尺寸规划序列化失败：{e}"))?;
+    let metadata=format!("<metadata id=\"quiddity-dimension-plan\" data-status=\"unplaced-native-requirements\">{}</metadata>\n",xml(&json));
+    svg.insert_str(end,&metadata);
+    Ok(svg)
+}
+
 fn source(source:ProjectionSource)->(&'static str,u64) {match source {ProjectionSource::Face(id)=>("face",id.0),ProjectionSource::Edge(id)=>("edge",id.0)}}
 
 /// SVG supports exact straight lines and elliptical arcs. The rational spline
@@ -363,6 +380,21 @@ mod tests {
         assert!(export_svg(&inputs,&options,"",None).is_err());
     }
     #[test]
+    fn native_dimension_plan_is_embedded_without_inventing_anchors(){
+        let inventory=serde_json::json!({
+            "schema":"drafton.quiddity-dimension-requirements.v1","geometry_id":7,
+            "status":"draft_requirements_not_final_dimensions","dimension_anchor_status":"not_resolved",
+            "required":[{"id":"A&B<1","nominal":12.5}],"conveyed":[{"why":"bottom is unknown"}]
+        });
+        let svg=attach_native_dimension_plan("<svg></svg>".into(),&inventory,7).unwrap();
+        assert!(svg.contains("A&amp;B&lt;1"));
+        assert!(svg.contains("bottom is unknown"));
+        assert!(svg.contains("unplaced-native-requirements"));
+        assert!(!svg.contains("<line"));
+        assert!(attach_native_dimension_plan(svg,&inventory,7).is_err());
+        assert!(attach_native_dimension_plan("<svg></svg>".into(),&inventory,8).is_err());
+    }
+    #[test]
     fn production_annotation_validation(){
         let v=view(ProjectionView::Front);
         let mut a=DrawingAnnotationCandidate{
@@ -371,7 +403,7 @@ mod tests {
             anchor:[10.,12.],geometry:vec![[0.,12.],[20.,12.]],
             source:ProjectionSource::Edge(TopologyId(7)),related_sources:vec![],
         };
-        let options=SheetOptions::default();
+        let options=SheetOptions{annotations:true,centerlines:true,..Default::default()};
         let render=|a:&DrawingAnnotationCandidate|{
             let inputs=[SheetInput{view:ProjectionView::Front,drawing:&v,
                 annotations:std::slice::from_ref(a),backend:"Haecceity",section:None}];
