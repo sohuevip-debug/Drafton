@@ -18,7 +18,7 @@ pub mod runtime;
 
 pub use prediction::{
     AiPrediction, PredictionEntity, PredictionGranularity, PredictionStatus, PredictionTask,
-    PredictionValue,
+    PredictionValue, VerificationStatus,
 };
 pub use registry::{
     AvailabilityGap, ModelAvailability, ModelDescriptor, ModelRegistry, ModelStatus,

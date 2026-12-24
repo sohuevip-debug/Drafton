@@ -390,6 +390,7 @@ pub fn aggregate_part_process(
     let first = &face_predictions[0];
     let prediction = AiPrediction {
         task: PredictionTask::ManufacturingProcess,
+        task_id: PredictionTask::ManufacturingProcess.key().into(),
         model: first.model.clone(),
         model_version: first.model_version.clone(),
         weights_version: first.weights_version.clone(),
@@ -409,6 +410,10 @@ pub fn aggregate_part_process(
         failure_reason: None,
         derived: true,
         provenance: "基于面级工艺概率的派生汇总（非原版模型直接输出）".into(),
+        input_source: first.input_source.clone(),
+        dfm_rule_id: None,
+        evidence: first.evidence.clone(),
+        verification_status: first.verification_status,
     };
     prediction.validate()?;
     Ok(prediction)

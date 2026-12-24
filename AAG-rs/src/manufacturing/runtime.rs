@@ -7,9 +7,9 @@
 //! - 缓存键包含模型 id、模型版本、权重版本、几何版本、装配实例、制造参数签名与
 //!   输入指纹；制造方向/设备/参数变化会自然失效。
 //! - 推理过程可被 [`AtomicBool`] 取消令牌中断（预测器按块检查）。
-use crate::manufacturing::prediction::{
-    AiPrediction, PredictionEntity, PredictionStatus, PredictionTask,
-};
+    use crate::manufacturing::prediction::{
+        AiPrediction, PredictionEntity, PredictionStatus, PredictionTask, VerificationStatus,
+    };
 use crate::manufacturing::registry::{ModelAvailability, ModelDescriptor, ModelRegistry};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,8 @@ pub struct InferenceRequest {
     pub missing_inputs: Vec<String>,
     /// 输入数据指纹（payload 摘要），用于缓存区分不同几何/特征内容。
     pub input_fingerprint: String,
+    /// 精确几何输入来源（如 cad_ir_brep_payload / xde_fallback）。
+    pub input_source: String,
     /// 模型专属输入。
     pub payload: serde_json::Value,
 }
@@ -47,6 +49,7 @@ impl InferenceRequest {
             parameters: BTreeMap::new(),
             missing_inputs: Vec::new(),
             input_fingerprint: String::new(),
+            input_source: String::new(),
             payload: serde_json::Value::Null,
         }
     }
@@ -70,6 +73,10 @@ impl InferenceRequest {
     }
     pub fn with_missing(mut self, missing: impl Into<String>) -> Self {
         self.missing_inputs.push(missing.into());
+        self
+    }
+    pub fn with_input_source(mut self, source: impl Into<String>) -> Self {
+        self.input_source = source.into();
         self
     }
 }
@@ -247,7 +254,7 @@ impl InferenceRuntime {
             .as_ref()
             .and_then(|w| w.sha1.clone())
             .unwrap_or_else(|| "none".into());
-        let fail = |status: PredictionStatus, reason: String| -> Vec<AiPrediction> {
+        let fail = |status: PredictionStatus, reason: String, verification: VerificationStatus| -> Vec<AiPrediction> {
             let mut p = AiPrediction::failure(
                 request.task,
                 model_id,
@@ -259,7 +266,9 @@ impl InferenceRuntime {
             p.entity = part_level_entity(&request.entity, request.task);
             p.granularity = request.task.granularity();
             p.parameters = request.parameters.clone();
+            p.input_source = request.input_source.clone();
             p.applicable_process = Some(request.task.default_process().into());
+            p.verification_status = verification;
             vec![p]
         };
 
@@ -267,6 +276,7 @@ impl InferenceRuntime {
             return Ok(fail(
                 PredictionStatus::InvalidInput,
                 format!("模型 {model_id} 不支持任务 {}", request.task.key()),
+                VerificationStatus::NotApplicable,
             ));
         }
         if !request.missing_inputs.is_empty() {
@@ -282,7 +292,9 @@ impl InferenceRuntime {
             p.granularity = request.task.granularity();
             p.missing_inputs = request.missing_inputs.clone();
             p.parameters = request.parameters.clone();
+            p.input_source = request.input_source.clone();
             p.applicable_process = Some(request.task.default_process().into());
+            p.verification_status = VerificationStatus::MissingInput;
             return Ok(vec![p]);
         }
         let availability = self.registry.resolve(descriptor);
@@ -290,13 +302,18 @@ impl InferenceRuntime {
             return Ok(fail(
                 PredictionStatus::Failed,
                 format!("模型不可用：{}", availability_detail(&availability)),
+                VerificationStatus::ModelUnavailable,
             ));
         }
         if cancel.load(Ordering::SeqCst) {
-            return Ok(fail(PredictionStatus::Cancelled, "推理已取消".into()));
+            return Ok(fail(PredictionStatus::Cancelled, "推理已取消".into(), VerificationStatus::NotEvaluated));
         }
         if let Err(error) = self.load_model(model_id) {
-            return Ok(fail(PredictionStatus::Failed, format!("模型加载失败：{error:#}")));
+            return Ok(fail(
+                PredictionStatus::Failed,
+                format!("模型加载失败：{error:#}"),
+                VerificationStatus::ModelUnavailable,
+            ));
         }
         let (predictor, loaded_weights_version) = {
             let loaded = self.loaded.lock().unwrap();
@@ -322,6 +339,10 @@ impl InferenceRuntime {
             Ok(mut predictions) => {
                 for p in &mut predictions {
                     p.parameters = request.parameters.clone();
+                    p.input_source = request.input_source.clone();
+                    if p.task_id.is_empty() {
+                        p.task_id = request.task.key().into();
+                    }
                     if p.inference_ms == 0.0 {
                         p.inference_ms = elapsed_ms;
                     }
@@ -330,15 +351,15 @@ impl InferenceRuntime {
                     p.validate().with_context(|| format!("predictor {model_id} returned invalid prediction"))?;
                 }
                 if cancel.load(Ordering::SeqCst) {
-                    return Ok(fail(PredictionStatus::Cancelled, "推理已取消".into()));
+                    return Ok(fail(PredictionStatus::Cancelled, "推理已取消".into(), VerificationStatus::NotEvaluated));
                 }
                 self.store_cache(key, predictions.clone());
                 Ok(predictions)
             }
             Err(error) if cancel.load(Ordering::SeqCst) => {
-                Ok(fail(PredictionStatus::Cancelled, format!("推理已取消：{error:#}")))
+                Ok(fail(PredictionStatus::Cancelled, format!("推理已取消：{error:#}"), VerificationStatus::NotEvaluated))
             }
-            Err(error) => Ok(fail(PredictionStatus::Failed, format!("推理失败：{error:#}"))),
+            Err(error) => Ok(fail(PredictionStatus::Failed, format!("推理失败：{error:#}"), VerificationStatus::InferenceFailed)),
         }
     }
 
@@ -403,6 +424,7 @@ mod tests {
             }
             let mut p = AiPrediction {
                 task: request.task,
+                task_id: request.task.key().into(),
                 model: self.id.clone(),
                 model_version: "1".into(),
                 weights_version: "mock-weights".into(),
@@ -418,6 +440,10 @@ mod tests {
                 failure_reason: None,
                 derived: false,
                 provenance: "mock".into(),
+                input_source: request.input_source.clone(),
+                dfm_rule_id: None,
+                evidence: vec![],
+                verification_status: VerificationStatus::NotEvaluated,
             };
             if p.granularity == crate::manufacturing::prediction::PredictionGranularity::Part {
                 p.entity.topology_id = None;

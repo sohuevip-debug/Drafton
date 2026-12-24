@@ -154,6 +154,8 @@ pub enum PredictionValue {
     Scalar { value: f32, unit: String },
     Class { class_id: usize, label: String },
     Probabilities { classes: Vec<String>, probs: Vec<f32> },
+    /// 未评估 / 失败结果：不得用 NaN、0 或固定概率冒充预测值。
+    Unavailable,
 }
 
 impl PredictionValue {
@@ -174,6 +176,7 @@ impl PredictionValue {
     }
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::Unavailable => {}
             Self::Scalar { value, unit } => {
                 ensure!(value.is_finite(), "non-finite scalar prediction");
                 ensure!(!unit.trim().is_empty(), "scalar prediction requires a unit");
@@ -202,10 +205,60 @@ pub enum PredictionStatus {
     NotEvaluated,
 }
 
+/// 验证状态（TASK-43）：仅允许由真实 DFM 证据或真实输入/模型状态得出。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationStatus {
+    EvidenceSupported,
+    EvidenceConflict,
+    NotVerifiable,
+    NotApplicable,
+    MissingInput,
+    ModelUnavailable,
+    InferenceFailed,
+    NotEvaluated,
+}
+
+impl Default for VerificationStatus {
+    fn default() -> Self {
+        Self::NotEvaluated
+    }
+}
+
+impl VerificationStatus {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::EvidenceSupported => "evidence_supported",
+            Self::EvidenceConflict => "evidence_conflict",
+            Self::NotVerifiable => "not_verifiable",
+            Self::NotApplicable => "not_applicable",
+            Self::MissingInput => "missing_input",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::InferenceFailed => "inference_failed",
+            Self::NotEvaluated => "not_evaluated",
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::EvidenceSupported => "证据支持",
+            Self::EvidenceConflict => "证据冲突",
+            Self::NotVerifiable => "不具备验证条件",
+            Self::NotApplicable => "工艺范围不适用",
+            Self::MissingInput => "缺少输入",
+            Self::ModelUnavailable => "模型不可用",
+            Self::InferenceFailed => "推理失败",
+            Self::NotEvaluated => "未评估",
+        }
+    }
+}
+
 /// 一条统一 AI 预测结果。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AiPrediction {
     pub task: PredictionTask,
+    #[serde(default)]
+    pub task_id: String,
     pub model: String,
     pub model_version: String,
     pub weights_version: String,
@@ -227,6 +280,18 @@ pub struct AiPrediction {
     pub derived: bool,
     /// 结果来源说明，例如任务头名称或汇总方式。
     pub provenance: String,
+    /// 精确几何输入来源（如 cad_ir_brep_payload / xde_fallback）。
+    #[serde(default)]
+    pub input_source: String,
+    /// 关联的 DFM 确定性规则 ID（无对应证据时为空）。
+    #[serde(default)]
+    pub dfm_rule_id: Option<String>,
+    /// 支撑或冲突的几何证据说明（不得伪造）。
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// 与 DFM 证据或输入/模型状态对照得到的验证状态。
+    #[serde(default)]
+    pub verification_status: VerificationStatus,
 }
 
 impl AiPrediction {
@@ -239,14 +304,21 @@ impl AiPrediction {
         status: PredictionStatus,
         reason: impl Into<String>,
     ) -> Self {
+        let verification_status = match status {
+            PredictionStatus::Failed => VerificationStatus::InferenceFailed,
+            PredictionStatus::InvalidInput => VerificationStatus::MissingInput,
+            PredictionStatus::Cancelled | PredictionStatus::NotEvaluated => VerificationStatus::NotEvaluated,
+            PredictionStatus::Succeeded => VerificationStatus::NotEvaluated,
+        };
         Self {
             task,
+            task_id: task.key().into(),
             model: model.into(),
             model_version: model_version.into(),
             weights_version: weights_version.into(),
             entity: PredictionEntity::default(),
             granularity: task.granularity(),
-            value: PredictionValue::Scalar { value: f32::NAN, unit: String::new() },
+            value: PredictionValue::Unavailable,
             confidence: None,
             applicable_process: None,
             parameters: BTreeMap::new(),
@@ -256,11 +328,58 @@ impl AiPrediction {
             failure_reason: Some(reason.into()),
             derived: false,
             provenance: String::new(),
+            input_source: String::new(),
+            dfm_rule_id: None,
+            evidence: Vec::new(),
+            verification_status,
         }
+    }
+
+    /// 输出统一预测结果记录（TASK-42 要求的 18 项字段）。
+    /// 失败/未评估结果使用 null，不输出 NaN、0 或固定概率。
+    pub fn unified_record(&self) -> serde_json::Value {
+        let (prediction_value, unit, probability) = match &self.value {
+            PredictionValue::Scalar { value, unit } => {
+                (serde_json::json!(value), Some(unit.clone()), None)
+            }
+            PredictionValue::Class { class_id, label } => {
+                (serde_json::json!({ "class_id": class_id, "label": label }), None, None)
+            }
+            PredictionValue::Probabilities { classes, probs } => {
+                let best = self.argmax().map(|(_, p)| p);
+                (
+                    serde_json::json!({ "classes": classes, "probs": probs }),
+                    None,
+                    best,
+                )
+            }
+            PredictionValue::Unavailable => (serde_json::Value::Null, None, None),
+        };
+        serde_json::json!({
+            "TaskId": self.task_id,
+            "ModelId": self.model,
+            "ModelVersion": self.model_version,
+            "WeightsVersion": self.weights_version,
+            "GeometryId": self.entity.geometry_id,
+            "OccurrenceId": self.entity.occurrence_id,
+            "TopologyId": self.entity.topology_id,
+            "FeatureId": self.entity.feature_id,
+            "PredictionValue": prediction_value,
+            "Unit": unit,
+            "Probability": probability,
+            "ManufacturingConditions": self.parameters,
+            "InputSource": if self.input_source.is_empty() { serde_json::Value::Null } else { serde_json::json!(self.input_source) },
+            "DfmRuleId": self.dfm_rule_id,
+            "Evidence": self.evidence,
+            "PredictionStatus": self.status,
+            "VerificationStatus": self.verification_status,
+            "ElapsedTime": self.inference_ms,
+        })
     }
 
     /// 检查粒度与实体一致性、概率合法性、状态字段一致性。
     pub fn validate(&self) -> Result<()> {
+        ensure!(!self.task_id.trim().is_empty(), "task id required");
         ensure!(!self.model.trim().is_empty(), "model id required");
         ensure!(!self.model_version.trim().is_empty(), "model version required");
         ensure!(!self.weights_version.trim().is_empty(), "weights version required");
@@ -299,6 +418,16 @@ impl AiPrediction {
             PredictionStatus::Succeeded => {
                 ensure!(self.missing_inputs.is_empty(), "successful prediction must not have missing inputs");
                 ensure!(self.failure_reason.is_none(), "successful prediction must not carry a failure reason");
+                ensure!(
+                    self.value != PredictionValue::Unavailable,
+                    "successful prediction must carry a real value"
+                );
+                ensure!(
+                    self.verification_status != VerificationStatus::InferenceFailed
+                        && self.verification_status != VerificationStatus::ModelUnavailable
+                        && self.verification_status != VerificationStatus::MissingInput,
+                    "successful prediction cannot carry a failure verification status"
+                );
                 self.value.validate()?;
                 let expected = self.task.granularity();
                 ensure!(
@@ -309,8 +438,16 @@ impl AiPrediction {
                     self.granularity.label()
                 );
             }
-            PredictionStatus::NotEvaluated => {}
-            _ => {}
+            PredictionStatus::Failed
+            | PredictionStatus::InvalidInput
+            | PredictionStatus::Cancelled
+            | PredictionStatus::NotEvaluated => {
+                ensure!(
+                    self.value == PredictionValue::Unavailable,
+                    "unevaluated/failed prediction must not fabricate a numeric value"
+                );
+                ensure!(self.confidence.is_none(), "unevaluated/failed prediction must not carry confidence");
+            }
         }
         Ok(())
     }
@@ -336,6 +473,7 @@ impl AiPrediction {
             .unwrap_or(0);
         let prediction = Self {
             task: PredictionTask::ManufacturingProcess,
+            task_id: PredictionTask::ManufacturingProcess.key().into(),
             model: model.into(),
             model_version: model_version.into(),
             weights_version: weights_version.into(),
@@ -351,6 +489,10 @@ impl AiPrediction {
             failure_reason: None,
             derived: false,
             provenance: provenance.into(),
+            input_source: String::new(),
+            dfm_rule_id: None,
+            evidence: Vec::new(),
+            verification_status: VerificationStatus::NotEvaluated,
         };
         let _ = class_id;
         prediction.validate()?;
@@ -369,7 +511,7 @@ impl AiPrediction {
                 .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(&a.0)))
                 .map(|(i, &p)| (classes[i].as_str(), p)),
             PredictionValue::Class { label, .. } => Some((label.as_str(), 1.0)),
-            PredictionValue::Scalar { .. } => None,
+            PredictionValue::Scalar { .. } | PredictionValue::Unavailable => None,
         }
     }
 }
@@ -419,6 +561,7 @@ mod tests {
     fn part_prediction_rejects_face_ids_and_unmarked_derivation() {
         let mut p = AiPrediction {
             task: PredictionTask::CncMachiningTime,
+            task_id: PredictionTask::CncMachiningTime.key().into(),
             model: "virl".into(),
             model_version: "1".into(),
             weights_version: "w".into(),
@@ -434,6 +577,10 @@ mod tests {
             failure_reason: None,
             derived: false,
             provenance: "head".into(),
+            input_source: "cad_ir_brep_payload".into(),
+            dfm_rule_id: None,
+            evidence: vec![],
+            verification_status: VerificationStatus::NotEvaluated,
         };
         assert!(p.validate().is_ok());
         p.entity.topology_id = Some(3);
@@ -491,5 +638,58 @@ mod tests {
             "weights missing",
         );
         assert!(f.validate().is_ok());
+    }
+
+    #[test]
+    fn failure_never_fabricates_numeric_value_and_exposes_all_unified_fields() {
+        let f = AiPrediction::failure(
+            PredictionTask::BendCollision,
+            "bendfm",
+            "0.1",
+            "none",
+            PredictionStatus::Failed,
+            "weights missing",
+        );
+        assert!(f.validate().is_ok());
+        assert_eq!(f.value, PredictionValue::Unavailable);
+        assert_eq!(f.verification_status, VerificationStatus::InferenceFailed);
+        let record = f.unified_record();
+        for key in [
+            "TaskId", "ModelId", "ModelVersion", "WeightsVersion", "GeometryId",
+            "OccurrenceId", "TopologyId", "FeatureId", "PredictionValue", "Unit",
+            "Probability", "ManufacturingConditions", "InputSource", "DfmRuleId",
+            "Evidence", "PredictionStatus", "VerificationStatus", "ElapsedTime",
+        ] {
+            assert!(record.get(key).is_some(), "missing unified field {key}");
+        }
+        assert!(record["PredictionValue"].is_null());
+        assert!(record["Probability"].is_null());
+        assert_eq!(record["VerificationStatus"], "inference_failed");
+    }
+
+    #[test]
+    fn successful_prediction_rejects_unavailable_value_and_reports_probability() {
+        let mut p = AiPrediction::face_probabilities(
+            "m", "1", "w1",
+            PredictionEntity::for_geometry(1).with_face(2),
+            vec!["drilling".into(), "milling".into()],
+            vec![0.8, 0.2],
+            1.25,
+            "logits",
+        )
+        .unwrap();
+        p.input_source = "xde_fallback".into();
+        p.evidence = vec!["DFM 识别到孔特征".into()];
+        p.verification_status = VerificationStatus::EvidenceSupported;
+        p.dfm_rule_id = Some("hole_edge_distance".into());
+        assert!(p.validate().is_ok());
+        let record = p.unified_record();
+        assert!((record["Probability"].as_f64().unwrap() - 0.8).abs() < 1e-5);
+        assert_eq!(record["InputSource"], "xde_fallback");
+        assert_eq!(record["VerificationStatus"], "evidence_supported");
+        assert_eq!(record["DfmRuleId"], "hole_edge_distance");
+        assert_eq!(record["ElapsedTime"], 1.25);
+        p.value = PredictionValue::Unavailable;
+        assert!(p.validate().is_err());
     }
 }
