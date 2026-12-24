@@ -2,7 +2,7 @@
   "schema": "drafton.ai.task-status.v1",
   "updated": "2026-12-24",
   "baseline_commit": "2715a85",
-  "round": 6,
+  "round": 7,
   "tasks": {
     "TASK-01": {
       "status": "DONE",
@@ -231,6 +231,10 @@
     "ROUND-6-UI-and-FP": {
       "status": "DONE",
       "evidence": "默认切换 IndustrialCorrected；DFM-rs 折弯内外去重与薄壁违规合并；候选摘要改中位数；删除手动自动工艺候选与重复评估设置按钮；AI 按钮可点击并给出 NotEvaluated 原因；Tab 顺序改为 AI 评估预测后接工程图；Cabinet 3 sheet_metal 错误 382→91、总问题 1876→985；DFM-rs 167/0、Drafton 12/12"
+    },
+    "ROUND-7-UI-CLEANUP": {
+      "status": "DONE",
+      "evidence": "删除 Ribbon 任务状态显示与取消任务按钮（取消入口移至模型管理窗口）；删除历史记录按钮、结果窗口标签页与 AiViewMode::History 视图；dfm::tests+ai::tests 12/12"
     }
   }
 }

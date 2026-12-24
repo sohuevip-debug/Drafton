@@ -196,3 +196,9 @@ TASK-54（在独立专项中对齐上游 `cadrum`/`quiddity` 或重写参照夹�
 - `drafton --dfm-report "Cabinet 3 step.STEP" out.json sheet_metal industrial_corrected`：41 几何 / 1413 面，错误 **382→91**、警告 **1494→894**、总问题 **1876→985**，11.9s；确定性候选仍 37/41 `SheetMetal`；实测板厚中位 3.0 mm（0.2～5.0 mm）、验证折弯合计 210 处（中位 4 处/几何，单几何最多 37 处，原 60 处）。
 - 剩余 91 条错误均为真实几何超限：90 条 `minimum_bend_radius_general`（内圆角 R<1.5 mm）+ 1 条 `very_thin_sheet`（几何 41 局部 0.2 mm 薄壁）。
 - AI 模型边界不变：仅 `cnc_machining` 注册 `process-gnn`，`sheet_metal` 报告 `NotEvaluated`，不以 DFM 规则结果冒充 AI 预测。
+
+## 第七轮（Ribbon 冗余 UI 清理）
+
+- 删除 `AI 评估预测` Ribbon「综合评估」组中的`任务状态`标签与`取消任务`按钮（分析模式与任务状态已在「模型管理 / AI 评估设置」中管理）；取消后台任务入口改为仅在模型管理窗口后台任务运行时显示。
+- 删除多余的`历史记录`视图：Ribbon 按钮、结果窗口标签页与 `AiViewMode::History` 渲染分支全部移除；运行日志是唯一的任务历史入口，快照数据仍保留在导出报告中。
+- `dfm::tests + ai::tests` 12/12 通过。

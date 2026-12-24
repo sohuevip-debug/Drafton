@@ -122,7 +122,6 @@ pub enum AiViewMode {
     Summary,
     Faces,
     Compare,
-    History,
 }
 
 /// 分析模式（6.2）：纯 AI / AI+DFM 并行 / 按需交叉验证 / 复用已有结果。
@@ -1864,14 +1863,6 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                 if crate::ribbon_button(ui, "◈\n模型管理", "分析模式、范围、制造条件、模型权重状态与适用范围") {
                     self.ai.show_settings = true;
                 }
-                if let Some(task) = self.ai.background.as_ref() {
-                    ui.label(format!("后台任务：{} 运行中", task.mode.label()));
-                } else {
-                    ui.label(format!("任务状态：{}", self.ai.mode.label()));
-                }
-                if crate::ribbon_button_state(ui, "取消任务", "取消正在运行的后台 AI/DFM 评估任务", self.ai.background.is_some()) {
-                    self.ai_cancel_background();
-                }
             });
         });
         ui.separator();
@@ -1994,18 +1985,6 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                     self.ai.show_window = true;
                     if !has_results && !has_dfm {
                         self.ai.status = "尚无 AI/DFM 结果可对比：请先执行 DFM 分析或 AI 评估".into();
-                        self.log(self.ai.status.clone());
-                    }
-                }
-                if crate::ribbon_button(
-                    ui,
-                    if self.ai.view_mode == AiViewMode::History { "✓\n历史记录" } else { " \n历史记录" },
-                    "查看历次 AI 评估快照（不同制造条件 / 模型版本并列展示，不做无条件排名）",
-                ) {
-                    self.ai.view_mode = AiViewMode::History;
-                    self.ai.show_window = true;
-                    if self.ai.history.is_empty() {
-                        self.ai.status = "尚无历史快照：完成一次 AI 评估后自动记录".into();
                         self.log(self.ai.status.clone());
                     }
                 }
@@ -2366,6 +2345,12 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
             .default_size([560.0, 600.0])
             .resizable(true)
             .show(ctx, |ui| {
+                if self.ai.background.is_some() {
+                    if ui.button("取消后台任务").clicked() {
+                        self.ai_cancel_background();
+                    }
+                    ui.separator();
+                }
                 ui.strong("分析模式（6.2）");
                 for mode in AiMode::ALL {
                     ui.radio_value(&mut self.ai.mode, mode, format!("{} — {}", mode.label(), mode.description()));
@@ -2453,7 +2438,6 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
             return;
         }
         let comparison = self.ai_comparison_rows();
-        let history = self.ai.history.clone();
         let mut open = self.ai.show_window;
         let mut pressed: Option<(cad_ir::GeometryId, u64)> = None;
         let mut request_run = false;
@@ -2532,9 +2516,6 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                     if ui.selectable_label(self.ai.view_mode == AiViewMode::Compare, "结果对比").clicked() {
                         self.ai.view_mode = AiViewMode::Compare;
                     }
-                    if ui.selectable_label(self.ai.view_mode == AiViewMode::History, "历史记录").clicked() {
-                        self.ai.view_mode = AiViewMode::History;
-                    }
                 });
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                     if self.ai.view_mode == AiViewMode::Compare {
@@ -2566,34 +2547,6 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                                     ui.end_row();
                                 }
                             });
-                        }
-                    } else if self.ai.view_mode == AiViewMode::History {
-                        ui.strong("历次评估快照（不同制造条件 / 模型版本对比）");
-                        if history.is_empty() {
-                            ui.label("尚无评估快照。");
-                        } else {
-                            for snapshot in &history {
-                                let parts = if snapshot.parts.is_empty() {
-                                    "无零件级汇总".to_string()
-                                } else {
-                                    snapshot
-                                        .parts
-                                        .iter()
-                                        .map(|(gid, label, prob)| format!("几何 {gid}：{label}（{:.1}%）", prob * 100.0))
-                                        .collect::<Vec<_>>()
-                                        .join("；")
-                                };
-                                ui.label(format!(
-                                    "#{} [{}] {} ms｜权重 {}｜{}",
-                                    snapshot.sequence,
-                                    snapshot.mode.label(),
-                                    snapshot.elapsed_ms,
-                                    &snapshot.weights_version[..12.min(snapshot.weights_version.len())],
-                                    snapshot.conditions
-                                ));
-                                ui.label(format!("    {} 个几何 / {} 个面｜{}", snapshot.geometry_count, snapshot.face_count, parts));
-                            }
-                            ui.label(egui::RichText::new("不同制造条件下的预测值仅作并列展示，不做无条件排名。").size(10.5).weak());
                         }
                     } else {
                         for result in &self.ai.results {
