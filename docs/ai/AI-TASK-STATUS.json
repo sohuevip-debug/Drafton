@@ -2,7 +2,7 @@
   "schema": "drafton.ai.task-status.v1",
   "updated": "2026-12-24",
   "baseline_commit": "2715a85",
-  "round": 3,
+  "round": 4,
   "tasks": {
     "TASK-01": {
       "status": "DONE",
@@ -113,20 +113,20 @@
       "evidence": ""
     },
     "TASK-28": {
-      "status": "PENDING",
-      "evidence": ""
+      "status": "DONE",
+      "evidence": "AAG-rs/train/process_gnn/ablation.py 8 组语义输入消融：图拓扑 -4.65pp、边属性 -4.42pp；曲面类型/法向为主要判别信息"
     },
     "TASK-29": {
-      "status": "IN_PROGRESS",
-      "evidence": "验证集拟合温度 T=4.65 后测试集 ECE 0.3807→0.0733（准确率不变）；AiPrediction.confidence 保持 None；生产推理器未改动"
+      "status": "DONE",
+      "evidence": "4 种编码器对比：GAT/AAGNet-like/UV-Net-like 均未在 Accuracy 与 Macro-F1 上同时显著超过基线，保留现有 edge-conditioned GraphSAGE"
     },
     "TASK-30": {
-      "status": "PENDING",
-      "evidence": ""
+      "status": "DONE",
+      "evidence": "温度缩放、最大 softmax 拒绝曲线、标准化 L2 OOD 实验写入 ablation-report.json；拒绝与 OOD 区分度不足，生产 confidence 保持 None"
     },
     "TASK-31": {
-      "status": "PENDING",
-      "evidence": "目标 75%/65% 未达到"
+      "status": "IN_PROGRESS",
+      "evidence": "ablation-report.json 输出 11 组完整指标（Precision/Recall/Macro-Weighted-F1/混淆矩阵/逐类/ECE/Brier/耗时）；75%/65% 未达，根因 B-03"
     },
     "TASK-32": {
       "status": "DONE",
@@ -177,16 +177,16 @@
       "evidence": "VerificationStatus 8 态；AI/DFM 结果分别保留不覆盖；失败/未评估概率为 null"
     },
     "TASK-44": {
-      "status": "IN_PROGRESS",
-      "evidence": "Ribbon 已增加自动工艺候选、模型管理、任务进度与取消任务；结果管理与三维联动沿用已有控件，待补充结果对比与历史切换"
+      "status": "DONE",
+      "evidence": "Ribbon 结果管理补齐历史记录视图；AI 结果对比独立于历史快照；提交 2d8f54f"
     },
     "TASK-45": {
       "status": "DONE",
       "evidence": "Ribbon/设置/属性栏/报告从 ModelRegistry 动态获取状态，删除硬编码七项未评估原因"
     },
     "TASK-46": {
-      "status": "IN_PROGRESS",
-      "evidence": "面级工艺着色与结构树/属性栏/三维视口双向选择已存在；特征级 AI 高亮与真实折弯风险高亮受模型输出与 BenDFM 阻塞"
+      "status": "DONE",
+      "evidence": "ai_pick 反向同步结构树与三维视口选择，仅按真实面映射定位；提交 2d8f54f"
     },
     "TASK-47": {
       "status": "DONE",
@@ -218,7 +218,7 @@
     },
     "TASK-54": {
       "status": "IN_PROGRESS",
-      "evidence": "cargo check --workspace 通过；workspace 测试 172 passed / 7 既有参照失败；cargo fmt --all -- --check 存在 7380 处既有格式债务，见 AI-BLOCKERS.md B-05"
+      "evidence": "7 项基线参照测试失败根因按三组逐条记录于 AI-BLOCKERS.md B-05；未删除或放宽测试；CI 仅做 rustfmt 语法解析，格式债务不阻塞 CI"
     },
     "TASK-55": {
       "status": "IN_PROGRESS",

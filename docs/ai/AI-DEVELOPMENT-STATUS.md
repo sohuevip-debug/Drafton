@@ -111,3 +111,31 @@ TASK-48 ~ TASK-50（训练目录、可复现训练记录、SHA-256/SHA-1 权重�
 ### 下一轮任务
 
 TASK-19 / TASK-22 / TASK-23（BenDFM 全量数据集获取后训练与 Rust Predictor）、TASK-26 ~ TASK-31（Process-GNN 真实工业数据扩充与精度优化）、TASK-54（既有 7 项参照测试与格式债务专项修复）、TASK-55（远端 CI 触发与结果读取）。
+
+## 第四轮（TASK-28 ~ TASK-31、TASK-44/46、TASK-54 根因）
+
+### 本轮完成
+
+| 任务编号 | 实际修改 | 测试结果 | Commit |
+|---|---|---|---|
+| TASK-28 | 新增 `AAG-rs/train/process_gnn/ablation.py`：8 组语义输入消融（面曲面/法向、位置/面积、边凹凸/曲线、图拓扑） | 11 组同一划分同种子实验全部完成；`ablation-report.json` | 待提交 |
+| TASK-29 | 对比 edge-conditioned GraphSAGE、GAT、AAGNet-like 门控残差、UV-Net-like 局部 patch 四种编码器 | 无编码器在 Accuracy 与 Macro-F1 上同时显著超过基线，保留生产结构 | 待提交 |
+| TASK-30 | 温度缩放、置信度拒绝曲线、标准化 L2 OOD 分数实验 | 拒绝与 OOD 区分度不足，生产 `AiPrediction.confidence` 保持 None | 待提交 |
+| TASK-31 | 输出 11 组完整指标（Precision/Recall、Macro/Weighted-F1、逐类准确率、混淆矩阵、ECE、Brier、推理耗时、参数量） | 75%/65% 目标未达，误分类根因指向合成数据标签，见 B-03 | 待提交 |
+| TASK-44/46 | `ai_pick` 反向同步结构树与三维视口；结果窗口新增独立“历史记录”视图；修正过时状态文案 | `ai::tests` 7/7 通过；`cargo check --bin drafton` 通过 | 2d8f54f |
+| TASK-54 | 逐条诊断 7 项基线参照测试失败根因并写入 B-05；确认 CI 仅做 rustfmt 语法解析 | 未删除或放宽任何测试 | 2d8f54f |
+
+### 测试结果
+
+- `run_cargo.cmd test --bin drafton --offline ai::tests`：7 passed / 0 failed。
+- `run_cargo.cmd check --bin drafton --offline`、`run_cargo.cmd build --release --bin drafton --offline`：通过。
+- `python train/process_gnn/ablation.py --data ... --out train/process_gnn/ablation-report.json`：11 组变体全部完成，报告含完整指标与不确定性实验。
+- `python train/process_gnn.py --data ... --out diag/ablation-check` 独立复核：0.4070 / macro-F1 0.3108（与已发布权重 0.4367 / 0.2826 存在训练随机性差异，已在验证文档说明复现口径）。
+
+### 剩余阻塞
+
+见 `AI-BLOCKERS.md`（B-01~B-06）；B-03 为 Process-GNN 精度目标未达的根因，B-05 为 7 项基线参照测试失败。
+
+### 下一轮任务
+
+TASK-54（在独立专项中对齐上游 `cadrum`/`quiddity` 或重写参照夹具以修复 7 项基线失败）、TASK-55（远端 CI 触发与结果读取）、TASK-19/22/23（BenDFM 数据集镜像与 Rust UV-Net Predictor）、TASK-27（真实工业加工工步标签数据）。
