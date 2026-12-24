@@ -2,7 +2,7 @@
   "schema": "drafton.ai.task-status.v1",
   "updated": "2026-12-24",
   "baseline_commit": "2715a85",
-  "round": 5,
+  "round": 6,
   "tasks": {
     "TASK-01": {
       "status": "DONE",
@@ -227,6 +227,10 @@
     "ROUND-5-UI-EVIDENCE": {
       "status": "DONE",
       "evidence": "修复 AI 候选判断读取 ProcessAnalysis.notes（37/41 SheetMetal）；属性面板从 exact_bundle 显示真实 B-Rep 拓扑与体积/面积；DFM-rs 平行面对内外见证与同轴圆柱凸凹见证消除 0.0707/0.178 mm 伪板厚；DFM-rs 167/0、Drafton dfm+ai 12/12；Cabinet 3 错误 742→382，工业修正 134"
+    },
+    "ROUND-6-UI-and-FP": {
+      "status": "DONE",
+      "evidence": "默认切换 IndustrialCorrected；DFM-rs 折弯内外去重与薄壁违规合并；候选摘要改中位数；删除手动自动工艺候选与重复评估设置按钮；AI 按钮可点击并给出 NotEvaluated 原因；Tab 顺序改为 AI 评估预测后接工程图；Cabinet 3 sheet_metal 错误 382→91、总问题 1876→985；DFM-rs 167/0、Drafton 12/12"
     }
   }
 }

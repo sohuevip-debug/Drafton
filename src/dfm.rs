@@ -944,8 +944,8 @@ pub fn dfm_manufacturing_candidate_summary(results: &[DfmGeometryResult]) -> Opt
     let mut hybrid = 0usize;
     let mut machining = 0usize;
     let mut undetermined = 0usize;
-    let mut thickness: Option<f64> = None;
-    let mut max_verified_bends = 0.0_f64;
+    let mut thicknesses: Vec<f64> = Vec::new();
+    let mut verified_bends: Vec<f64> = Vec::new();
     for result in results {
         let metrics = &result.analysis.metrics;
         let kind = metrics.get("process:sheet_metal:candidate_kind").copied().map(|v| v as i32);
@@ -967,12 +967,21 @@ pub fn dfm_manufacturing_candidate_summary(results: &[DfmGeometryResult]) -> Opt
             }
         }
         if let Some(value) = metrics.get("process:sheet_metal:measured_thickness_mm") {
-            thickness = Some(*value);
+            thicknesses.push(*value);
         }
         if let Some(value) = metrics.get("process:sheet_metal:verified_bend_count") {
-            max_verified_bends = max_verified_bends.max(*value);
+            verified_bends.push(*value);
         }
     }
+    thicknesses.sort_by(|a, b| a.total_cmp(b));
+    verified_bends.sort_by(|a, b| a.total_cmp(b));
+    let median = |values: &[f64]| -> Option<f64> {
+        if values.is_empty() {
+            None
+        } else {
+            Some(values[values.len() / 2])
+        }
+    };
     if sheet + hybrid + machining + undetermined == 0 {
         return None;
     }
@@ -986,11 +995,23 @@ pub fn dfm_manufacturing_candidate_summary(results: &[DfmGeometryResult]) -> Opt
     let mut parts = vec![format!(
         "确定性制造类型候选：{verdict}（钣金 {sheet}、混合 {hybrid}、机加工 {machining}、证据不足 {undetermined} 个几何；非 AI 预测）"
     )];
-    if let Some(value) = thickness {
-        parts.push(format!("实测板厚 {value:.3} mm"));
+    if let Some(median_t) = median(&thicknesses) {
+        let min_t = thicknesses[0];
+        let max_t = *thicknesses.last().unwrap();
+        if (max_t - min_t).abs() <= 0.001 {
+            parts.push(format!("实测板厚 {median_t:.3} mm"));
+        } else {
+            parts.push(format!(
+                "实测板厚 {median_t:.3} mm（中位；范围 {min_t:.3}～{max_t:.3} mm）"
+            ));
+        }
     }
-    if max_verified_bends > 0.0 {
-        parts.push(format!("单几何验证折弯最多 {max_verified_bends:.0} 处"));
+    let bend_total: f64 = verified_bends.iter().sum();
+    if bend_total > 0.0 {
+        let bend_median = median(&verified_bends).unwrap_or(0.0);
+        parts.push(format!(
+            "验证折弯合计 {bend_total:.0} 处（中位 {bend_median:.0} 处/几何）"
+        ));
     }
     Some(parts.join("；"))
 }
@@ -1146,7 +1167,7 @@ impl Default for DfmState {
         let process_config = dfm_rs::ProcessConfig::default();
         Self {
             process: ManufacturingProcess::CncMachining,
-            rule_mode: RuleMode::PalmettoCompatible,
+            rule_mode: RuleMode::IndustrialCorrected,
             additive_process: AdditiveProcess::Fdm,
             material: String::new(),
             equipment: String::new(),
@@ -1876,7 +1897,7 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
     };
     let rule_mode = match args.get(5) {
         Some(value) => parse_rule_mode_arg(&value.to_string_lossy())?,
-        None => RuleMode::PalmettoCompatible,
+        None => RuleMode::IndustrialCorrected,
     };
     let started = std::time::Instant::now();
     let debug = std::env::var("DFM_DEBUG").is_ok();
@@ -2152,6 +2173,8 @@ impl crate::MyCadApp {
             self.dfm.last_elapsed_ms
         );
         self.log(self.dfm.status.clone());
+        // Deterministic process candidate is applied automatically here; no manual button.
+        self.ai_apply_process_candidate();
         // Drop stale highlights and rebuild the active overlay.
         self.dfm_clear_selection_highlight();
         self.dfm_rebuild_overlay();
@@ -2476,7 +2499,7 @@ impl crate::MyCadApp {
         self.dfm.rule_set_imported = false;
         self.dfm.disabled_rules.clear();
         if self.dfm.rule_mode == RuleMode::Custom {
-            self.dfm.rule_mode = RuleMode::PalmettoCompatible;
+            self.dfm.rule_mode = RuleMode::IndustrialCorrected;
         }
         self.dfm.rule_status = "已恢复内置规则包".into();
     }
@@ -3553,7 +3576,7 @@ mod tests {
         assert!(summary.contains("钣金 1"), "{summary}");
         assert!(summary.contains("证据不足 1"), "{summary}");
         assert!(summary.contains("实测板厚 3.000 mm"), "{summary}");
-        assert!(summary.contains("单几何验证折弯最多 8 处"), "{summary}");
+        assert!(summary.contains("验证折弯合计 16 处（中位 8 处/几何）"), "{summary}");
         assert!(summary.contains("非 AI 预测"), "{summary}");
     }
 }

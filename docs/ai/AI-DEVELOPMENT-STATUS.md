@@ -174,3 +174,25 @@ TASK-54（在独立专项中对齐上游 `cadrum`/`quiddity` 或重写参照夹�
 ### 剩余阻塞
 
 见 `AI-BLOCKERS.md`（B-01~B-06）：钣金/增材/注塑/熔模 AI 权重缺失，Process-GNN 精度未达目标，STEP 开放壳正式恢复缺口，7 项既有参照测试与格式债务，远端 CI 未触发。
+
+## 第六轮（用户实测反馈：默认规则误报、自动工艺候选、按钮灰显、重复入口、Tab 顺序）
+
+### 修改清单
+
+| 问题 | 修复 | 文件 |
+|---|---|---|
+| 默认 `PalmettoCompatible` 规则导致 Cabinet 3 满屏红（382 错误 / 1876 项） | 默认规则模式改为 `IndustrialCorrected`（GUI/CLI/恢复内置），保留 Palmetto 原版为可选对照 | `src/dfm.rs` |
+| 同一薄壁几何逐面重复报 `very_thin_sheet`（36 条错误） | 合并同厚度的 `very_thin_sheet` 违规为 1 条几何级记录，保留全部 face refs 供三维着色 | `DFM-rs/src/process/sheet_metal.rs` |
+| 同一物理折弯的内/外圆柱面各算一次折弯（单几何最多 60 处） | `detect_verified_bends` 按折弯线+角度去重，保留内半径（制造折弯半径） | `DFM-rs/src/geometry/sheet_metal_reconstruction.rs` |
+| 候选摘要显示极端值“实测板厚 0.200 mm / 单几何折弯最多 60 处” | 改为中位数板厚 + 范围、验证折弯合计 + 中位数 | `src/dfm.rs` |
+| 手动“自动工艺候选”按钮多余且触发两次 | 删除按钮，在 DFM 分析完成时自动应用确定性候选，仅工艺变化时写一条日志 | `src/ai.rs`、`src/dfm.rs` |
+| 开始评估及多数按钮灰显 | 开始评估、结果管理、可行性/性能按钮全部可点击；缺模型时给出明确 NotEvaluated 原因而非灰显；仅“取消任务”在无任务时禁用 | `src/ai.rs` |
+| “评估设置”与“模型管理”完全重复 | 删除 Ribbon 与面板中的重复“评估设置”按钮，只保留“模型管理” | `src/ai.rs`、`src/main.rs` |
+| 工程图 Tab 顺序错误 | 改为 `文件、视图、拓扑识别、加工识别、DFM 分析、AI 评估预测、工程图、帮助` | `src/main.rs` |
+
+### 实测结果
+
+- `DFM-rs` 全量测试 167 passed / 0 failed；Drafton `dfm::tests + ai::tests` 12/12。
+- `drafton --dfm-report "Cabinet 3 step.STEP" out.json sheet_metal industrial_corrected`：41 几何 / 1413 面，错误 **382→91**、警告 **1494→894**、总问题 **1876→985**，11.9s；确定性候选仍 37/41 `SheetMetal`；实测板厚中位 3.0 mm（0.2～5.0 mm）、验证折弯合计 210 处（中位 4 处/几何，单几何最多 37 处，原 60 处）。
+- 剩余 91 条错误均为真实几何超限：90 条 `minimum_bend_radius_general`（内圆角 R<1.5 mm）+ 1 条 `very_thin_sheet`（几何 41 局部 0.2 mm 薄壁）。
+- AI 模型边界不变：仅 `cnc_machining` 注册 `process-gnn`，`sheet_metal` 报告 `NotEvaluated`，不以 DFM 规则结果冒充 AI 预测。

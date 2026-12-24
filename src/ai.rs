@@ -963,19 +963,12 @@ impl crate::MyCadApp {
         ready
     }
 
-    /// 根据 DFM 确定性区域图与制造类型候选判断推荐工艺（非 AI 预测）。
+    /// 在 DFM 分析完成后自动应用确定性制造类型候选（非 AI 预测）。
+    /// 仅在候选与当前工艺不一致时切换并写一条日志，避免重复刷屏。
     pub fn ai_apply_process_candidate(&mut self) {
-        // Candidate notes live in `ProcessAnalysis.notes`, not in the per-geometry
-        // adapter notes (`DfmGeometryResult.notes`). Reading only the latter made
-        // every sheet-metal part look like it had no deterministic candidate.
         let summary = match crate::dfm::dfm_manufacturing_candidate_summary(&self.dfm.results) {
             Some(summary) => summary,
-            None => {
-                self.ai.status = "尚无 DFM 制造类型候选判断：请先执行 DFM 分析（钣金区域图与候选判断为确定性几何推断，非 AI 预测）".into();
-                let status = self.ai.status.clone();
-                self.log(status);
-                return;
-            }
+            None => return,
         };
         let target = if summary.contains("确定性制造类型候选：钣金") {
             Some(dfm_rs::ManufacturingProcess::SheetMetal)
@@ -990,16 +983,14 @@ impl crate::MyCadApp {
                 self.ai.model_ready = None;
                 self.ai.model_message = "工艺候选变化，模型状态待重算".into();
                 self.ai_refresh_model_state();
+                self.ai.status = format!(
+                    "自动工艺候选（确定性几何推断）：{summary}；已切换到 {}（非 AI 预测）",
+                    crate::dfm::DfmState::process_label(process)
+                );
+                let status = self.ai.status.clone();
+                self.log(status);
             }
-            self.ai.status = format!(
-                "自动工艺候选（确定性几何推断）：{summary}；当前工艺 {}（非 AI 预测）",
-                crate::dfm::DfmState::process_label(process)
-            );
-        } else {
-            self.ai.status = format!("自动工艺候选（确定性几何推断）：{summary}；候选不明确，保持当前工艺");
         }
-        let status = self.ai.status.clone();
-        self.log(status);
     }
 
     fn ai_weights_version(&self) -> String {
@@ -1053,6 +1044,7 @@ impl crate::MyCadApp {
                         self.dfm.results.iter().map(|r| r.warning_count()).sum::<usize>(),
                         self.dfm.last_elapsed_ms
                     );
+                    self.ai_apply_process_candidate();
                     self.dfm_clear_selection_highlight();
                     self.dfm_rebuild_overlay();
                     format!("；后台 DFM：{}", self.dfm.status)
@@ -1848,9 +1840,9 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
         crate::ribbon_group(ui, "综合评估", |ui| {
             ui.horizontal(|ui| {
                 let run_tip = if !has_document {
-                    "未加载 CAD-IR 精确 B-Rep：请先通过“导入”路线载入模型".to_string()
+                    "未加载 CAD-IR 精确 B-Rep：请先通过“导入”路线载入模型（点击后仍会给出明确提示）".to_string()
                 } else if !model_ready {
-                    format!("缺少可用模型权重，已禁用评估：{}", self.ai.model_message)
+                    format!("当前工艺无可用权重，点击后给出 NotEvaluated 原因：{}", self.ai.model_message)
                 } else {
                     format!(
                         "按当前设置执行评估（{}；范围：{}）。设置：{}",
@@ -1863,17 +1855,14 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                         }
                     )
                 };
-                if crate::ribbon_button_state(ui, "▶\n开始评估", &run_tip, has_document && model_ready) {
+                // Never grey out: even when the current process has no registered
+                // weights, clicking reports the exact NotEvaluated reason instead
+                // of leaving the user with a dead button.
+                if crate::ribbon_button(ui, "▶\n开始评估", &run_tip) {
                     self.ai_run_evaluation();
                 }
-                if crate::ribbon_button(ui, "⚙\n评估设置", "分析模式、范围、制造条件、模型选择与预测开关") {
+                if crate::ribbon_button(ui, "◈\n模型管理", "分析模式、范围、制造条件、模型权重状态与适用范围") {
                     self.ai.show_settings = true;
-                }
-                if crate::ribbon_button(ui, "◈\n模型管理", "查看 ModelRegistry 中每个模型的实际状态、权重版本与适用范围") {
-                    self.ai.show_settings = true;
-                }
-                if crate::ribbon_button(ui, "自动工艺候选", "根据当前几何与 DFM 确定性候选判断推荐制造工艺（非 AI 预测）") {
-                    self.ai_apply_process_candidate();
                 }
                 if let Some(task) = self.ai.background.as_ref() {
                     ui.label(format!("后台任务：{} 运行中", task.mode.label()));
@@ -1888,31 +1877,41 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
         ui.separator();
         crate::ribbon_group(ui, "制造工艺", |ui| {
             ui.horizontal(|ui| {
-                if crate::ribbon_button_state(
+                if crate::ribbon_button(
                     ui,
                     if self.ai.view_mode == AiViewMode::Summary && has_results { "✓\n工艺推荐" } else { " \n工艺推荐" },
                     "显示零件级推荐工艺（面级概率均值派生汇总）",
-                    has_results,
                 ) {
                     self.ai.view_mode = AiViewMode::Summary;
                     self.ai.show_window = true;
+                    if !has_results {
+                        self.ai.status = format!("尚无 AI 工艺推荐结果：{}", self.ai.model_message);
+                        self.log(self.ai.status.clone());
+                    }
                 }
-                if crate::ribbon_button_state(
+                if crate::ribbon_button(
                     ui,
                     if self.ai.view_mode == AiViewMode::Faces { "✓\n面级工艺" } else { " \n面级工艺" },
                     "显示每个面的工艺类别与 9 类概率分布",
-                    has_results,
                 ) {
                     self.ai.view_mode = AiViewMode::Faces;
                     self.ai.show_window = true;
+                    if !has_results {
+                        self.ai.status = format!("尚无 AI 面级预测结果：{}", self.ai.model_message);
+                        self.log(self.ai.status.clone());
+                    }
                 }
-                if crate::ribbon_button_state(
+                if crate::ribbon_button(
                     ui,
                     if color_on { "✓\n工艺着色" } else { " \n工艺着色" },
                     "按面级工艺着色（9 类固定配色；与 DFM 着色独立）",
-                    has_results,
                 ) {
-                    self.ai_set_overlay(!color_on);
+                    if has_results {
+                        self.ai_set_overlay(!color_on);
+                    } else {
+                        self.ai.status = format!("尚无 AI 面级结果可着色：{}", self.ai.model_message);
+                        self.log(self.ai.status.clone());
+                    }
                 }
             });
         });
@@ -1931,9 +1930,20 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                     ("展开评估", "bendfm-unfold-overlap"),
                 ] {
                     let (status, runnable) = status_of(id);
-                    let tip = format!("{id}：{status}（状态由 ModelRegistry 动态获取）");
+                    let tip = format!("{id}：{status}（点击可查看权重/适用范围；不伪造预测）");
                     let label = format!(" \n{caption}");
-                    let _ = crate::ribbon_button_state(ui, &label, &tip, runnable && has_document);
+                    if crate::ribbon_button(ui, &label, &tip) {
+                        if runnable && has_document {
+                            self.ai_run_evaluation();
+                        } else {
+                            self.ai.status = format!(
+                                "{caption}（{id}）：{status}；当前工艺 {} 无可用权重，未执行预测（详见“模型管理”）",
+                                crate::dfm::DfmState::process_label(self.dfm.process)
+                            );
+                            let status = self.ai.status.clone();
+                            self.log(status);
+                        }
+                    }
                 }
             });
         });
@@ -1947,47 +1957,70 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                     ("铺粉风险", "virl-recoat-collision"),
                 ] {
                     let (status, runnable) = status_of(id);
-                    let tip = format!("{id}：{status}（状态由 ModelRegistry 动态获取）");
+                    let tip = format!("{id}：{status}（点击可查看权重/适用范围；不伪造预测）");
                     let label = format!(" \n{caption}");
-                    let _ = crate::ribbon_button_state(ui, &label, &tip, runnable && has_document);
+                    if crate::ribbon_button(ui, &label, &tip) {
+                        if runnable && has_document {
+                            self.ai_run_evaluation();
+                        } else {
+                            self.ai.status = format!(
+                                "{caption}（{id}）：{status}；当前工艺 {} 无可用权重，未执行预测（详见“模型管理”）",
+                                crate::dfm::DfmState::process_label(self.dfm.process)
+                            );
+                            let status = self.ai.status.clone();
+                            self.log(status);
+                        }
+                    }
                 }
             });
         });
         ui.separator();
         crate::ribbon_group(ui, "结果管理", |ui| {
             ui.horizontal(|ui| {
-                if crate::ribbon_button_state(ui, " \n评估结果", "打开 AI 评估结果窗口（零件级 / 面级结果）", has_results) {
+                if crate::ribbon_button(ui, " \n评估结果", "打开 AI 评估结果窗口（零件级 / 面级结果）") {
                     self.ai.view_mode = AiViewMode::Summary;
                     self.ai.show_window = true;
+                    if !has_results {
+                        self.ai.status = format!("尚无 AI 评估结果：{}", self.ai.model_message);
+                        self.log(self.ai.status.clone());
+                    }
                 }
-                if crate::ribbon_button_state(
+                if crate::ribbon_button(
                     ui,
                     if self.ai.view_mode == AiViewMode::Compare { "✓\n结果对比" } else { " \n结果对比" },
                     "对比 AI 预测与 DFM 确定性结果（AI 不覆盖 DFM 结论）",
-                    has_results || has_dfm,
                 ) {
                     self.ai.view_mode = AiViewMode::Compare;
                     self.ai.show_window = true;
+                    if !has_results && !has_dfm {
+                        self.ai.status = "尚无 AI/DFM 结果可对比：请先执行 DFM 分析或 AI 评估".into();
+                        self.log(self.ai.status.clone());
+                    }
                 }
-                if crate::ribbon_button_state(
+                if crate::ribbon_button(
                     ui,
                     if self.ai.view_mode == AiViewMode::History { "✓\n历史记录" } else { " \n历史记录" },
                     "查看历次 AI 评估快照（不同制造条件 / 模型版本并列展示，不做无条件排名）",
-                    !self.ai.history.is_empty(),
                 ) {
                     self.ai.view_mode = AiViewMode::History;
                     self.ai.show_window = true;
+                    if self.ai.history.is_empty() {
+                        self.ai.status = "尚无历史快照：完成一次 AI 评估后自动记录".into();
+                        self.log(self.ai.status.clone());
+                    }
                 }
-                if crate::ribbon_button_state(ui, " \n清除高亮", "清除 AI 着色与面选择", has_results || color_on) {
+                if crate::ribbon_button(ui, " \n清除高亮", "清除 AI 着色与面选择") {
                     self.ai_clear_highlights();
                 }
-                if crate::ribbon_button_state(
+                if crate::ribbon_button(
                     ui,
                     " \n导出报告",
                     "导出 JSON 报告：模型信息、制造条件、面级统计、交叉验证、历次快照与隔离任务",
-                    has_results,
                 ) {
-                    if let Some(path) = rfd::FileDialog::new()
+                    if !has_results {
+                        self.ai.status = format!("尚无 AI 结果可导出：{}", self.ai.model_message);
+                        self.log(self.ai.status.clone());
+                    } else if let Some(path) = rfd::FileDialog::new()
                         .add_filter("AI 评估报告 (JSON)", &["json"])
                         .set_file_name("ai-report.json")
                         .save_file()
@@ -2295,9 +2328,6 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                 if ui.small_button("打开结果窗口").clicked() {
                     self.ai.show_window = true;
                 }
-                if ui.small_button("评估设置").clicked() {
-                    self.ai.show_settings = true;
-                }
                 let overlay_label = if self.ai.color_overlay { "关闭面级工艺着色" } else { "面级工艺着色" };
                 if ui.add_enabled(!self.ai.results.is_empty(), egui::Button::new(overlay_label)).clicked() {
                     let enabled = !self.ai.color_overlay;
@@ -2435,9 +2465,6 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("开始评估").clicked() {
                         request_run = true;
-                    }
-                    if ui.button("评估设置").clicked() {
-                        self.ai.show_settings = true;
                     }
                     let color_label = if self.ai.color_overlay { "关闭工艺着色" } else { "面级工艺着色" };
                     if ui.add_enabled(!self.ai.results.is_empty(), egui::Button::new(color_label)).clicked() {

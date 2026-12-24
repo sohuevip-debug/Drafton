@@ -8257,7 +8257,7 @@ fn paint_ribbon_face(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response,
                 p.add(egui::Shape::convex_polygon(pts.to_vec(), ink.gamma_multiply(0.25), stroke));
                 poly(&[(-3., -4.5), (4.5, 0.), (-3., 4.5), (-3., -4.5)]);
             }
-            "评估设置" => {
+            "模型管理" => {
                 for (y, knob) in [(-6.0_f32, -3.0_f32), (0.0, 4.0), (6.0, -1.0)] {
                     line((-10., y), (10., y));
                     p.circle_filled(q(knob, y), 2.6 * s, ui.visuals().panel_fill);
@@ -8669,7 +8669,7 @@ impl eframe::App for MyCadApp {
                 .inner_margin(egui::Margin { left: 10, right: 10, top: 3, bottom: 0 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (index, label) in ["文件", "视图", "拓扑识别", "加工识别", "DFM 分析", "工程图", "AI 评估预测", "帮助"].iter().enumerate() {
+                        for (index, label) in ["文件", "视图", "拓扑识别", "加工识别", "DFM 分析", "AI 评估预测", "工程图", "帮助"].iter().enumerate() {
                             let selected = self.ribbon_tab == index;
                             let color = if selected { Color32::from_rgb(112, 177, 235) } else { ui.visuals().text_color() };
                             if ui.add_sized([104.0, 29.0],
@@ -9009,7 +9009,7 @@ impl eframe::App for MyCadApp {
                                         });
                                     });
                                 }
-                                5 => {
+                                6 => {
                                     // 工程图：图纸管理、自动出图、自动/手动标注、视图调整与导出。
                                     let drawing_active = self.drawing_workspace.active.is_some();
                                     let has_sheets = !self.drawing_workspace.is_empty();
@@ -9224,7 +9224,7 @@ impl eframe::App for MyCadApp {
                                 4 => {
                                     self.dfm_ribbon(ui);
                                 }
-                                6 => {
+                                5 => {
                                     self.ai_ribbon(ui);
                                 }
                                 7 => {
