@@ -390,24 +390,6 @@ impl AiPrediction {
         if self.derived {
             ensure!(self.granularity == PredictionGranularity::Part, "only part-level results may be derived aggregates");
         }
-        match self.granularity {
-            PredictionGranularity::Part => {
-                ensure!(self.entity.topology_id.is_none(), "part-level prediction must not carry topology_id");
-                ensure!(self.entity.feature_id.is_none(), "part-level prediction must not carry feature_id");
-            }
-            PredictionGranularity::Face | PredictionGranularity::Edge => {
-                ensure!(self.entity.topology_id.is_some(), "face/edge prediction requires topology_id");
-            }
-            PredictionGranularity::Feature => {
-                ensure!(self.entity.feature_id.is_some(), "feature prediction requires feature_id");
-            }
-            PredictionGranularity::Region => {
-                ensure!(
-                    self.entity.topology_id.is_some() || self.entity.feature_id.is_some() || self.derived,
-                    "region prediction requires a topology/feature reference or derived flag"
-                );
-            }
-        }
         ensure!(
             !self.failure_reason.as_deref().map(str::trim).unwrap_or("").is_empty()
                 || self.status == PredictionStatus::Succeeded
@@ -416,6 +398,24 @@ impl AiPrediction {
         );
         match self.status {
             PredictionStatus::Succeeded => {
+                match self.granularity {
+                    PredictionGranularity::Part => {
+                        ensure!(self.entity.topology_id.is_none(), "part-level prediction must not carry topology_id");
+                        ensure!(self.entity.feature_id.is_none(), "part-level prediction must not carry feature_id");
+                    }
+                    PredictionGranularity::Face | PredictionGranularity::Edge => {
+                        ensure!(self.entity.topology_id.is_some(), "face/edge prediction requires topology_id");
+                    }
+                    PredictionGranularity::Feature => {
+                        ensure!(self.entity.feature_id.is_some(), "feature prediction requires feature_id");
+                    }
+                    PredictionGranularity::Region => {
+                        ensure!(
+                            self.entity.topology_id.is_some() || self.entity.feature_id.is_some() || self.derived,
+                            "region prediction requires a topology/feature reference or derived flag"
+                        );
+                    }
+                }
                 ensure!(self.missing_inputs.is_empty(), "successful prediction must not have missing inputs");
                 ensure!(self.failure_reason.is_none(), "successful prediction must not carry a failure reason");
                 ensure!(

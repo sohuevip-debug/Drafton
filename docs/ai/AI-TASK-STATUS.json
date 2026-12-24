@@ -2,62 +2,227 @@
   "schema": "drafton.ai.task-status.v1",
   "updated": "2026-12-24",
   "baseline_commit": "2715a85",
-  "round": 2,
+  "round": 3,
   "tasks": {
-    "TASK-01": { "status": "DONE", "evidence": "src/exact_geometry.rs, src/dfm.rs, src/ai.rs, src/step_ir_import.rs, cad-ir-consumer/src/lib.rs 调用链审计与修改" },
-    "TASK-02": { "status": "DONE", "evidence": "src/exact_geometry.rs::ExactGeometryBundle; main.rs/dfm.rs/ai.rs 共享同一 bundle" },
-    "TASK-03": { "status": "DONE", "evidence": "src/step_ir_import.rs XDE brep_bin 透传；开放壳保留精确几何" },
-    "TASK-04": { "status": "DONE", "evidence": "ExactGeometryBundle::GeometryCapabilities + DFM 报告 exact_geometry 分节" },
-    "TASK-05": { "status": "DONE", "evidence": "DFM-rs/src/geometry/sheet_metal_reconstruction.rs; sheet_metal.rs 过滤包围盒近似与非孔特征凹圆柱面" },
-    "TASK-06": { "status": "DONE", "evidence": "diag/cabinet3-report.json, diag/cabinet3-debug.log, diag/w00011870-report.json, diag/w00011870-debug.log" },
-    "TASK-07": { "status": "DONE", "evidence": "AAG-rs/src/manufacturing/{registry,runtime,router}.rs 审计" },
-    "TASK-08": { "status": "DONE", "evidence": "process-gnn applicable_processes 收窄为 cnc_machining" },
-    "TASK-09": { "status": "DONE", "evidence": "AAG-rs/src/manufacturing/router.rs" },
-    "TASK-10": { "status": "DONE", "evidence": "src/ai.rs::evaluate_document 通过 router::route 选择模型" },
-    "TASK-11": { "status": "DONE", "evidence": "ModelStatus 9 状态；registry.resolve 区分 dataset/weights/predictor" },
-    "TASK-12": { "status": "DONE", "evidence": "runtime.cache_key 扩展；ai.rs 动态模型状态与未评估项" },
-    "TASK-13": { "status": "DONE", "evidence": "审计 DFM-rs Palmetto 与 AAG-rs 可复用能力" },
-    "TASK-14": { "status": "DONE", "evidence": "DFM-rs measure_sheet_thickness（平行对面/同轴圆柱/Measured|Inferred|UserSpecified|Unavailable）" },
-    "TASK-15": { "status": "DONE", "evidence": "DFM-rs detect_verified_bends / detect_sharp_bends（内外圆柱同轴、半径差、相切、几何证据）" },
-    "TASK-16": { "status": "DONE", "evidence": "DFM-rs/src/geometry/sheet_metal_regions.rs 区域图（平板/折弯/翻边/孔/释放槽、连接、展开边界）；DFM-rs/tests/sheet_metal_regions.rs 4 项通过；DFM-rs 本地提交 a0b6abe" },
-    "TASK-17": { "status": "DONE", "evidence": "classify_manufacturing_candidate 显式标记 deterministic_geometric_inference；SheetMetal/Hybrid/Machining/Undetermined 反例测试；process/sheet_metal.rs 输出指标与候选说明" },
-    "TASK-18": { "status": "IN_PROGRESS", "evidence": "DFM-rs 规则与自动工艺候选已接入；BenDFM 输入适配受数据集阻塞，真实折弯风险高亮受 BenDFM 权重阻塞" },
-    "TASK-19": { "status": "BLOCKED", "evidence": "Zenodo 18622958 有效（3.14 GB, GPL-3.0-or-later, HTTP 206），但实测下载速率 25 KB/s，全量下载需约 35 小时；无公开预训练权重" },
-    "TASK-20": { "status": "PENDING", "evidence": "原版 UV-Net 代码已获取（D:/navifuse/yl/bendfm），训练受 TASK-19 阻塞" },
-    "TASK-21": { "status": "PENDING", "evidence": "标签 y_tool_collision / y_unfolding_collision 已从 example_files/0_labels.json 核实" },
-    "TASK-22": { "status": "PENDING", "evidence": "等待有效权重或小规模验证训练" },
-    "TASK-23": { "status": "PENDING", "evidence": "等待 Rust UV-Net Predictor" },
-    "TASK-24": { "status": "PENDING", "evidence": "等待 TASK-22/23 完成" },
-    "TASK-25": { "status": "PENDING", "evidence": "等待独立测试集与 Predictor" },
-    "TASK-26": { "status": "PENDING", "evidence": "历史 0.4367 / macro-F1 0.2826 尚未本轮复现" },
-    "TASK-27": { "status": "PENDING", "evidence": "" },
-    "TASK-28": { "status": "PENDING", "evidence": "" },
-    "TASK-29": { "status": "PENDING", "evidence": "" },
-    "TASK-30": { "status": "PENDING", "evidence": "" },
-    "TASK-31": { "status": "PENDING", "evidence": "目标 75%/65% 未达到" },
-    "TASK-32": { "status": "DONE", "evidence": "VIRL 仓库审计：MIT/NOASSERTION 许可，无预训练权重与任务头" },
-    "TASK-33": { "status": "PENDING", "evidence": "" },
-    "TASK-34": { "status": "BLOCKED", "evidence": "TaskHeadNotTrained，无加工时间标签与权重" },
-    "TASK-35": { "status": "BLOCKED", "evidence": "TaskHeadNotTrained" },
-    "TASK-36": { "status": "BLOCKED", "evidence": "TaskHeadNotTrained" },
-    "TASK-37": { "status": "BLOCKED", "evidence": "TaskHeadNotTrained" },
-    "TASK-38": { "status": "PENDING", "evidence": "" },
-    "TASK-39": { "status": "DONE", "evidence": "src/ai.rs::evidence_comparison 删除 DFM 无错误⇒AI 正确逻辑；4 项单元测试通过；提交 28b8986" },
-    "TASK-40": { "status": "DONE", "evidence": "钻孔/车削/铣削工步与 DFM 孔/回转/型腔槽特征证据映射；非 CNC→not_applicable；跳过识别→not_verifiable" },
-    "TASK-41": { "status": "DONE", "evidence": "AiMode 四种模式：纯 AI 不运行 DFM；并行模式双后台线程真实并行 + 取消令牌 + poll_ai_background；按需交叉验证；复用核对条件/输入几何/权重版本；提交 98b6d09" },
-    "TASK-42": { "status": "DONE", "evidence": "AAG-rs::AiPrediction::unified_record() 18 项字段；PredictionValue::Unavailable 取代 NaN 占位；Cabinet 3 CLI 1413 条记录实测；提交 4b37108" },
-    "TASK-43": { "status": "DONE", "evidence": "VerificationStatus 8 态；AI/DFM 结果分别保留不覆盖；失败/未评估概率为 null" },
-    "TASK-44": { "status": "IN_PROGRESS", "evidence": "Ribbon 已增加自动工艺候选、模型管理、任务进度与取消任务；结果管理与三维联动沿用已有控件，待补充结果对比与历史切换" },
-    "TASK-45": { "status": "DONE", "evidence": "Ribbon/设置/属性栏/报告从 ModelRegistry 动态获取状态，删除硬编码七项未评估原因" },
-    "TASK-46": { "status": "IN_PROGRESS", "evidence": "面级工艺着色与结构树/属性栏/三维视口双向选择已存在；特征级 AI 高亮与真实折弯风险高亮受模型输出与 BenDFM 阻塞" },
-    "TASK-47": { "status": "DONE", "evidence": "GUI/CLI 报告包含实际模型、权重版本、输入几何质量、模型验证指标、DFM 证据、未评估任务及原因、推理耗时、适用范围、统一预测记录与验证状态" },
-    "TASK-48": { "status": "PENDING", "evidence": "" },
-    "TASK-49": { "status": "PENDING", "evidence": "" },
-    "TASK-50": { "status": "PENDING", "evidence": "" },
-    "TASK-51": { "status": "IN_PROGRESS", "evidence": "Cabinet 3 / W00011870 已回归；其余真实模型待收集" },
-    "TASK-52": { "status": "PENDING", "evidence": "" },
-    "TASK-53": { "status": "PENDING", "evidence": "" },
-    "TASK-54": { "status": "IN_PROGRESS", "evidence": "cargo check/build/test 已执行；cargo fmt --all -- --check 与 --workspace 尚未执行" },
-    "TASK-55": { "status": "PENDING", "evidence": "" }
+    "TASK-01": {
+      "status": "DONE",
+      "evidence": "src/exact_geometry.rs, src/dfm.rs, src/ai.rs, src/step_ir_import.rs, cad-ir-consumer/src/lib.rs 调用链审计与修改"
+    },
+    "TASK-02": {
+      "status": "DONE",
+      "evidence": "src/exact_geometry.rs::ExactGeometryBundle; main.rs/dfm.rs/ai.rs 共享同一 bundle"
+    },
+    "TASK-03": {
+      "status": "DONE",
+      "evidence": "src/step_ir_import.rs XDE brep_bin 透传；开放壳保留精确几何"
+    },
+    "TASK-04": {
+      "status": "DONE",
+      "evidence": "ExactGeometryBundle::GeometryCapabilities + DFM 报告 exact_geometry 分节"
+    },
+    "TASK-05": {
+      "status": "DONE",
+      "evidence": "DFM-rs/src/geometry/sheet_metal_reconstruction.rs; sheet_metal.rs 过滤包围盒近似与非孔特征凹圆柱面"
+    },
+    "TASK-06": {
+      "status": "DONE",
+      "evidence": "diag/cabinet3-report.json, diag/cabinet3-debug.log, diag/w00011870-report.json, diag/w00011870-debug.log"
+    },
+    "TASK-07": {
+      "status": "DONE",
+      "evidence": "AAG-rs/src/manufacturing/{registry,runtime,router}.rs 审计"
+    },
+    "TASK-08": {
+      "status": "DONE",
+      "evidence": "process-gnn applicable_processes 收窄为 cnc_machining"
+    },
+    "TASK-09": {
+      "status": "DONE",
+      "evidence": "AAG-rs/src/manufacturing/router.rs"
+    },
+    "TASK-10": {
+      "status": "DONE",
+      "evidence": "src/ai.rs::evaluate_document 通过 router::route 选择模型"
+    },
+    "TASK-11": {
+      "status": "DONE",
+      "evidence": "ModelStatus 9 状态；registry.resolve 区分 dataset/weights/predictor"
+    },
+    "TASK-12": {
+      "status": "DONE",
+      "evidence": "runtime.cache_key 扩展；ai.rs 动态模型状态与未评估项"
+    },
+    "TASK-13": {
+      "status": "DONE",
+      "evidence": "审计 DFM-rs Palmetto 与 AAG-rs 可复用能力"
+    },
+    "TASK-14": {
+      "status": "DONE",
+      "evidence": "DFM-rs measure_sheet_thickness（平行对面/同轴圆柱/Measured|Inferred|UserSpecified|Unavailable）"
+    },
+    "TASK-15": {
+      "status": "DONE",
+      "evidence": "DFM-rs detect_verified_bends / detect_sharp_bends（内外圆柱同轴、半径差、相切、几何证据）"
+    },
+    "TASK-16": {
+      "status": "DONE",
+      "evidence": "DFM-rs/src/geometry/sheet_metal_regions.rs 区域图（平板/折弯/翻边/孔/释放槽、连接、展开边界）；DFM-rs/tests/sheet_metal_regions.rs 4 项通过；DFM-rs 本地提交 a0b6abe"
+    },
+    "TASK-17": {
+      "status": "DONE",
+      "evidence": "classify_manufacturing_candidate 显式标记 deterministic_geometric_inference；SheetMetal/Hybrid/Machining/Undetermined 反例测试；process/sheet_metal.rs 输出指标与候选说明"
+    },
+    "TASK-18": {
+      "status": "IN_PROGRESS",
+      "evidence": "DFM-rs 规则与自动工艺候选已接入；BenDFM 输入适配受数据集阻塞，真实折弯风险高亮受 BenDFM 权重阻塞"
+    },
+    "TASK-19": {
+      "status": "BLOCKED",
+      "evidence": "Zenodo 18622958 有效（3.14 GB, GPL-3.0-or-later, HTTP 206），但实测下载速率 25 KB/s，全量下载需约 35 小时；无公开预训练权重"
+    },
+    "TASK-20": {
+      "status": "PENDING",
+      "evidence": "原版 UV-Net 代码已获取（D:/navifuse/yl/bendfm），训练受 TASK-19 阻塞"
+    },
+    "TASK-21": {
+      "status": "PENDING",
+      "evidence": "标签 y_tool_collision / y_unfolding_collision 已从 example_files/0_labels.json 核实"
+    },
+    "TASK-22": {
+      "status": "PENDING",
+      "evidence": "等待有效权重或小规模验证训练"
+    },
+    "TASK-23": {
+      "status": "PENDING",
+      "evidence": "等待 Rust UV-Net Predictor"
+    },
+    "TASK-24": {
+      "status": "PENDING",
+      "evidence": "等待 TASK-22/23 完成"
+    },
+    "TASK-25": {
+      "status": "PENDING",
+      "evidence": "等待独立测试集与 Predictor"
+    },
+    "TASK-26": {
+      "status": "PENDING",
+      "evidence": "历史 0.4367 / macro-F1 0.2826 尚未本轮复现"
+    },
+    "TASK-27": {
+      "status": "PENDING",
+      "evidence": ""
+    },
+    "TASK-28": {
+      "status": "PENDING",
+      "evidence": ""
+    },
+    "TASK-29": {
+      "status": "PENDING",
+      "evidence": ""
+    },
+    "TASK-30": {
+      "status": "PENDING",
+      "evidence": ""
+    },
+    "TASK-31": {
+      "status": "PENDING",
+      "evidence": "目标 75%/65% 未达到"
+    },
+    "TASK-32": {
+      "status": "DONE",
+      "evidence": "VIRL 仓库审计：MIT/NOASSERTION 许可，无预训练权重与任务头"
+    },
+    "TASK-33": {
+      "status": "PENDING",
+      "evidence": ""
+    },
+    "TASK-34": {
+      "status": "BLOCKED",
+      "evidence": "TaskHeadNotTrained，无加工时间标签与权重"
+    },
+    "TASK-35": {
+      "status": "BLOCKED",
+      "evidence": "TaskHeadNotTrained"
+    },
+    "TASK-36": {
+      "status": "BLOCKED",
+      "evidence": "TaskHeadNotTrained"
+    },
+    "TASK-37": {
+      "status": "BLOCKED",
+      "evidence": "TaskHeadNotTrained"
+    },
+    "TASK-38": {
+      "status": "PENDING",
+      "evidence": ""
+    },
+    "TASK-39": {
+      "status": "DONE",
+      "evidence": "src/ai.rs::evidence_comparison 删除 DFM 无错误⇒AI 正确逻辑；4 项单元测试通过；提交 28b8986"
+    },
+    "TASK-40": {
+      "status": "DONE",
+      "evidence": "钻孔/车削/铣削工步与 DFM 孔/回转/型腔槽特征证据映射；非 CNC→not_applicable；跳过识别→not_verifiable"
+    },
+    "TASK-41": {
+      "status": "DONE",
+      "evidence": "AiMode 四种模式：纯 AI 不运行 DFM；并行模式双后台线程真实并行 + 取消令牌 + poll_ai_background；按需交叉验证；复用核对条件/输入几何/权重版本；提交 98b6d09"
+    },
+    "TASK-42": {
+      "status": "DONE",
+      "evidence": "AAG-rs::AiPrediction::unified_record() 18 项字段；PredictionValue::Unavailable 取代 NaN 占位；Cabinet 3 CLI 1413 条记录实测；提交 4b37108"
+    },
+    "TASK-43": {
+      "status": "DONE",
+      "evidence": "VerificationStatus 8 态；AI/DFM 结果分别保留不覆盖；失败/未评估概率为 null"
+    },
+    "TASK-44": {
+      "status": "IN_PROGRESS",
+      "evidence": "Ribbon 已增加自动工艺候选、模型管理、任务进度与取消任务；结果管理与三维联动沿用已有控件，待补充结果对比与历史切换"
+    },
+    "TASK-45": {
+      "status": "DONE",
+      "evidence": "Ribbon/设置/属性栏/报告从 ModelRegistry 动态获取状态，删除硬编码七项未评估原因"
+    },
+    "TASK-46": {
+      "status": "IN_PROGRESS",
+      "evidence": "面级工艺着色与结构树/属性栏/三维视口双向选择已存在；特征级 AI 高亮与真实折弯风险高亮受模型输出与 BenDFM 阻塞"
+    },
+    "TASK-47": {
+      "status": "DONE",
+      "evidence": "GUI/CLI 报告包含实际模型、权重版本、输入几何质量、模型验证指标、DFM 证据、未评估任务及原因、推理耗时、适用范围、统一预测记录与验证状态"
+    },
+    "TASK-48": {
+      "status": "DONE",
+      "evidence": "AAG-rs/assets/manufacturing/model-manifest.json；train/{process_gnn,bendfm,virl} 目录按实际状态整理"
+    },
+    "TASK-49": {
+      "status": "DONE",
+      "evidence": "AAG-rs/train/process_gnn/TRAINING-RECORD.json（数据集版本/划分/种子/网络/参数/指标/许可证/日志）；BenDFM/VIRL 目录记录真实阻塞"
+    },
+    "TASK-50": {
+      "status": "DONE",
+      "evidence": "WeightSpec.sha256 + file_sha256，兼容既有 SHA-1；ModelManifest::check_installed 与 --ai-model-check 离线检查；提交 f329f92"
+    },
+    "TASK-51": {
+      "status": "IN_PROGRESS",
+      "evidence": "Cabinet 3 / W00011870 已回归；其余真实原生模型待收集"
+    },
+    "TASK-52": {
+      "status": "PENDING",
+      "evidence": ""
+    },
+    "TASK-53": {
+      "status": "DONE",
+      "evidence": "AAG-rs/tests/manufacturing/boundary.rs 6 项边界测试通过；修复失败预测 granularity 校验与取消优先级"
+    },
+    "TASK-54": {
+      "status": "IN_PROGRESS",
+      "evidence": "cargo check --workspace 通过；workspace 测试 172 passed / 7 既有参照失败；cargo fmt --all -- --check 存在 7380 处既有格式债务，见 AI-BLOCKERS.md B-05"
+    },
+    "TASK-55": {
+      "status": "IN_PROGRESS",
+      "evidence": "windows-build.yml 增加离线模型资产检查与产物上传；本机 Windows x64 Release 编译与 --ai-model-check/--ai-report 实测；远端 CI 未触发（B-06）"
+    }
   }
 }

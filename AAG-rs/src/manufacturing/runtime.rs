@@ -297,6 +297,9 @@ impl InferenceRuntime {
             p.verification_status = VerificationStatus::MissingInput;
             return Ok(vec![p]);
         }
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(fail(PredictionStatus::Cancelled, "推理已取消".into(), VerificationStatus::NotEvaluated));
+        }
         let availability = self.registry.resolve(descriptor);
         if !availability.is_available() {
             return Ok(fail(
@@ -304,9 +307,6 @@ impl InferenceRuntime {
                 format!("模型不可用：{}", availability_detail(&availability)),
                 VerificationStatus::ModelUnavailable,
             ));
-        }
-        if cancel.load(Ordering::SeqCst) {
-            return Ok(fail(PredictionStatus::Cancelled, "推理已取消".into(), VerificationStatus::NotEvaluated));
         }
         if let Err(error) = self.load_model(model_id) {
             return Ok(fail(

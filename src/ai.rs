@@ -363,8 +363,8 @@ impl AiState {
     }
 }
 
-/// 查找模型权重根目录：环境变量 → 可执行文件旁 → 当前目录 → 源码树（开发期）。
-pub fn resolve_model_root() -> Option<PathBuf> {
+/// 模型权重与清单候选根目录（按优先级）：环境变量 → 可执行文件旁 → 当前目录 → 源码树。
+pub fn model_root_candidates() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(value) = std::env::var("DRAFTON_AI_MODEL_ROOT") {
         if !value.trim().is_empty() {
@@ -383,8 +383,24 @@ pub fn resolve_model_root() -> Option<PathBuf> {
     }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("AAG-rs").join("assets"));
     candidates
-        .into_iter()
-        .find(|dir| dir.join("process_gnn").join("weights.safetensors").exists())
+}
+
+/// 查找模型权重根目录：优先选择同时包含权重与制造模型清单的根目录，
+/// 兼容仅有权重的可执行文件旁目录。
+pub fn resolve_model_root() -> Option<PathBuf> {
+    let candidates = model_root_candidates();
+    candidates
+        .iter()
+        .find(|dir| {
+            dir.join("process_gnn").join("weights.safetensors").exists()
+                && aag_rs::manufacturing::manifest_path(dir).exists()
+        })
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|dir| dir.join("process_gnn").join("weights.safetensors").exists())
+        })
+        .cloned()
 }
 
 fn graph_payload(
@@ -854,7 +870,10 @@ pub fn run_model_check_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
     if args.len() > 3 {
         return Err("usage: drafton --ai-model-check [output.json]".into());
     }
-    let root = resolve_model_root().ok_or_else(|| "未找到 AI 模型权重目录".to_string())?;
+    let root = model_root_candidates()
+        .into_iter()
+        .find(|dir| aag_rs::manufacturing::manifest_path(dir).exists())
+        .ok_or_else(|| "未找到 AI 模型资产清单（manufacturing/model-manifest.json）".to_string())?;
     let manifest_path = aag_rs::manufacturing::manifest_path(&root);
     let manifest = aag_rs::manufacturing::ModelManifest::load(&manifest_path)
         .map_err(|error| format!("{error:#}"))?;

@@ -82,3 +82,32 @@ TASK-13 ~ TASK-18（钣金结构反向识别接入与反例回归）、TASK-19 /
 ### 下一轮任务
 
 TASK-48 ~ TASK-50（训练目录、可复现训练记录、SHA-256/SHA-1 权重管理）与 TASK-51 ~ TASK-55（真实模型回归、异常边界测试、workspace 格式/编译检查、Windows Release CI）。
+
+## 第三轮（TASK-48 ~ TASK-50、TASK-53 ~ TASK-55）
+
+### 本轮完成
+
+| 任务编号 | 实际修改 | 测试结果 | Commit |
+|---|---|---|---|
+| TASK-48 | 新增 `AAG-rs/assets/manufacturing/model-manifest.json`；整理 `train/process_gnn`、`train/bendfm`、`train/virl` 目录 | 清单解析与逐模型检查测试通过 | f329f92 |
+| TASK-49 | 新增 `AAG-rs/train/process_gnn/TRAINING-RECORD.json`（数据集版本、划分、种子、网络、参数、归一化、标签映射、指标、许可证、日志）；BenDFM/VIRL 目录记录真实阻塞与恢复条件 | 指标与 `metrics.json` 一致 | f329f92 |
+| TASK-50 | `WeightSpec.sha256`、`file_sha256` 兼容既有 SHA-1；`ModelManifest::check_installed` 与 `--ai-model-check` 离线安装检查 | `manifest_verifies_sha1_and_sha256_and_reports_real_gaps` 通过；CLI 实测 installed_valid=1、blocked=7 | f329f92 |
+| TASK-53 | 新增 `AAG-rs/tests/manufacturing/boundary.rs` 6 项异常边界测试；修复失败预测 granularity 校验与取消优先级 | `aag-rs` 全部测试通过（含 6 项边界测试） | 待提交 |
+| TASK-54 | `cargo check --workspace --offline` 通过；`cargo test --workspace --offline` 172 passed / 7 既有失败 | 见 `AI-BLOCKERS.md` B-05 | 待提交 |
+| TASK-55 | `.github/workflows/windows-build.yml` 增加离线模型资产检查与产物上传；修复 `resolve_model_root()` 清单定位 | 本机 Release 编译与 CLI 实测；远端 CI 未触发（B-06） | 待提交 |
+
+### 测试结果
+
+- `run_cargo.cmd test -p aag-rs --offline`：28 passed / 0 failed（含 6 项边界测试、清单 SHA-256 校验）。
+- `run_cargo.cmd check --workspace --offline`：Finished。
+- `run_cargo.cmd test --workspace --offline`：172 passed / 7 failed（7 项既有参照测试，见 B-05）。
+- `run_cargo.cmd fmt --all -- --check`：7380 处既有格式差异，未全局重排（B-05）。
+- `drafton --ai-model-check`：installed_valid=1（process-gnn，SHA-1+SHA-256 通过）、blocked=7（3 项 BenDFM + 4 项 VIRL，均声明真实缺口）。
+
+### 剩余阻塞
+
+见 `AI-BLOCKERS.md`（B-01~B-06）。
+
+### 下一轮任务
+
+TASK-19 / TASK-22 / TASK-23（BenDFM 全量数据集获取后训练与 Rust Predictor）、TASK-26 ~ TASK-31（Process-GNN 真实工业数据扩充与精度优化）、TASK-54（既有 7 项参照测试与格式债务专项修复）、TASK-55（远端 CI 触发与结果读取）。
