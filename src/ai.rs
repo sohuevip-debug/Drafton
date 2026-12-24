@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{mpsc, Arc};
 
 use aag_rs::manufacturing::process_gnn::{
     aggregate_part_process, class_keys, ProcessGraphInput, EDGE_ATTR_DIM, FACE_ATTR_DIM,
@@ -16,10 +18,10 @@ use aag_rs::manufacturing::process_gnn::{
 };
 use aag_rs::manufacturing::{
     builtin_runtime, AiPrediction, InferenceRequest, InferenceRuntime, PredictionEntity,
-    PredictionStatus, PredictionTask, PredictionValue,
+    PredictionStatus, PredictionTask, PredictionValue, VerificationStatus,
 };
 
-use crate::dfm::triangle_cad_face_ids;
+use crate::dfm::{execute_dfm_background, triangle_cad_face_ids};
 
 /// 面级工艺颜色（9 类固定配色，按 CAD-IR Face ID 着色）。
 fn process_srgb(class_index: usize) -> [f32; 3] {
@@ -77,6 +79,42 @@ pub struct AiComparisonRow {
     pub ai_text: String,
     pub dfm_text: String,
     pub detail: String,
+}
+
+/// 并行模式后台任务消息（AI 与 DFM 在两个独立工作线程同时执行）。
+pub enum AiBackgroundMessage {
+    Completed {
+        results: Vec<AiGeometryResult>,
+        predictions: Vec<AiPrediction>,
+        notes: Vec<String>,
+        dfm_outcome: Option<crate::dfm::DfmRunOutcome>,
+        dfm_notes: Vec<String>,
+        elapsed_ms: u128,
+    },
+    Failed(String),
+}
+
+/// 后台评估任务句柄与取消令牌。
+pub struct AiBackgroundTask {
+    pub mode: AiMode,
+    pub cancel: Arc<AtomicBool>,
+    pub receiver: Option<mpsc::Receiver<AiBackgroundMessage>>,
+    pub started: std::time::Instant,
+}
+
+impl AiBackgroundTask {
+    pub fn cancel(&self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for AiBackgroundTask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiBackgroundTask")
+            .field("mode", &self.mode)
+            .field("cancelled", &self.cancel.load(std::sync::atomic::Ordering::SeqCst))
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,9 +197,15 @@ pub struct AiSnapshot {
 }
 
 pub struct AiState {
-    pub runtime: Option<InferenceRuntime>,
+    pub runtime: Option<Arc<InferenceRuntime>>,
     pub model_root: Option<PathBuf>,
     pub results: Vec<AiGeometryResult>,
+    /// 统一预测结果（TASK-42），与 DFM 结果分别保留、互不覆盖。
+    pub predictions: Vec<AiPrediction>,
+    /// 逐几何验证状态（TASK-43）。
+    pub verification_statuses: Vec<(u64, VerificationStatus)>,
+    /// 真实后台任务（并行模式）。
+    pub background: Option<AiBackgroundTask>,
     pub show_window: bool,
     pub show_settings: bool,
     pub view_mode: AiViewMode,
@@ -175,6 +219,10 @@ pub struct AiState {
     pub last_signature: String,
     /// 上次评估使用的条件签名（缓存/复用判断，含模型、几何与制造条件）。
     pub last_context: String,
+    /// 上次评估的输入几何签名（复用前必须核对版本与输入）。
+    pub last_input_signature: String,
+    /// 上次评估的权重版本（复用前必须核对）。
+    pub last_weights_version: String,
     pub report_status: String,
     // ---- 评估设置（7.2 / 6.3） ----
     pub mode: AiMode,
@@ -202,6 +250,9 @@ impl Default for AiState {
             runtime: None,
             model_root: None,
             results: Vec::new(),
+            predictions: Vec::new(),
+            verification_statuses: Vec::new(),
+            background: None,
             show_window: false,
             show_settings: false,
             view_mode: AiViewMode::Summary,
@@ -213,6 +264,8 @@ impl Default for AiState {
             last_elapsed_ms: 0,
             last_signature: String::new(),
             last_context: String::new(),
+            last_input_signature: String::new(),
+            last_weights_version: String::new(),
             report_status: String::new(),
             mode: AiMode::PureAi,
             scope: AiScope::All,
@@ -270,6 +323,26 @@ impl AiState {
             self.parameters.trim(),
             self.enable_dfm_cross_check,
         )
+    }
+
+    /// 输入几何版本签名：几何 ID、实体数、面边数与精确几何来源共同决定，
+    /// 供“复用已有结果”模式核对输入是否变化。
+    pub fn input_signature(bundle: &crate::exact_geometry::ExactGeometryBundle) -> String {
+        let mut entries: Vec<(u64, usize, usize, usize, String)> = bundle
+            .entries
+            .iter()
+            .map(|(gid, entry)| {
+                (
+                    gid.0,
+                    entry.solids.len(),
+                    entry.occt_face_ids.len(),
+                    entry.occt_edge_ids.len(),
+                    format!("{:?}/{}", entry.source, entry.geometry_quality),
+                )
+            })
+            .collect();
+        entries.sort_by_key(|item| item.0);
+        format!("{:?}", entries)
     }
 
     pub fn conditions_json(&self) -> serde_json::Value {
@@ -467,8 +540,9 @@ pub fn evaluate_document(
     runtime: &InferenceRuntime,
     scope: Option<cad_ir::GeometryId>,
     context_signature: &str,
-) -> (Vec<AiGeometryResult>, Vec<String>) {
+) -> (Vec<AiGeometryResult>, Vec<AiPrediction>, Vec<String>) {
     let mut results: Vec<AiGeometryResult> = Vec::new();
+    let mut predictions: Vec<AiPrediction> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let solids_by_geometry = &exact_bundle.solids_by_geometry;
     let mut geometry_ids: Vec<cad_ir::GeometryId> = document
@@ -549,9 +623,19 @@ pub fn evaluate_document(
             }
         };
         let entity = PredictionEntity::for_geometry(geometry_id.0);
+        let input_source = exact_bundle
+            .entry(geometry_id)
+            .map(|entry| match entry.source {
+                crate::exact_geometry::ExactGeometrySource::CadIrBrepPayload => "cad_ir_brep_payload",
+                crate::exact_geometry::ExactGeometrySource::CadIrKernelNeutral => "cad_ir_kernel_neutral",
+                crate::exact_geometry::ExactGeometrySource::XdeFallback => "xde_fallback",
+                crate::exact_geometry::ExactGeometrySource::DisplayMeshOnly => "display_mesh_only",
+            })
+            .unwrap_or("missing");
         let request = InferenceRequest::new(PredictionTask::ManufacturingProcess, entity.clone())
             .with_geometry(signature.clone())
             .with_context(context_signature)
+            .with_input_source(input_source)
             .with_payload(payload, signature.clone());
         let decision = aag_rs::manufacturing::route(
             runtime,
@@ -573,30 +657,32 @@ pub fn evaluate_document(
         let model_id = decision.model_id.as_deref().expect("ready route has model");
         let cancel = InferenceRuntime::new_cancel_token();
         let outcome = runtime.run(model_id, &request, &cancel);
-        let predictions = match outcome {
+        let predictions_batch = match outcome {
             Ok(predictions) => predictions,
             Err(error) => {
                 notes.push(format!("几何 {}：推理失败：{error}", geometry_id.0));
                 continue;
             }
         };
-        if predictions.iter().any(|p| p.status != PredictionStatus::Succeeded) {
-            let reason = predictions
+        if predictions_batch.iter().any(|p| p.status != PredictionStatus::Succeeded) {
+            let reason = predictions_batch
                 .iter()
                 .find(|p| p.failure_reason.is_some())
                 .and_then(|p| p.failure_reason.clone())
                 .unwrap_or_else(|| "推理未成功".into());
             notes.push(format!("几何 {}：{reason}", geometry_id.0));
+            predictions.extend(predictions_batch);
             continue;
         }
-        let faces = match to_face_predictions(&predictions, &graph.face_ids) {
+        let faces = match to_face_predictions(&predictions_batch, &graph.face_ids) {
             Ok(faces) => faces,
             Err(error) => {
                 notes.push(format!("几何 {}：{error}", geometry_id.0));
+                predictions.extend(predictions_batch);
                 continue;
             }
         };
-        let part = match summarize_part(&predictions, entity) {
+        let part = match summarize_part(&predictions_batch, entity) {
             Ok(part) => Some(part),
             Err(error) => {
                 notes.push(format!("几何 {}：零件级汇总失败：{error}", geometry_id.0));
@@ -612,8 +698,9 @@ pub fn evaluate_document(
             signature,
             notes: Vec::new(),
         });
+        predictions.extend(predictions_batch);
     }
-    (results, notes)
+    (results, predictions, notes)
 }
 
 /// 无头 CLI：`drafton --ai-report model.step output.json`。
@@ -656,7 +743,7 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
         false,
         true,
     );
-    let (results, mut notes) = evaluate_document(
+    let (results, predictions, mut notes) = evaluate_document(
         &document,
         &exact_bundle,
         process,
@@ -721,6 +808,10 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
             "reason": route.reason,
         })]
     };
+    let unified_predictions: Vec<serde_json::Value> = predictions
+        .iter()
+        .map(|prediction| prediction.unified_record())
+        .collect();
     let report = serde_json::json!({
         "schema": "drafton.ai.evaluation.v1",
         "task": "manufacturing_process",
@@ -732,6 +823,7 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
         "exact_geometry": exact_bundle.report(),
         "notes": notes,
         "geometries": geometries,
+        "predictions": unified_predictions,
     });
     let text = serde_json::to_string_pretty(&report).map_err(|e| format!("序列化失败：{e}"))?;
     std::fs::write(&output_path, text).map_err(|e| format!("写入 {} 失败：{e}", output_path.display()))?;
@@ -749,7 +841,12 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
 
 impl crate::MyCadApp {
     pub fn ai_reset_document_state(&mut self) {
+        self.ai_cancel_background();
         self.ai.results.clear();
+        self.ai.predictions.clear();
+        self.ai.verification_statuses.clear();
+        self.ai.last_input_signature.clear();
+        self.ai.last_weights_version.clear();
         self.ai.triangle_colors.clear();
         self.ai.selected_face = None;
         self.ai.notes.clear();
@@ -770,7 +867,7 @@ impl crate::MyCadApp {
         let root = resolve_model_root().ok_or_else(|| {
             "未找到 AI 模型权重目录（需包含 process_gnn/weights.safetensors；可用 DRAFTON_AI_MODEL_ROOT 指定）".to_string()
         })?;
-        self.ai.runtime = Some(builtin_runtime(root.clone()));
+        self.ai.runtime = Some(Arc::new(builtin_runtime(root.clone())));
         self.ai.model_root = Some(root);
         Ok(())
     }
@@ -805,9 +902,299 @@ impl crate::MyCadApp {
         ready
     }
 
-    /// 执行一次完整 AI 评估：按分析模式与范围对已放置精确几何提取工艺图并用 process-gnn 推理。
+    /// 根据 DFM 确定性区域图与制造类型候选判断推荐工艺（非 AI 预测）。
+    pub fn ai_apply_process_candidate(&mut self) {
+        let mut candidate_note: Option<String> = None;
+        for result in &self.dfm.results {
+            for note in &result.notes {
+                if note.contains("制造类型候选（确定性几何推断") {
+                    candidate_note = Some(note.clone());
+                    break;
+                }
+            }
+            if candidate_note.is_some() { break; }
+        }
+        let Some(note) = candidate_note else {
+            self.ai.status = "尚无 DFM 制造类型候选判断：请先执行 DFM 分析（钣金区域图与候选判断为确定性几何推断，非 AI 预测）".into();
+            let status = self.ai.status.clone();
+            self.log(status);
+            return;
+        };
+        let target = if note.contains("钣金") && note.contains("混合") {
+            Some(dfm_rs::ManufacturingProcess::SheetMetal)
+        } else if note.contains("钣金") {
+            Some(dfm_rs::ManufacturingProcess::SheetMetal)
+        } else if note.contains("机加工") {
+            Some(dfm_rs::ManufacturingProcess::CncMachining)
+        } else {
+            None
+        };
+        if let Some(process) = target {
+            if self.dfm.process != process {
+                self.dfm.process = process;
+                self.ai.model_ready = None;
+                self.ai.model_message = "工艺候选变化，模型状态待重算".into();
+            }
+            self.ai.status = format!("自动工艺候选（确定性几何推断）：{}；已切换到 {}（非 AI 预测）", note, crate::dfm::DfmState::process_label(process));
+        } else {
+            self.ai.status = format!("自动工艺候选（确定性几何推断）：{}；候选不明确，保持当前工艺", note);
+        }
+        let status = self.ai.status.clone();
+        self.log(status);
+    }
+
+    fn ai_weights_version(&self) -> String {
+        self.ai.runtime.as_ref()
+            .and_then(|rt| rt.model_descriptor("process-gnn").ok())
+            .and_then(|descriptor| descriptor.weights.as_ref().and_then(|w| w.sha1.clone()))
+            .unwrap_or_else(|| "none".into())
+    }
+
+    /// 取消正在运行的后台评估任务。
+    pub fn ai_cancel_background(&mut self) {
+        if let Some(task) = self.ai.background.take() {
+            task.cancel();
+            self.ai.status = format!("已请求取消后台 {} 任务", task.mode.label());
+            let status = self.ai.status.clone();
+            self.log(status);
+        }
+    }
+
+    /// 主线程轮询并行模式后台任务结果（在 eframe::App::ui 中调用）。
+    pub fn poll_ai_background(&mut self, ctx: &egui::Context) {
+        let Some(task) = self.ai.background.as_ref() else { return };
+        let received = match task.receiver.as_ref() {
+            Some(receiver) => receiver.try_recv(),
+            None => {
+                self.ai.background = None;
+                return;
+            }
+        };
+        match received {
+            Ok(AiBackgroundMessage::Completed {
+                results, predictions, notes, dfm_outcome, dfm_notes, elapsed_ms,
+            }) => {
+                let mode = task.mode;
+                let started = task.started;
+                self.ai.background = None;
+                let context_signature = self.ai.context_signature();
+                let dfm_note = if let Some(outcome) = dfm_outcome {
+                    self.dfm.last_elapsed_ms = outcome.elapsed_ms;
+                    self.dfm.results = outcome.results;
+                    self.dfm.selected = None;
+                    self.dfm.notes = dfm_notes;
+                    self.dfm.status = format!(
+                        "DFM 分析完成：{} 个几何 / {} 项问题（错误 {}，警告 {}）/ {} ms",
+                        self.dfm.results.len(),
+                        self.dfm.total_rows(),
+                        self.dfm.results.iter().map(|r| r.error_count()).sum::<usize>(),
+                        self.dfm.results.iter().map(|r| r.warning_count()).sum::<usize>(),
+                        self.dfm.last_elapsed_ms
+                    );
+                    self.dfm_clear_selection_highlight();
+                    self.dfm_rebuild_overlay();
+                    format!("；后台 DFM：{}", self.dfm.status)
+                } else {
+                    String::new()
+                };
+                let _ = started;
+                self.ai_apply_completed_evaluation(
+                    results, predictions, notes, dfm_note, mode, &context_signature, elapsed_ms,
+                );
+                ctx.request_repaint();
+            }
+            Ok(AiBackgroundMessage::Failed(error)) => {
+                self.ai.background = None;
+                self.ai.status = format!("后台评估失败：{error}");
+                let status = self.ai.status.clone();
+                self.log(status);
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.ai.background = None;
+                self.ai.status = "后台评估线程异常退出".into();
+                let status = self.ai.status.clone();
+                self.log(status);
+            }
+        }
+    }
+
+    /// 模式二：AI 与 DFM 在两个独立工作线程真实并行执行，结果分别保留。
+    fn ai_start_parallel_background(
+        &mut self,
+        document: std::sync::Arc<cad_ir::Document>,
+        scope_geometry: Option<cad_ir::GeometryId>,
+        context_signature: String,
+    ) {
+        let dfm_inputs = match self.prepare_dfm_background_inputs() {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                self.ai.status = format!("无法启动并行 DFM 后台任务：{error}");
+                let status = self.ai.status.clone();
+                self.log(status);
+                return;
+            }
+        };
+        let runtime = Arc::clone(self.ai.runtime.as_ref().expect("runtime initialized"));
+        let process = aag_rs::manufacturing::process_from_dfm(self.dfm.process.as_str());
+        let model_refs = self.ir_model_refs.clone();
+        let meshes = self.meshes.clone();
+        let exact_bundle = self.ir_exact_bundle.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let started = std::time::Instant::now();
+        let cancel_ai = Arc::clone(&cancel);
+        let cancel_dfm = Arc::clone(&cancel);
+        let tx_coordinator = tx.clone();
+        self.ai.background = Some(AiBackgroundTask {
+            mode: AiMode::Parallel,
+            cancel,
+            receiver: Some(rx),
+            started,
+        });
+        let _ = std::thread::Builder::new()
+            .name("drafton-ai-parallel".into())
+            .spawn(move || {
+                let ai_thread = std::thread::Builder::new()
+                    .name("drafton-ai-inference".into())
+                    .spawn(move || {
+                        evaluate_document(
+                            &document, &exact_bundle, process, &model_refs, &meshes,
+                            &runtime, scope_geometry, &context_signature,
+                        )
+                    });
+                let dfm_thread = std::thread::Builder::new()
+                    .name("drafton-dfm-parallel".into())
+                    .spawn(move || {
+                        if cancel_dfm.load(std::sync::atomic::Ordering::SeqCst) {
+                            return None;
+                        }
+                        Some(execute_dfm_background(&dfm_inputs))
+                    });
+                let ai_result = match ai_thread {
+                    Ok(handle) => handle.join(),
+                    Err(error) => Err(Box::new(error) as Box<dyn std::any::Any + Send>),
+                };
+                let dfm_result = match dfm_thread {
+                    Ok(handle) => handle.join(),
+                    Err(_) => Ok(None),
+                };
+                let elapsed_ms = started.elapsed().as_millis();
+                if cancel_ai.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = tx_coordinator.send(AiBackgroundMessage::Failed("任务已取消".into()));
+                    return;
+                }
+                match ai_result {
+                    Ok((results, predictions, notes)) => {
+                        let _ = tx_coordinator.send(AiBackgroundMessage::Completed {
+                            results,
+                            predictions,
+                            notes,
+                            dfm_outcome: dfm_result.ok().flatten(),
+                            dfm_notes: Vec::new(),
+                            elapsed_ms,
+                        });
+                    }
+                    Err(_) => {
+                        let _ = tx_coordinator.send(AiBackgroundMessage::Failed("AI 推理线程异常退出".into()));
+                    }
+                }
+            });
+    }
+
+    fn ai_apply_completed_evaluation(
+        &mut self,
+        results: Vec<AiGeometryResult>,
+        predictions: Vec<AiPrediction>,
+        notes: Vec<String>,
+        dfm_note: String,
+        mode: AiMode,
+        context_signature: &str,
+        elapsed_ms: u128,
+    ) {
+        let face_total: usize = results.iter().map(|r| r.face_count).sum();
+        self.ai.results = results;
+        self.ai.predictions = predictions;
+        self.ai.notes = notes;
+        self.ai.selected_face = None;
+        self.ai.last_signature = self
+            .ai
+            .results
+            .iter()
+            .map(|r| r.signature.clone())
+            .collect::<Vec<_>>()
+            .join("|");
+        self.ai.last_context = context_signature.to_string();
+        self.ai.last_input_signature = AiState::input_signature(&self.ir_exact_bundle);
+        self.ai.last_weights_version = self.ai_weights_version();
+        self.ai.last_elapsed_ms = elapsed_ms;
+        let weights_version = self.ai.last_weights_version.clone();
+        // 仅按 DFM 证据映射更新验证状态，不覆盖 AI 预测与 DFM 结果本身。
+        self.ai.verification_statuses = self
+            .ai_comparison_rows()
+            .into_iter()
+            .map(|row| {
+                let status = match row.status_key {
+                    "evidence_supported" => VerificationStatus::EvidenceSupported,
+                    "evidence_conflict" => VerificationStatus::EvidenceConflict,
+                    "not_applicable" => VerificationStatus::NotApplicable,
+                    "not_verifiable" => VerificationStatus::NotVerifiable,
+                    _ => VerificationStatus::NotEvaluated,
+                };
+                (row.geometry_id, status)
+            })
+            .collect();
+        for prediction in &mut self.ai.predictions {
+            if let Some((_, status)) = self.ai.verification_statuses.iter().find(|(gid, _)| *gid == prediction.entity.geometry_id.unwrap_or(u64::MAX)) {
+                prediction.verification_status = *status;
+            }
+        }
+        self.ai.history.push(AiSnapshot {
+            sequence: self.ai.history.len() + 1,
+            mode,
+            conditions: self.ai.conditions_summary(),
+            weights_version,
+            elapsed_ms: self.ai.last_elapsed_ms,
+            geometry_count: self.ai.results.len(),
+            face_count: face_total,
+            parts: self
+                .ai
+                .results
+                .iter()
+                .filter_map(|r| r.part.as_ref().map(|p| (r.geometry_id.0, p.label_zh.clone(), p.probability)))
+                .collect(),
+        });
+        if self.ai.history.len() > 8 {
+            self.ai.history.remove(0);
+        }
+        self.ai.status = format!(
+            "AI 评估完成（{}）：{} 个几何 / {} 个面 / {} ms{}。模型 process-gnn，面级准确率 0.4367、macro-F1 0.2826，仅作基线参考",
+            mode.label(),
+            self.ai.results.len(),
+            face_total,
+            self.ai.last_elapsed_ms,
+            dfm_note
+        );
+        let status = self.ai.status.clone();
+        self.log(status);
+        self.ai_rebuild_overlay();
+        self.ai.show_window = true;
+    }
+
+    /// 执行一次完整 AI 评估：按分析模式与范围对已放置精确几何提取工艺图并用路由选定的模型推理。
     pub fn ai_run_evaluation(&mut self) {
         let started = std::time::Instant::now();
+        if let Some(task) = self.ai.background.as_ref() {
+            if task.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                self.ai.background = None;
+            } else {
+                self.ai.status = format!("{} 后台任务运行中，请等待完成或取消", task.mode.label());
+                return;
+            }
+        }
         if !self.ai_refresh_model_state() {
             let message = self.ai.model_message.clone();
             self.ai.status = message.clone();
@@ -815,16 +1202,21 @@ impl crate::MyCadApp {
             return;
         }
         let context_signature = self.ai.context_signature();
-        // 模式四：复用已有结果（制造条件未变化时直接复用，不重复推理，也不重复 DFM 分析）。
+        let input_signature = AiState::input_signature(&self.ir_exact_bundle);
+        let weights_version = self.ai_weights_version();
+        // 模式四：复用已有结果；必须核对制造条件、输入几何版本与权重版本。
         if self.ai.mode == AiMode::Reuse
             && !self.ai.results.is_empty()
             && self.ai.last_context == context_signature
+            && self.ai.last_input_signature == input_signature
+            && self.ai.last_weights_version == weights_version
         {
             let faces: usize = self.ai.results.iter().map(|r| r.face_count).sum();
             self.ai.status = format!(
-                "复用已有 AI 结果：{} 个几何 / {} 个面（制造条件未变化；DFM 已有 {} 个几何结果）",
+                "复用已有 AI 结果：{} 个几何 / {} 个面（条件、输入几何与权重版本 {} 一致；DFM 已有 {} 个几何结果）",
                 self.ai.results.len(),
                 faces,
+                weights_version,
                 self.dfm.results.len()
             );
             let status = self.ai.status.clone();
@@ -850,13 +1242,22 @@ impl crate::MyCadApp {
                 }
             },
         };
-        // 模式二：AI 与 DFM 并行分析。先运行确定性 DFM，再运行 AI，结果分别保留。
-        let mut dfm_note = String::new();
+        // 模式二：AI 与 DFM 在两个独立后台线程真实并行执行。
         if self.ai.mode == AiMode::Parallel {
-            self.dfm_run_analysis();
-            dfm_note = format!("；DFM：{}", self.dfm.status);
+            self.ai_start_parallel_background(document, scope_geometry, context_signature);
+            self.ai.status = "AI 与 DFM 并行后台任务已启动（两个独立工作线程）…".into();
+            let status = self.ai.status.clone();
+            self.log(status);
+            return;
         }
-        let (results, notes) = {
+        // 模式一：纯 AI 预测，禁止自动运行任何 DFM 规则。
+        let mut dfm_note = String::new();
+        if self.ai.mode == AiMode::CrossValidate && !self.ai.results.is_empty() && self.ai.enable_dfm_cross_check {
+            // 按需交叉验证只在已有 AI 预测且用户开启时触发确定性 DFM。
+            self.dfm_run_analysis();
+            dfm_note = format!("；DFM 确定性验证：{}", self.dfm.status);
+        }
+        let (results, predictions, notes) = {
             let runtime = self.ai.runtime.as_ref().expect("runtime initialized");
             evaluate_document(
                 &document,
@@ -869,54 +1270,18 @@ impl crate::MyCadApp {
                 &context_signature,
             )
         };
-        // 模式三：按需交叉验证。AI 给出面级预测后，在 DFM 具备对应能力时调用确定性规则验证。
-        if self.ai.mode == AiMode::CrossValidate && !results.is_empty() && self.ai.enable_dfm_cross_check {
+        // 模式三：AI 后按需 DFM 交叉验证（首次评估时基于刚产生的 AI 结果触发）。
+        if self.ai.mode == AiMode::CrossValidate
+            && !results.is_empty()
+            && self.ai.enable_dfm_cross_check
+            && dfm_note.is_empty()
+        {
             self.dfm_run_analysis();
             dfm_note = format!("；DFM 确定性验证：{}", self.dfm.status);
         }
-        let face_total: usize = results.iter().map(|r| r.face_count).sum();
-        self.ai.results = results;
-        self.ai.notes = notes;
-        self.ai.selected_face = None;
-        self.ai.last_signature = self
-            .ai
-            .results
-            .iter()
-            .map(|r| r.signature.clone())
-            .collect::<Vec<_>>()
-            .join("|");
-        self.ai.last_context = context_signature;
-        self.ai.last_elapsed_ms = started.elapsed().as_millis();
-        self.ai.history.push(AiSnapshot {
-            sequence: self.ai.history.len() + 1,
-            mode: self.ai.mode,
-            conditions: self.ai.conditions_summary(),
-            weights_version: "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e".into(),
-            elapsed_ms: self.ai.last_elapsed_ms,
-            geometry_count: self.ai.results.len(),
-            face_count: face_total,
-            parts: self
-                .ai
-                .results
-                .iter()
-                .filter_map(|r| r.part.as_ref().map(|p| (r.geometry_id.0, p.label_zh.clone(), p.probability)))
-                .collect(),
-        });
-        if self.ai.history.len() > 8 {
-            self.ai.history.remove(0);
-        }
-        self.ai.status = format!(
-            "AI 评估完成（{}）：{} 个几何 / {} 个面 / {} ms{}。模型 process-gnn，面级准确率 0.4367、macro-F1 0.2826，仅作基线参考",
-            self.ai.mode.label(),
-            self.ai.results.len(),
-            face_total,
-            self.ai.last_elapsed_ms,
-            dfm_note
+        self.ai_apply_completed_evaluation(
+            results, predictions, notes, dfm_note, self.ai.mode, &context_signature, started.elapsed().as_millis(),
         );
-        let status = self.ai.status.clone();
-        self.log(status);
-        self.ai_rebuild_overlay();
-        self.ai.show_window = true;
     }
 
     /// 按当前面级结果重建 AI 三角面着色（与 DFM 着色互相独立，AI 着色开启时优先显示）。
@@ -1122,6 +1487,22 @@ impl crate::MyCadApp {
             }))
             .collect();
         let active_process = aag_rs::manufacturing::process_from_dfm(self.dfm.process.as_str());
+        let unified_predictions: Vec<serde_json::Value> = self
+            .ai
+            .predictions
+            .iter()
+            .map(|prediction| prediction.unified_record())
+            .collect();
+        let verification_statuses: Vec<serde_json::Value> = self
+            .ai
+            .verification_statuses
+            .iter()
+            .map(|(geometry_id, status)| serde_json::json!({
+                "geometry_id": geometry_id,
+                "status": status.key(),
+                "status_label": status.label_zh(),
+            }))
+            .collect();
         serde_json::json!({
             "schema": "drafton.ai.evaluation.v1",
             "task": "manufacturing_process",
@@ -1134,8 +1515,11 @@ impl crate::MyCadApp {
                 "scope": match self.ai.scope { AiScope::All => "all", AiScope::Selected => "selected" },
                 "conditions": self.ai.conditions_json(),
                 "context_signature": self.ai.context_signature(),
+                "input_signature": self.ai.last_input_signature,
+                "weights_version": self.ai.last_weights_version,
                 "status": self.ai.status,
                 "elapsed_ms": self.ai.last_elapsed_ms,
+                "background_running": self.ai.background.is_some(),
             },
             "summary": {
                 "geometry_count": self.ai.results.len(),
@@ -1152,6 +1536,8 @@ impl crate::MyCadApp {
             },
             "notes": self.ai.notes,
             "geometries": geometries,
+            "predictions": unified_predictions,
+            "verification_statuses": verification_statuses,
             "cross_validation": cross_validation,
             "history": history,
             "unevaluated": unevaluated,
@@ -1376,6 +1762,20 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                 }
                 if crate::ribbon_button(ui, "⚙\n评估设置", "分析模式、范围、制造条件、模型选择与预测开关") {
                     self.ai.show_settings = true;
+                }
+                if crate::ribbon_button(ui, "◈\n模型管理", "查看 ModelRegistry 中每个模型的实际状态、权重版本与适用范围") {
+                    self.ai.show_settings = true;
+                }
+                if crate::ribbon_button(ui, "自动工艺候选", "根据当前几何与 DFM 确定性候选判断推荐制造工艺（非 AI 预测）") {
+                    self.ai_apply_process_candidate();
+                }
+                if let Some(task) = self.ai.background.as_ref() {
+                    ui.label(format!("后台任务：{} 运行中", task.mode.label()));
+                } else {
+                    ui.label(format!("任务状态：{}", self.ai.mode.label()));
+                }
+                if crate::ribbon_button_state(ui, "取消任务", "取消正在运行的后台 AI/DFM 评估任务", self.ai.background.is_some()) {
+                    self.ai_cancel_background();
                 }
             });
         });
@@ -2249,5 +2649,48 @@ mod tests {
             true,
         );
         assert_eq!(key, "not_verifiable");
+    }
+
+    #[test]
+    fn four_modes_keep_distinct_contracts() {
+        assert_eq!(AiMode::ALL.len(), 4);
+        assert!(AiMode::PureAi.description().contains("不运行 DFM"));
+        assert!(AiMode::Parallel.description().contains("分别运行 DFM 与 AI"));
+        assert!(AiMode::CrossValidate.description().contains("调用确定性规则验证"));
+        assert!(AiMode::Reuse.description().contains("制造条件变化时 AI 重新评估"));
+    }
+
+    #[test]
+    fn input_signature_tracks_geometry_version() {
+        let mut bundle = crate::exact_geometry::ExactGeometryBundle::default();
+        let first = AiState::input_signature(&bundle);
+        bundle.entries.insert(
+            cad_ir::GeometryId(1),
+            crate::exact_geometry::ExactGeometryEntry {
+                geometry_id: cad_ir::GeometryId(1),
+                source: crate::exact_geometry::ExactGeometrySource::CadIrBrepPayload,
+                capabilities: Default::default(),
+                solids: Vec::new(),
+                occt_face_ids: HashMap::new(),
+                occt_edge_ids: HashMap::new(),
+                unit_scale_to_mm: None,
+                geometry_quality: "exact_solid".into(),
+            },
+        );
+        let second = AiState::input_signature(&bundle);
+        assert_ne!(first, second, "geometry version change must invalidate result reuse");
+    }
+
+    #[test]
+    fn background_cancel_token_is_propagated() {
+        let task = AiBackgroundTask {
+            mode: AiMode::Parallel,
+            cancel: Arc::new(AtomicBool::new(false)),
+            receiver: None,
+            started: std::time::Instant::now(),
+        };
+        assert!(!task.cancel.load(std::sync::atomic::Ordering::SeqCst));
+        task.cancel();
+        assert!(task.cancel.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

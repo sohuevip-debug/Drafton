@@ -8625,6 +8625,7 @@ impl eframe::App for MyCadApp {
         }
         self.was_in_drawing = drawing_active;
         self.poll_step_load(ui.ctx());
+        self.poll_ai_background(ui.ctx());
         self.poll_feature_recognition(ui.ctx());
         self.poll_aag_recognition(ui.ctx());
         self.poll_drawing_job(ui.ctx());

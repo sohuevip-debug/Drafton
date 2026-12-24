@@ -1339,9 +1339,48 @@ fn ok_color(value: bool) -> [f32; 3] {
 /// Triangle → cad-IR face id mapping for one viewport model.
 /// Uses the Hybrid source-mesh `triangle_face_map` when the viewport mesh comes from
 /// the source mesh, otherwise maps OCCT TShape face ids back through `occt_face_ids`.
+/// 轻量精确几何放置信息：仅保留三角面映射所需的身份表与标志，
+/// 不克隆 OCCT 实体（克隆 `Solid` 会破坏 TShape ID 身份）。可供后台线程安全共享。
+#[derive(Clone, Debug)]
+pub struct DfmExactPlacement {
+    pub geometry_id: cad_ir::GeometryId,
+    pub viewport_uses_occt_face_ids: bool,
+    pub viewport_uses_source_mesh: bool,
+    pub unit_scale_to_mm: Option<f64>,
+    pub occt_face_ids: HashMap<IrTopologyId, u64>,
+}
+
+impl DfmExactPlacement {
+    pub fn from_consumed(exact: &cad_ir_consumer::ConsumedExactGeometry) -> Self {
+        Self {
+            geometry_id: exact.geometry_id,
+            viewport_uses_occt_face_ids: exact.viewport_uses_occt_face_ids,
+            viewport_uses_source_mesh: exact.viewport_uses_source_mesh,
+            unit_scale_to_mm: exact.unit_scale_to_mm,
+            occt_face_ids: exact.occt_face_ids.clone(),
+        }
+    }
+
+    pub fn source_face_from_occt(&self, id: u64) -> Option<IrTopologyId> {
+        let mut candidates = self.occt_face_ids.iter().filter_map(|(source, target)| (*target == id).then_some(*source));
+        let first = candidates.next()?;
+        candidates.next().is_none().then_some(first)
+    }
+}
+
 pub fn triangle_cad_face_ids(
     document: Option<&cad_ir::Document>,
     exact: Option<&cad_ir_consumer::ConsumedExactGeometry>,
+    mesh: &Mesh,
+    geometry_id: cad_ir::GeometryId,
+) -> Vec<Option<u64>> {
+    let placement = exact.map(DfmExactPlacement::from_consumed);
+    triangle_cad_face_ids_with_placement(document, placement.as_ref(), mesh, geometry_id)
+}
+
+pub fn triangle_cad_face_ids_with_placement(
+    document: Option<&cad_ir::Document>,
+    exact: Option<&DfmExactPlacement>,
     mesh: &Mesh,
     geometry_id: cad_ir::GeometryId,
 ) -> Vec<Option<u64>> {
@@ -1407,7 +1446,7 @@ pub fn model_indices_for_refs(
 /// Host data required to analyse every placed geometry of one cad-IR document.
 pub struct DfmAnalysisRequest<'a> {
     pub document: &'a cad_ir::Document,
-    pub exact_geometries: &'a [cad_ir_consumer::ConsumedExactGeometry],
+    pub exact_geometries: &'a [DfmExactPlacement],
     pub solids_by_geometry: &'a HashMap<cad_ir::GeometryId, Vec<Solid>>,
     pub model_refs: &'a [cad_ir_consumer::ConsumedModelRef],
     pub meshes: &'a [Mesh],
@@ -1423,6 +1462,56 @@ pub struct DfmRunOutcome {
     pub results: Vec<DfmGeometryResult>,
     pub notes: Vec<String>,
     pub elapsed_ms: u128,
+}
+
+/// 后台并行 DFM 分析所需的拥有型输入（不克隆 OCCT 实体，保留身份表）。
+pub struct DfmBackgroundInputs {
+    document: std::sync::Arc<cad_ir::Document>,
+    exact_geometries: Vec<DfmExactPlacement>,
+    model_refs: Vec<cad_ir_consumer::ConsumedModelRef>,
+    meshes: Vec<Mesh>,
+    features_by_geometry: HashMap<cad_ir::GeometryId, Vec<ManufacturingFeature>>,
+    context: AnalysisContext,
+    cache: Vec<DfmGeometryResult>,
+    exact_bundle: crate::exact_geometry::ExactGeometryBundle,
+}
+
+impl crate::MyCadApp {
+    pub fn prepare_dfm_background_inputs(&self) -> Result<DfmBackgroundInputs, String> {
+        let document = self.ir_document.clone().ok_or_else(|| "缺少 CAD-IR 文档".to_string())?;
+        let context = self.dfm.build_context()?;
+        let mut features_by_geometry: HashMap<cad_ir::GeometryId, Vec<ManufacturingFeature>> = HashMap::new();
+        for item in &self.feature_results {
+            if let Some(geometry_id) = item.geometry_id {
+                features_by_geometry.entry(geometry_id).or_insert_with(|| self.dfm_features_for(geometry_id));
+            }
+        }
+        Ok(DfmBackgroundInputs {
+            document,
+            exact_geometries: self.ir_exact_geometries.iter().map(DfmExactPlacement::from_consumed).collect(),
+            model_refs: self.ir_model_refs.clone(),
+            meshes: self.meshes.clone(),
+            features_by_geometry,
+            context,
+            cache: self.dfm.results.clone(),
+            exact_bundle: self.ir_exact_bundle.clone(),
+        })
+    }
+}
+
+pub fn execute_dfm_background(inputs: &DfmBackgroundInputs) -> DfmRunOutcome {
+    let request = DfmAnalysisRequest {
+        document: &inputs.document,
+        exact_geometries: &inputs.exact_geometries,
+        solids_by_geometry: &inputs.exact_bundle.solids_by_geometry,
+        model_refs: &inputs.model_refs,
+        meshes: &inputs.meshes,
+        features_by_geometry: &inputs.features_by_geometry,
+        context: &inputs.context,
+        cache: &inputs.cache,
+        exact_bundle: &inputs.exact_bundle,
+    };
+    run_document_analysis(&request)
 }
 
 /// Analyse every placed B-Rep / Hybrid geometry definition once. Instances that share a
@@ -1511,7 +1600,7 @@ pub fn run_document_analysis(request: &DfmAnalysisRequest<'_>) -> DfmRunOutcome 
         let mesh = request.meshes.get(first_model).cloned();
         let tri_faces = match (exact, mesh.as_ref()) {
             (Some(exact), Some(mesh)) => {
-                triangle_cad_face_ids(Some(document), Some(exact), mesh, geometry_id)
+                triangle_cad_face_ids_with_placement(Some(document), Some(exact), mesh, geometry_id)
             }
             _ => Vec::new(),
         };
@@ -1803,9 +1892,11 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
             }
         }
     }
+    let placements: Vec<DfmExactPlacement> =
+        exact_geometries.iter().map(DfmExactPlacement::from_consumed).collect();
     let request = DfmAnalysisRequest {
         document: &document,
-        exact_geometries: &exact_geometries,
+        exact_geometries: &placements,
         solids_by_geometry: &solids_by_geometry,
         model_refs: &model_refs,
         meshes: &meshes,
@@ -1966,9 +2057,11 @@ impl crate::MyCadApp {
             }
         }
         let cache = self.dfm.results.clone();
+        let placements: Vec<DfmExactPlacement> =
+            self.ir_exact_geometries.iter().map(DfmExactPlacement::from_consumed).collect();
         let request = DfmAnalysisRequest {
             document: &document,
-            exact_geometries: &self.ir_exact_geometries,
+            exact_geometries: &placements,
             solids_by_geometry: &self.ir_solids_by_geometry,
             model_refs: &self.ir_model_refs,
             meshes: &self.meshes,
@@ -2003,7 +2096,7 @@ impl crate::MyCadApp {
     }
 
     /// Clear only the highlight sets produced by DFM selection.
-    fn dfm_clear_selection_highlight(&mut self) {
+    pub fn dfm_clear_selection_highlight(&mut self) {
         let mut changed: Vec<usize> = Vec::new();
         changed.extend(self.feature_highlight_triangles.keys().copied());
         changed.extend(self.feature_highlight_edge_ids.keys().map(|(index, _)| *index));
