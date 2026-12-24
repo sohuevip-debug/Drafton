@@ -118,10 +118,10 @@ TASK-19 / TASK-22 / TASK-23（BenDFM 全量数据集获取后训练与 Rust Pred
 
 | 任务编号 | 实际修改 | 测试结果 | Commit |
 |---|---|---|---|
-| TASK-28 | 新增 `AAG-rs/train/process_gnn/ablation.py`：8 组语义输入消融（面曲面/法向、位置/面积、边凹凸/曲线、图拓扑） | 11 组同一划分同种子实验全部完成；`ablation-report.json` | 待提交 |
-| TASK-29 | 对比 edge-conditioned GraphSAGE、GAT、AAGNet-like 门控残差、UV-Net-like 局部 patch 四种编码器 | 无编码器在 Accuracy 与 Macro-F1 上同时显著超过基线，保留生产结构 | 待提交 |
-| TASK-30 | 温度缩放、置信度拒绝曲线、标准化 L2 OOD 分数实验 | 拒绝与 OOD 区分度不足，生产 `AiPrediction.confidence` 保持 None | 待提交 |
-| TASK-31 | 输出 11 组完整指标（Precision/Recall、Macro/Weighted-F1、逐类准确率、混淆矩阵、ECE、Brier、推理耗时、参数量） | 75%/65% 目标未达，误分类根因指向合成数据标签，见 B-03 | 待提交 |
+| TASK-28 | 新增 `AAG-rs/train/process_gnn/ablation.py`：8 组语义输入消融（面曲面/法向、位置/面积、边凹凸/曲线、图拓扑） | 11 组同一划分同种子实验全部完成；`ablation-report.json` | 42a00ca |
+| TASK-29 | 对比 edge-conditioned GraphSAGE、GAT、AAGNet-like 门控残差、UV-Net-like 局部 patch 四种编码器 | 无编码器在 Accuracy 与 Macro-F1 上同时显著超过基线，保留生产结构 | 42a00ca |
+| TASK-30 | 温度缩放、置信度拒绝曲线、标准化 L2 OOD 分数实验 | 拒绝与 OOD 区分度不足，生产 `AiPrediction.confidence` 保持 None | 42a00ca |
+| TASK-31 | 输出 11 组完整指标（Precision/Recall、Macro/Weighted-F1、逐类准确率、混淆矩阵、ECE、Brier、推理耗时、参数量） | 75%/65% 目标未达，误分类根因指向合成数据标签，见 B-03 | 42a00ca |
 | TASK-44/46 | `ai_pick` 反向同步结构树与三维视口；结果窗口新增独立“历史记录”视图；修正过时状态文案 | `ai::tests` 7/7 通过；`cargo check --bin drafton` 通过 | 2d8f54f |
 | TASK-54 | 逐条诊断 7 项基线参照测试失败根因并写入 B-05；确认 CI 仅做 rustfmt 语法解析 | 未删除或放宽任何测试 | 2d8f54f |
 
