@@ -122,6 +122,7 @@ pub enum AiViewMode {
     Summary,
     Faces,
     Compare,
+    History,
 }
 
 /// 分析模式（6.2）：纯 AI / AI+DFM 并行 / 按需交叉验证 / 复用已有结果。
@@ -1795,7 +1796,41 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
 
     fn ai_pick(&mut self, geometry_id: cad_ir::GeometryId, face_id: u64) {
         self.ai.selected_face = Some((geometry_id, face_id));
-        self.status = format!("AI 选中 Face {}（几何 {}）", face_id, geometry_id.0);
+        // 反向同步结构树与三维视口选择：仅按真实面映射定位，不做猜测性选面。
+        let mut viewport_synced = false;
+        if let Some(result) = self.ai.results.iter().find(|r| r.geometry_id == geometry_id) {
+            if let Some(&model_index) = result.model_indices.first() {
+                self.selected_model = Some(model_index);
+                if let Some(mesh) = self.meshes.get(model_index) {
+                    let exact = self.ir_exact_geometries.iter().find(|exact| {
+                        exact.geometry_id == geometry_id
+                            && exact.viewport_model_index == Some(model_index)
+                    });
+                    let tri_faces = triangle_cad_face_ids(
+                        self.ir_document.as_deref(),
+                        exact,
+                        mesh,
+                        geometry_id,
+                    );
+                    for (tri, cad) in tri_faces.iter().enumerate() {
+                        if *cad == Some(face_id) {
+                            if let Some(viewport_face) = mesh.face_ids.get(tri).copied() {
+                                self.selected_face = Some(viewport_face);
+                                viewport_synced = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                self.ai.last_pick = (self.selected_model, self.selected_face);
+            }
+        }
+        self.status = format!(
+            "AI 选中 Face {}（几何 {}，已同步结构树{}）",
+            face_id,
+            geometry_id.0,
+            if viewport_synced { "与三维视口" } else { "" }
+        );
     }
 
     // ----- 第七阶段：AI 评估预测 Ribbon --------------------------------------
@@ -1931,6 +1966,15 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                     has_results || has_dfm,
                 ) {
                     self.ai.view_mode = AiViewMode::Compare;
+                    self.ai.show_window = true;
+                }
+                if crate::ribbon_button_state(
+                    ui,
+                    if self.ai.view_mode == AiViewMode::History { "✓\n历史记录" } else { " \n历史记录" },
+                    "查看历次 AI 评估快照（不同制造条件 / 模型版本并列展示，不做无条件排名）",
+                    !self.ai.history.is_empty(),
+                ) {
+                    self.ai.view_mode = AiViewMode::History;
                     self.ai.show_window = true;
                 }
                 if crate::ribbon_button_state(ui, " \n清除高亮", "清除 AI 着色与面选择", has_results || color_on) {
@@ -2442,7 +2486,9 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                     ui.label(egui::RichText::new(&self.ai.report_status).size(11.0).weak());
                 }
                 ui.separator();
-                if self.ai.results.is_empty() && self.ai.view_mode != AiViewMode::Compare {
+                if self.ai.results.is_empty()
+                    && matches!(self.ai.view_mode, AiViewMode::Summary | AiViewMode::Faces)
+                {
                     ui.label("尚无结果：请先加载模型（“导入”路线，需 CAD-IR 精确 B-Rep），再点击“开始评估”。");
                     return;
                 }
@@ -2456,11 +2502,14 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                     if ui.selectable_label(self.ai.view_mode == AiViewMode::Compare, "结果对比").clicked() {
                         self.ai.view_mode = AiViewMode::Compare;
                     }
+                    if ui.selectable_label(self.ai.view_mode == AiViewMode::History, "历史记录").clicked() {
+                        self.ai.view_mode = AiViewMode::History;
+                    }
                 });
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                     if self.ai.view_mode == AiViewMode::Compare {
                         ui.strong("结果对比（AI 预测 vs DFM 确定性结果）");
-                        ui.label(egui::RichText::new("AI 预测与 DFM 规则结果分别保留，AI 不覆盖确定性几何结论；状态取自 6.4 的七种状态。").size(11.0).weak());
+                        ui.label(egui::RichText::new("AI 预测与 DFM 规则结果分别保留，AI 不覆盖确定性几何结论；状态基于同一制造命题的证据对照（证据支持/冲突/不可验证/不适用）。").size(11.0).weak());
                         if comparison.is_empty() {
                             ui.label("尚无 AI 或 DFM 评估结果，请先执行评估/分析。");
                         } else {
@@ -2488,7 +2537,7 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                                 }
                             });
                         }
-                        ui.separator();
+                    } else if self.ai.view_mode == AiViewMode::History {
                         ui.strong("历次评估快照（不同制造条件 / 模型版本对比）");
                         if history.is_empty() {
                             ui.label("尚无评估快照。");

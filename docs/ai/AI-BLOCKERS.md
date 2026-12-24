@@ -28,16 +28,19 @@
 
 ## B-05：Workspace 既有格式债务与 7 项参照测试失败（TASK-54）
 
-- `cargo fmt --all -- --check`：7380 处格式差异，遍布既有 `src/main.rs`、`AAG-rs/src` 等未按 rustfmt 维护的代码；一次性重排会覆盖大量无关功能提交，因此未在本轮执行全局 `cargo fmt --all`。
-- `cargo test --workspace --offline`：172 passed / 7 failed；7 项均为既有参照测试失败：
-  - `step_upstream::tests::step_frustum_preserves_original_conic_face`
-  - `step_upstream::tests::step_sphere_preserves_original_poles_without_fabricating_edges`
-  - `step_upstream::tests::step_torus_preserves_original_periodic_boundary`
-  - `topology::brep_aag::tests::checked_build_accepts_explicit_missing_uv_without_accepting_dangling_coedges`
-  - `topology::brep_aag::tests::invalid_shell_isolated_by_faulty_edges_not_entire_shell`
-  - `topology::brep_aag::tests::isolated_aag_excludes_invalid_loop_face_and_preserves_source_indices`
-  - `machining::legacy_quiddity::tests::raw_topology_report_survives_unconvertible_brep`
-- 失败均与新增 AI/DFM 精确几何、路由、交叉验证和资产检查无关；未删除或放宽任何测试。该 7 项会影响 CI 中 `cargo test --locked --release --workspace --lib --bins --no-fail-fast` 的通过状态，需后续单独排查 STEP 身份见证与拓扑隔离基线。
+- `cargo fmt --all -- --check`：7380 处格式差异，遍布既有 `src/main.rs`、`AAG-rs/src` 等未按 rustfmt 维护的代码；一次性重排会覆盖大量无关功能提交，因此未在本轮执行全局 `cargo fmt --all`。CI `windows-build.yml` 仅以 `rustfmt --edition 2024 --emit stdout` 做语法解析，不执行 `cargo fmt --check`，故格式债务不阻塞 CI。
+- `cargo test --workspace --offline`：172 passed / 7 failed；7 项均为基线 `2715a85` 既有参照测试失败（相关源码自基线未改动），按根因分三组：
+  1. STEP 身份见证与上游 `cadrum`/`quiddity` 行为差异（3 项）：
+     - `step_upstream::tests::step_sphere_preserves_original_poles_without_fabricating_edges`：`no independently aligned Haecceity STEP body: physical STEP edge count mismatch: native=3, original=0, certified native pole edges=2`。
+     - `step_upstream::tests::step_torus_preserves_original_periodic_boundary`：`OCCT identity reference: ambiguous geometry identity match`。
+     - `step_upstream::tests::step_frustum_preserves_original_conic_face`：`Drafton published extra Quiddity records`。
+  2. `BRepAag` 严格校验/隔离策略较参照夹具编写时收紧（3 项）：
+     - `topology::brep_aag::tests::checked_build_accepts_explicit_missing_uv_without_accepting_dangling_coedges`：`assert!(brep.validate().is_err())` 失败；当前契约允许显式缺失 UV，由 `BrepAag::build()` 拦截悬空 pcurve 与重复 coedge（后两项断言仍通过）。
+     - `topology::brep_aag::tests::invalid_shell_isolated_by_faulty_edges_not_entire_shell`：`all 5 faces are implicated by 1 strict topology errors`；`shell_local_fault_faces` 现将所有方向冲突边涉及面也隔离，测试夹具的 Face 4/5 存在同向 coedge，与保留期望冲突。
+     - `topology::brep_aag::tests::isolated_aag_excludes_invalid_loop_face_and_preserves_source_indices`：`!graph.nodes().contains_key(&TopologyId(1))` 失败，Loop 50 的失效引用未被判定为隔离依据。
+  3. 参照夹具前置路径变化（1 项）：
+     - `machining::legacy_quiddity::tests::raw_topology_report_survives_unconvertible_brep`：构造不可转换 B-Rep 时更早触发 `B-Rep has no usable Face/Edge topology`，未能进入原始报告路径。
+- 失败均与新增 AI/DFM 精确几何、路由、交叉验证和资产检查无关；未删除或放宽任何测试、未放宽几何验证条件。该 7 项会影响 CI 中 `cargo test --locked --release --workspace --lib --bins --no-fail-fast` 的通过状态，需后续单独排查 STEP 身份见证与拓扑隔离基线（可能需对齐上游 `cadrum`/`quiddity` 版本或重写参照夹具，不得削弱严格校验）。
 
 ## B-06：远端 GitHub Actions 未触发（TASK-55）
 
