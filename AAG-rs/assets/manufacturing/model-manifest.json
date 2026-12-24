@@ -1,0 +1,78 @@
+{
+  "schema": "drafton.manufacturing.model-manifest.v1",
+  "updated": "2026-12-24",
+  "model_root": "AAG-rs/assets",
+  "offline_runtime": true,
+  "production_requires_python": false,
+  "models": [
+    {
+      "id": "process-gnn",
+      "version": "0.1.0",
+      "weights_version": "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e",
+      "file": "process_gnn/weights.safetensors",
+      "format": "safetensors",
+      "size_bytes": 195476,
+      "sha1": "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e",
+      "sha256": "67287657ff839314087bceb643cab9fedeb49af90f36e1fa7f785e4e5f2bbe52",
+      "tasks": ["manufacturing_process"],
+      "applicable_processes": ["cnc_machining"],
+      "source_license": "Apache-2.0 (synthetic dataset generator)",
+      "validated": true,
+      "validation": {
+        "test_parts": 48,
+        "test_faces": 1312,
+        "accuracy": 0.4367378048780488,
+        "macro_f1": 0.28258584039536255,
+        "majority_class_baseline": 0.399,
+        "calibrated_confidence": false,
+        "target": "accuracy >= 0.75, macro_f1 >= 0.65",
+        "target_met": false
+      },
+      "training_record": "train/process_gnn/TRAINING-RECORD.json"
+    },
+    {
+      "id": "bendfm-feasibility",
+      "status": "blocked",
+      "gap": "DatasetUnavailable + WeightsUnavailable + PredictorUnavailable",
+      "reason": "Zenodo 18622958 data.tar.gz 3,136,811,782 bytes at ~25 KB/s; no public pretrained weights; original UV-Net requires PyTorch Lightning/sklearn/DGL-free graph dataset from the full archive"
+    },
+    {
+      "id": "bendfm-tool-collision",
+      "status": "blocked",
+      "gap": "DatasetUnavailable + WeightsUnavailable + PredictorUnavailable",
+      "label_key": "y_tool_collision",
+      "reason": "Same full dataset and weight deficit as bendfm-feasibility"
+    },
+    {
+      "id": "bendfm-unfold-overlap",
+      "status": "blocked",
+      "gap": "DatasetUnavailable + WeightsUnavailable + PredictorUnavailable",
+      "label_key": "y_unfolding_collision",
+      "reason": "Same full dataset and weight deficit as bendfm-feasibility"
+    },
+    {
+      "id": "virl-cnc-time",
+      "status": "blocked",
+      "gap": "TaskHeadNotTrained",
+      "reason": "Upstream VIRL repository publishes no task-head weights or manufacturing simulation labels"
+    },
+    {
+      "id": "virl-additive-time",
+      "status": "blocked",
+      "gap": "TaskHeadNotTrained",
+      "reason": "Same upstream task-head deficit"
+    },
+    {
+      "id": "virl-residual-stress",
+      "status": "blocked",
+      "gap": "TaskHeadNotTrained",
+      "reason": "Same upstream task-head deficit"
+    },
+    {
+      "id": "virl-recoat-collision",
+      "status": "blocked",
+      "gap": "TaskHeadNotTrained",
+      "reason": "Same upstream task-head deficit"
+    }
+  ]
+}

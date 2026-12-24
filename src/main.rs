@@ -786,6 +786,11 @@ fn main() -> eframe::Result<()> {
         if let Err(error) = result { eprintln!("{error}"); std::process::exit(1); }
         return Ok(());
     }
+    if args.get(1).is_some_and(|v| v == "--ai-model-check") {
+        let result = ai::run_model_check_cli(&args);
+        if let Err(error) = result { eprintln!("{error}"); std::process::exit(1); }
+        return Ok(());
+    }
     std::panic::set_hook(Box::new(|panic| {
         let location = panic.location()
             .map(|value| format!("{}:{}:{}", value.file(), value.line(), value.column()))

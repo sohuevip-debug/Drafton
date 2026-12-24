@@ -1,0 +1,55 @@
+{
+  "schema": "drafton.manufacturing.training-record.v1",
+  "model_id": "process-gnn",
+  "protocol": "process-gnn-rust-v1",
+  "updated": "2026-12-24",
+  "dataset": {
+    "name": "synthetic generator from mah95/Deep-Transfer-Learning-with-Graph-Neural-Networks-for-the-Selection-of-Manufacturing-Processes",
+    "license": "Apache-2.0",
+    "version": "newly generated via upstream generator with OCP compatibility shim (NOT the original paper dataset)",
+    "checksum_note": "No upstream checksum published; generated locally and pinned through weights SHA-1/SHA-256 and metrics.json",
+    "samples_total": 320,
+    "samples_skipped": 0,
+    "face_attr_dim": 10,
+    "edge_attr_dim": 16,
+    "classes": [
+      "rough_turning", "rough_milling", "drilling", "finish_turning", "finish_milling",
+      "drilling_reaming", "turning_grinding", "milling_grinding", "drilling_grinding"
+    ]
+  },
+  "split": { "train": 224, "val": 48, "test": 48 },
+  "seed": 42,
+  "network": {
+    "type": "edge-conditioned GraphSAGE",
+    "hidden": 64,
+    "layers": 2,
+    "dropout_in": 0.1,
+    "dropout_block": 0.15,
+    "optimizer": "Adam",
+    "lr": 0.003,
+    "weight_decay": 0.001,
+    "scheduler": "CosineAnnealingLR",
+    "epochs": 160,
+    "batch": 16
+  },
+  "normalization": "per-split z-score standardization of face_attr and edge_attr using training split mean/std stored in weights.safetensors",
+  "label_mapping": "upstream label id 1..9 -> class index 0..8 (class_keys() in AAG-rs/src/manufacturing/process_gnn.rs)",
+  "training_command": "python AAG-rs/train/process_gnn.py --data_dir <generated_data_dir> --epochs 160 --batch 16 --lr 0.003 --seed 42 --fixture AAG-rs/tests/fixtures",
+  "weights": {
+    "file": "AAG-rs/assets/process_gnn/weights.safetensors",
+    "size_bytes": 195476,
+    "sha1": "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e",
+    "sha256": "67287657ff839314087bceb643cab9fedeb49af90f36e1fa7f785e4e5f2bbe52"
+  },
+  "metrics": {
+    "train": { "faces": 6009, "accuracy": 0.9549009818605425, "macro_f1": 0.9713932218052572 },
+    "val": { "faces": 1325, "accuracy": 0.4611320754716981, "macro_f1": 0.2986868279056586 },
+    "test": { "faces": 1312, "accuracy": 0.4367378048780488, "macro_f1": 0.28258584039536255 },
+    "majority_class_baseline": 0.399,
+    "python_rust_parity": "AAG-rs/tests/process_gnn_parity.rs logits/probs max error < 5e-4",
+    "target_met": false,
+    "target_note": "目标 75% / 65% 未达到；过拟合明显（训练 0.9549 vs 测试 0.4367），仅可作为基线参考"
+  },
+  "license": "Apache-2.0 (dataset generator) + project license for trained weights",
+  "log": "AAG-rs/assets/process_gnn/metrics.json (history_tail)"
+}

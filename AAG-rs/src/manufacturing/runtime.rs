@@ -470,6 +470,7 @@ mod tests {
             format: crate::manufacturing::registry::WeightFormat::Safetensors,
             size_bytes: Some(12),
             sha1: Some(sha),
+            sha256: None,
         });
         registry.register(d.clone()).unwrap();
         let mut runtime = InferenceRuntime::new(registry);

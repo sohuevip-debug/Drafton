@@ -21,8 +21,8 @@ pub use prediction::{
     PredictionValue, VerificationStatus,
 };
 pub use registry::{
-    AvailabilityGap, ModelAvailability, ModelDescriptor, ModelRegistry, ModelStatus,
-    WeightFormat, WeightSpec,
+    manifest_path, file_sha256, AssetCheck, AvailabilityGap, ManifestEntry, ModelAvailability,
+    ModelDescriptor, ModelManifest, ModelRegistry, ModelStatus, WeightFormat, WeightSpec,
 };
 pub use router::{
     model_statuses, process_from_dfm, process_supports_task, route, RouteDecision,

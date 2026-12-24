@@ -81,6 +81,7 @@ pub fn weight_spec() -> WeightSpec {
         format: WeightFormat::Safetensors,
         size_bytes: WEIGHTS_SIZE_BYTES,
         sha1: WEIGHTS_SHA1.map(str::to_string),
+        sha256: Some("67287657ff839314087bceb643cab9fedeb49af90f36e1fa7f785e4e5f2bbe52".into()),
     }
 }
 

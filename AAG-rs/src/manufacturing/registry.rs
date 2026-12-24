@@ -6,6 +6,7 @@ use crate::manufacturing::prediction::{PredictionGranularity, PredictionTask};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +25,9 @@ pub struct WeightSpec {
     pub size_bytes: Option<u64>,
     /// 期望 SHA-1；`None` 表示尚未固定（视为不可用）。
     pub sha1: Option<String>,
+    /// 期望 SHA-256；`None` 时兼容仅登记 SHA-1 的既有权重。
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 /// 不可用原因分类。
@@ -231,20 +235,44 @@ impl ModelRegistry {
                 ),
             };
         }
-        match file_sha1(&path) {
-            Ok(actual) if actual == expected_sha1 => ModelAvailability::Available {
+        let actual_sha1 = match file_sha1(&path) {
+            Ok(actual) => actual,
+            Err(error) => {
+                return ModelAvailability::Unavailable {
+                    gap: AvailabilityGap::WeightsIntegrityMismatch,
+                    detail: format!("权重读取失败：{error}"),
+                }
+            }
+        };
+        let sha256_ok = match spec.sha256.as_deref() {
+            Some(expected_sha256) => match file_sha256(&path) {
+                Ok(actual) if actual == expected_sha256 => true,
+                Ok(actual) => {
+                    return ModelAvailability::Unavailable {
+                        gap: AvailabilityGap::WeightsIntegrityMismatch,
+                        detail: format!("权重 {} SHA-256 {actual} 与登记 {expected_sha256} 不一致", path.display()),
+                    }
+                }
+                Err(error) => {
+                    return ModelAvailability::Unavailable {
+                        gap: AvailabilityGap::WeightsIntegrityMismatch,
+                        detail: format!("权重 SHA-256 读取失败：{error}"),
+                    }
+                }
+            },
+            None => true, // 兼容仅登记 SHA-1 的既有权重
+        };
+        if sha256_ok && actual_sha1 == expected_sha1 {
+            ModelAvailability::Available {
                 weights_path: path.display().to_string(),
                 size_bytes: expected_size,
-                sha1: actual,
-            },
-            Ok(actual) => ModelAvailability::Unavailable {
+                sha1: actual_sha1,
+            }
+        } else {
+            ModelAvailability::Unavailable {
                 gap: AvailabilityGap::WeightsIntegrityMismatch,
-                detail: format!("权重 {} 摘要 {actual} 与登记 {expected_sha1} 不一致", path.display()),
-            },
-            Err(error) => ModelAvailability::Unavailable {
-                gap: AvailabilityGap::WeightsIntegrityMismatch,
-                detail: format!("权重读取失败：{error}"),
-            },
+                detail: format!("权重 {} SHA-1 {actual_sha1} 与登记 {expected_sha1} 不一致", path.display()),
+            }
         }
     }
 
@@ -271,6 +299,134 @@ pub fn file_sha1(path: &Path) -> Result<String> {
         hash.update(&buf[..n]);
     }
     Ok(format!("{:x}", hash.finalize()))
+}
+
+pub fn file_sha256(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// 模型资产清单（离线安装检查与版本管理）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelManifest {
+    pub schema: String,
+    #[serde(default)]
+    pub updated: String,
+    #[serde(default)]
+    pub offline_runtime: bool,
+    #[serde(default)]
+    pub production_requires_python: bool,
+    pub models: Vec<ManifestEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ManifestEntry {
+    pub id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub sha1: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub gap: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub training_record: Option<String>,
+}
+
+/// 资产安装检查结果：逐模型给出实际摘要、缺口与是否可离线运行。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AssetCheck {
+    pub id: String,
+    pub installed: bool,
+    pub integrity_ok: bool,
+    pub sha1: Option<String>,
+    pub sha256: Option<String>,
+    pub gap: Option<String>,
+    pub detail: String,
+}
+
+impl ModelManifest {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("读取模型清单失败：{}", path.display()))?;
+        let manifest: Self = serde_json::from_str(&text)
+            .with_context(|| format!("解析模型清单失败：{}", path.display()))?;
+        ensure!(manifest.schema == "drafton.manufacturing.model-manifest.v1", "unsupported manifest schema");
+        Ok(manifest)
+    }
+
+    /// 按清单核对已安装权重与声明缺口（不联网、不自动下载）。
+    pub fn check_installed(&self, root: &Path) -> Vec<AssetCheck> {
+        self.models.iter().map(|entry| {
+            let (Some(file), Some(expected_size)) = (entry.file.as_deref(), entry.size_bytes) else {
+                return AssetCheck {
+                    id: entry.id.clone(),
+                    installed: false,
+                    integrity_ok: false,
+                    sha1: None,
+                    sha256: None,
+                    gap: entry.gap.clone().or_else(|| entry.status.clone()),
+                    detail: entry.reason.clone().unwrap_or_else(|| "未安装权重".into()),
+                };
+            };
+            let path = root.join(file);
+            let Ok(meta) = std::fs::metadata(&path) else {
+                return AssetCheck {
+                    id: entry.id.clone(),
+                    installed: false,
+                    integrity_ok: false,
+                    sha1: None,
+                    sha256: None,
+                    gap: entry.gap.clone(),
+                    detail: format!("缺少权重文件 {}", path.display()),
+                };
+            };
+            let actual_sha1 = file_sha1(&path).ok();
+            let actual_sha256 = file_sha256(&path).ok();
+            let sha1_ok = entry.sha1.as_deref().map(|expected| actual_sha1.as_deref() == Some(expected)).unwrap_or(true);
+            let sha256_ok = entry.sha256.as_deref().map(|expected| actual_sha256.as_deref() == Some(expected)).unwrap_or(true);
+            let integrity_ok = meta.len() == expected_size && sha1_ok && sha256_ok;
+            let detail = if integrity_ok {
+                format!("{} 已安装并通过完整性校验（{} 字节）", path.display(), expected_size)
+            } else {
+                format!("{} 完整性校验失败（大小 {} vs {}，SHA-1 匹配={}，SHA-256 匹配={}）",
+                    path.display(), meta.len(), expected_size, sha1_ok, sha256_ok)
+            };
+            AssetCheck {
+                id: entry.id.clone(),
+                installed: true,
+                integrity_ok,
+                sha1: actual_sha1,
+                sha256: actual_sha256,
+                gap: if integrity_ok { None } else { Some("WeightsIntegrityMismatch".into()) },
+                detail,
+            }
+        }).collect()
+    }
+}
+
+/// 默认模型清单路径：模型根目录 / manufacturing/model-manifest.json。
+pub fn manifest_path(root: &Path) -> PathBuf {
+    root.join("manufacturing").join("model-manifest.json")
 }
 
 fn descriptor(
@@ -446,22 +602,38 @@ mod tests {
             None,
             "test",
         );
-        d.weights = Some(WeightSpec { file: "w.bin".into(), format: WeightFormat::Safetensors, size_bytes: Some(6), sha1: Some(sha) });
+        d.weights = Some(WeightSpec { file: "w.bin".into(), format: WeightFormat::Safetensors, size_bytes: Some(6), sha1: Some(sha), sha256: None });
         registry.register(d.clone()).unwrap();
         assert!(matches!(registry.availability("m").unwrap(), ModelAvailability::Available { .. }));
         assert!(registry.register(d.clone()).is_err(), "duplicate id must be rejected");
 
         d.id = "bad-size".into();
-        d.weights = Some(WeightSpec { file: "w.bin".into(), format: WeightFormat::Safetensors, size_bytes: Some(7), sha1: Some("0".repeat(40)) });
+        d.weights = Some(WeightSpec { file: "w.bin".into(), format: WeightFormat::Safetensors, size_bytes: Some(7), sha1: Some("0".repeat(40)), sha256: None });
         registry.register(d.clone()).unwrap();
         let a = registry.availability("bad-size").unwrap();
         assert!(matches!(a, ModelAvailability::Unavailable { gap: AvailabilityGap::WeightsIntegrityMismatch, .. }));
 
         d.id = "missing".into();
-        d.weights = Some(WeightSpec { file: "nope.bin".into(), format: WeightFormat::Safetensors, size_bytes: Some(6), sha1: Some("0".repeat(40)) });
+        d.weights = Some(WeightSpec { file: "nope.bin".into(), format: WeightFormat::Safetensors, size_bytes: Some(6), sha1: Some("0".repeat(40)), sha256: None });
         registry.register(d).unwrap();
         let a = registry.availability("missing").unwrap();
         assert!(matches!(a, ModelAvailability::Unavailable { gap: AvailabilityGap::WeightsMissing, .. }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_verifies_sha1_and_sha256_and_reports_real_gaps() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let manifest = ModelManifest::load(&manifest_path(&assets)).unwrap();
+        let checks = manifest.check_installed(&assets);
+        assert_eq!(checks.len(), manifest.models.len());
+        let gnn = checks.iter().find(|c| c.id == "process-gnn").unwrap();
+        assert!(gnn.installed && gnn.integrity_ok, "{}", gnn.detail);
+        assert_eq!(gnn.sha1.as_deref(), Some("914d8685107c0d3be57c6b73dfe5db2d56cd8e7e"));
+        assert_eq!(gnn.sha256.as_deref(), Some("67287657ff839314087bceb643cab9fedeb49af90f36e1fa7f785e4e5f2bbe52"));
+        for check in checks.iter().filter(|c| c.id != "process-gnn") {
+            assert!(!check.installed, "{} should not be installed without real weights", check.id);
+            assert!(check.gap.is_some(), "{} must declare a real gap", check.id);
+        }
     }
 }

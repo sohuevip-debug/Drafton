@@ -849,6 +849,37 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
     Ok(())
 }
 
+/// 离线模型资产安装与完整性检查：`drafton --ai-model-check [output.json]`。
+pub fn run_model_check_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
+    if args.len() > 3 {
+        return Err("usage: drafton --ai-model-check [output.json]".into());
+    }
+    let root = resolve_model_root().ok_or_else(|| "未找到 AI 模型权重目录".to_string())?;
+    let manifest_path = aag_rs::manufacturing::manifest_path(&root);
+    let manifest = aag_rs::manufacturing::ModelManifest::load(&manifest_path)
+        .map_err(|error| format!("{error:#}"))?;
+    let checks = manifest.check_installed(&root);
+    let installed = checks.iter().filter(|c| c.installed && c.integrity_ok).count();
+    let blocked = checks.iter().filter(|c| !c.installed || !c.integrity_ok).count();
+    let report = serde_json::json!({
+        "schema": "drafton.ai.model-check.v1",
+        "manifest": manifest_path.display().to_string(),
+        "offline_runtime": manifest.offline_runtime,
+        "production_requires_python": manifest.production_requires_python,
+        "installed_valid": installed,
+        "blocked": blocked,
+        "checks": checks,
+    });
+    let text = serde_json::to_string_pretty(&report).map_err(|e| format!("序列化失败：{e}"))?;
+    if let Some(path) = args.get(2) {
+        std::fs::write(path, &text).map_err(|e| format!("写入失败：{e}"))?;
+        println!("AI_MODEL_CHECK output={} installed_valid={} blocked={}", Path::new(path).display(), installed, blocked);
+    } else {
+        println!("{text}");
+    }
+    Ok(())
+}
+
 impl crate::MyCadApp {
     pub fn ai_reset_document_state(&mut self) {
         self.ai_cancel_background();
