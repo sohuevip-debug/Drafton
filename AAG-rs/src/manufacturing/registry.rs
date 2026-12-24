@@ -42,6 +42,49 @@ pub enum AvailabilityGap {
     UpstreamHasNoNetwork,
     /// 因依赖或许可证限制被隔离。
     Isolated,
+    /// 权重文件存在但反序列化/结构校验失败。
+    InvalidWeights,
+    /// 没有已注册的 Rust Predictor 加载器。
+    PredictorUnavailable,
+    /// 输入协议不匹配（如用机加工面图喂给钣金模型）。
+    InputUnsupported,
+    /// 权重与推理器已具备，但尚未完成独立验证。
+    ValidationPending,
+}
+
+/// 面向 UI 与报告的运行时模型状态（与数据集缺口分开判断）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelStatus {
+    DatasetUnavailable,
+    WeightsUnavailable,
+    TaskHeadNotTrained,
+    PredictorUnavailable,
+    InvalidWeights,
+    InputUnsupported,
+    ValidationPending,
+    Validated,
+    Ready,
+}
+
+impl ModelStatus {
+    pub fn is_runnable(self) -> bool {
+        matches!(self, Self::Validated | Self::Ready)
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::DatasetUnavailable => "数据集不可用",
+            Self::WeightsUnavailable => "权重未安装",
+            Self::TaskHeadNotTrained => "任务头未训练",
+            Self::PredictorUnavailable => "推理器不可用",
+            Self::InvalidWeights => "权重损坏",
+            Self::InputUnsupported => "输入不适用",
+            Self::ValidationPending => "待验证",
+            Self::Validated => "已验证",
+            Self::Ready => "可运行",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,10 +158,49 @@ impl ModelRegistry {
         Ok(self.resolve(descriptor))
     }
 
-    pub fn resolve(&self, descriptor: &ModelDescriptor) -> ModelAvailability {
-        if let Some(gap) = descriptor.known_gap {
-            return ModelAvailability::Unavailable { gap, detail: descriptor.notes.clone() };
+    /// 运行状态由实际权重、推理器与验证记录计算；原始训练数据集缺失不会
+    /// 永久阻断已经具备有效权重和推理能力的模型。
+    pub fn status(&self, id: &str, has_predictor: bool) -> ModelStatus {
+        let Ok(descriptor) = self.get(id).ok_or(()) else {
+            return ModelStatus::WeightsUnavailable;
+        };
+        let availability = self.resolve(descriptor);
+        if !availability.is_available() {
+            return match availability {
+                ModelAvailability::Unavailable { gap, .. } => match gap {
+                    AvailabilityGap::WeightsIntegrityMismatch | AvailabilityGap::InvalidWeights => {
+                        ModelStatus::InvalidWeights
+                    }
+                    AvailabilityGap::WeightsMissing => match descriptor.known_gap {
+                        Some(AvailabilityGap::DatasetUnavailable) => ModelStatus::DatasetUnavailable,
+                        Some(AvailabilityGap::TaskHeadNotTrained) => ModelStatus::TaskHeadNotTrained,
+                        Some(AvailabilityGap::ValidationPending) => ModelStatus::ValidationPending,
+                        _ => ModelStatus::WeightsUnavailable,
+                    },
+                    AvailabilityGap::TaskHeadNotTrained => ModelStatus::TaskHeadNotTrained,
+                    AvailabilityGap::DatasetUnavailable => ModelStatus::DatasetUnavailable,
+                    AvailabilityGap::PredictorUnavailable => ModelStatus::PredictorUnavailable,
+                    AvailabilityGap::InputUnsupported => ModelStatus::InputUnsupported,
+                    AvailabilityGap::ValidationPending => ModelStatus::ValidationPending,
+                    _ => ModelStatus::WeightsUnavailable,
+                },
+                ModelAvailability::Available { .. } => unreachable!(),
+            };
         }
+        if !has_predictor {
+            return ModelStatus::PredictorUnavailable;
+        }
+        if descriptor.validated {
+            ModelStatus::Validated
+        } else {
+            ModelStatus::Ready
+        }
+    }
+
+    pub fn resolve(&self, descriptor: &ModelDescriptor) -> ModelAvailability {
+        // `known_gap` records an upstream dataset/training deficit; it is not a
+        // permanent runtime kill switch. Runtime availability depends on the
+        // actual weights and predictor.
         let Some(spec) = &descriptor.weights else {
             return ModelAvailability::Unavailable {
                 gap: AvailabilityGap::WeightsMissing,
@@ -236,9 +318,9 @@ pub fn builtin_descriptors() -> Vec<ModelDescriptor> {
         PredictionGranularity::Face,
         gnn_repo,
         "Apache-2.0",
-        &["cnc_machining", "injection_molding", "sheet_metal", "additive_manufacturing", "investment_casting"],
+        &["cnc_machining"],
         None,
-        "上游仓库只包含合成数据集生成器（无网络结构、无训练脚本、无公开权重）。本模型为在生成器产出的数据上新建并训练的面级图神经网络；测试集面级准确率 0.4367、macro-F1 0.2826（多数类基线 0.399），精度有限，仅作基线能力。规格与精度见 AAG-rs docs/ai/phase1-audit.md 与 phase3-process-gnn.md。",
+        "上游仓库只包含合成数据集生成器（无网络结构、无训练脚本、无公开权重）。本模型为在生成器产出的数据上新建并训练的面级 9 类减材加工工步分类网络，仅适用于 CNC 机加工；测试集面级准确率 0.4367、macro-F1 0.2826（多数类基线 0.399），精度有限，仅作基线能力。规格与精度见 AAG-rs docs/ai/phase1-audit.md 与 phase3-process-gnn.md。",
     );
     process.weights = Some(crate::manufacturing::process_gnn::weight_spec());
     process.validated = crate::manufacturing::process_gnn::VALIDATED;

@@ -90,6 +90,8 @@ struct LoadedModel {
 }
 
 const DEFAULT_CACHE_CAPACITY: usize = 128;
+/// Bumped whenever the input tensor/graph protocol changes.
+pub const INPUT_SCHEMA_VERSION: &str = "process-graph-v1";
 
 /// 运行时：持有注册表、已加载模型与结果缓存。
 pub struct InferenceRuntime {
@@ -138,6 +140,10 @@ impl InferenceRuntime {
 
     pub fn is_loaded(&self, model_id: &str) -> bool {
         self.loaded.lock().unwrap().contains_key(model_id)
+    }
+
+    pub fn has_loader(&self, model_id: &str) -> bool {
+        self.loaders.contains_key(model_id)
     }
 
     pub fn loaded_models(&self) -> Vec<String> {
@@ -206,7 +212,7 @@ impl InferenceRuntime {
         let descriptor = self.registry.get(model_id);
         let model_version = descriptor.map(|d| d.version.as_str()).unwrap_or("");
         format!(
-            "{model_id}\u{1f}{model_version}\u{1f}{weights_version}\u{1f}{}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{}\u{1f}{}\u{1f}{}",
+            "{model_id}\u{1f}{model_version}\u{1f}{weights_version}\u{1f}{INPUT_SCHEMA_VERSION}\u{1f}{}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{}\u{1f}{}\u{1f}{}",
             request.task.key(),
             request.entity.geometry_id,
             request.entity.definition_id,

@@ -261,7 +261,8 @@ impl AiState {
     /// 制造参数与分析配置签名：随 context 传入推理运行时，条件变化时缓存键随之失效。
     pub fn context_signature(&self) -> String {
         format!(
-            "process-gnn|process={}|direction={}|material={}|equipment={}|parameters={}|cross_check={}",
+            "router|model={}|process={}|direction={}|material={}|equipment={}|parameters={}|cross_check={}",
+            self.selected_model,
             self.process_condition.trim(),
             self.direction.trim(),
             self.material.trim(),
@@ -459,8 +460,8 @@ fn to_face_predictions(predictions: &[AiPrediction], face_ids: &[u64]) -> Result
 /// 对文档内所有已放置精确几何执行 process-gnn 推理（GUI 与无头 CLI 共用）。
 pub fn evaluate_document(
     document: &cad_ir::Document,
-    exact_geometries: &[cad_ir_consumer::ConsumedExactGeometry],
-    solids_by_geometry: &HashMap<cad_ir::GeometryId, Vec<cadrum::Solid>>,
+    exact_bundle: &crate::exact_geometry::ExactGeometryBundle,
+    process: aag_rs::manufacturing::RouterProcess,
     model_refs: &[cad_ir_consumer::ConsumedModelRef],
     meshes: &[cadrum::Mesh],
     runtime: &InferenceRuntime,
@@ -469,8 +470,7 @@ pub fn evaluate_document(
 ) -> (Vec<AiGeometryResult>, Vec<String>) {
     let mut results: Vec<AiGeometryResult> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
-    let _ = exact_geometries;
-    let mut xde_solids: Option<Result<HashMap<cad_ir::GeometryId, cadrum::Solid>, String>> = None;
+    let solids_by_geometry = &exact_bundle.solids_by_geometry;
     let mut geometry_ids: Vec<cad_ir::GeometryId> = document
         .geometries
         .iter()
@@ -503,8 +503,23 @@ pub fn evaluate_document(
         if model_indices.is_empty() {
             continue;
         }
-        let solid = if let Some(solids) = solids_by_geometry.get(&geometry_id) {
-            if solids.len() != 1 {
+        let caps = exact_bundle.capabilities(geometry_id);
+        if caps.display_mesh_only || !caps.exact_solid {
+            notes.push(format!(
+                "几何 {}：精确几何能力不足（源：{}，质量：{}）；工艺图推理按 MissingInput/UnsupportedGeometry 跳过，不生成无依据预测",
+                geometry_id.0,
+                exact_bundle.entry(geometry_id)
+                    .map(|e| format!("{:?}", e.source))
+                    .unwrap_or_else(|| "none".into()),
+                exact_bundle.entry(geometry_id)
+                    .map(|e| e.geometry_quality.as_str())
+                    .unwrap_or("missing"),
+            ));
+            continue;
+        }
+        let solids = match solids_by_geometry.get(&geometry_id) {
+            Some(solids) if solids.len() == 1 => solids,
+            Some(solids) => {
                 notes.push(format!(
                     "几何 {}：包含 {} 个实体，当前工艺图提取仅支持单实体几何，已跳过",
                     geometry_id.0,
@@ -512,27 +527,13 @@ pub fn evaluate_document(
                 ));
                 continue;
             }
-            solids[0].clone()
-        } else {
-            // 与 AAG 识别一致的回退：CAD-IR 未附带可恢复实体时，从源 STEP 的 XDE 读取。
-            let fallback = xde_solids.get_or_insert_with(|| {
-                crate::aag_recognition::load_step_xde_solids(document)
-            });
-            match fallback {
-                Ok(map) => match map.get(&geometry_id) {
-                    Some(solid) => solid.clone(),
-                    None => {
-                        notes.push(format!("几何 {}：缺少精确 OCCT 实体，已跳过", geometry_id.0));
-                        continue;
-                    }
-                },
-                Err(error) => {
-                    notes.push(format!("几何 {}：缺少精确 OCCT 实体且 XDE 回退失败（{error}），已跳过", geometry_id.0));
-                    continue;
-                }
+            None => {
+                notes.push(format!("几何 {}：缺少精确 OCCT 实体，已跳过", geometry_id.0));
+                continue;
             }
         };
-        let graph = match graph_payload(document, geometry_id, &solid) {
+        let solid = &solids[0];
+        let graph = match graph_payload(document, geometry_id, solid) {
             Ok(graph) => graph,
             Err(error) => {
                 notes.push(format!("几何 {}：{error}", geometry_id.0));
@@ -552,8 +553,26 @@ pub fn evaluate_document(
             .with_geometry(signature.clone())
             .with_context(context_signature)
             .with_payload(payload, signature.clone());
+        let decision = aag_rs::manufacturing::route(
+            runtime,
+            PredictionTask::ManufacturingProcess,
+            process,
+            caps.exact_solid,
+            caps.face_identity_map,
+            caps.distance_query,
+            caps.interference_query,
+            true,
+        );
+        if !decision.is_ready() {
+            notes.push(format!(
+                "几何 {}：路由未评估（{:?}）：{}",
+                geometry_id.0, decision.status, decision.reason
+            ));
+            continue;
+        }
+        let model_id = decision.model_id.as_deref().expect("ready route has model");
         let cancel = InferenceRuntime::new_cancel_token();
-        let outcome = runtime.run("process-gnn", &request, &cancel);
+        let outcome = runtime.run(model_id, &request, &cancel);
         let predictions = match outcome {
             Ok(predictions) => predictions,
             Err(error) => {
@@ -599,11 +618,15 @@ pub fn evaluate_document(
 
 /// 无头 CLI：`drafton --ai-report model.step output.json`。
 pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
-    if args.len() != 4 {
-        return Err("usage: drafton --ai-report model.step output.json".into());
+    if args.len() < 4 || args.len() > 5 {
+        return Err("usage: drafton --ai-report model.step output.json [process]".into());
     }
     let model_path = PathBuf::from(&args[2]);
     let output_path = PathBuf::from(&args[3]);
+    let process = match args.get(4) {
+        Some(value) => aag_rs::manufacturing::RouterProcess::from_id(&value.to_string_lossy()),
+        None => aag_rs::manufacturing::RouterProcess::CncMachining,
+    };
     let started = std::time::Instant::now();
     let is_step = model_path
         .extension()
@@ -620,21 +643,29 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
     let cad_ir_consumer::ConsumedScene { models, exact_geometries, .. } = scene;
     let model_refs: Vec<cad_ir_consumer::ConsumedModelRef> = models.iter().map(|m| m.identity).collect();
     let meshes: Vec<cadrum::Mesh> = models.iter().map(|m| m.mesh.clone()).collect();
-    let mut solids_by_geometry: HashMap<cad_ir::GeometryId, Vec<cadrum::Solid>> = HashMap::new();
-    for exact in &exact_geometries {
-        if !exact.occt_solids.is_empty() {
-            solids_by_geometry
-                .entry(exact.geometry_id)
-                .or_insert_with(|| exact.occt_solids.iter().map(cadrum::Solid::shallow).collect());
-        }
-    }
+    let exact_bundle = crate::exact_geometry::ExactGeometryBundle::build(&document, &exact_geometries);
     let root = resolve_model_root().ok_or_else(|| "未找到 AI 模型权重目录（需包含 process_gnn/weights.safetensors；可用 DRAFTON_AI_MODEL_ROOT 指定）".to_string())?;
     let runtime = builtin_runtime(root);
-    let availability = runtime.availability("process-gnn").map_err(|e| format!("模型注册表错误：{e}"))?;
-    if !availability.is_available() {
-        return Err(format!("模型 process-gnn 不可用：{availability:?}"));
-    }
-    let (results, notes) = evaluate_document(&document, &exact_geometries, &solids_by_geometry, &model_refs, &meshes, &runtime, None, "process-gnn/default");
+    let route = aag_rs::manufacturing::router::route(
+        &runtime,
+        PredictionTask::ManufacturingProcess,
+        process,
+        true,
+        false,
+        false,
+        false,
+        true,
+    );
+    let (results, mut notes) = evaluate_document(
+        &document,
+        &exact_bundle,
+        process,
+        &model_refs,
+        &meshes,
+        &runtime,
+        None,
+        &format!("router|process={}", process.as_id()),
+    );
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let geometries: Vec<serde_json::Value> = results
         .iter()
@@ -663,19 +694,42 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
             })
         })
         .collect();
+    let models: Vec<serde_json::Value> = runtime.registry().list().iter().map(|descriptor| {
+        let status = runtime.registry().status(&descriptor.id, runtime.has_loader(&descriptor.id));
+        serde_json::json!({
+            "id": descriptor.id,
+            "version": descriptor.version,
+            "tasks": descriptor.tasks.iter().map(|t| t.key()).collect::<Vec<_>>(),
+            "applicable_processes": descriptor.applicable_processes,
+            "status": status.label_zh(),
+            "runnable": status.is_runnable(),
+            "validated": descriptor.validated,
+            "weights_sha1": descriptor.weights.as_ref().and_then(|w| w.sha1.clone()),
+            "notes": descriptor.notes,
+        })
+    }).collect();
+    let unevaluated: Vec<serde_json::Value> = if route.is_ready() {
+        Vec::new()
+    } else {
+        notes.insert(0, route.reason.clone());
+        vec![serde_json::json!({
+            "task": route.task.key(),
+            "process": route.process.as_id(),
+            "status": route.status,
+            "model_id": route.model_id,
+            "model_status": route.model_status.map(|s| s.label_zh()),
+            "reason": route.reason,
+        })]
+    };
     let report = serde_json::json!({
         "schema": "drafton.ai.evaluation.v1",
         "task": "manufacturing_process",
-        "model": {
-            "id": "process-gnn",
-            "version": "0.1.0",
-            "task": "manufacturing_process",
-            "granularity": "face",
-            "weights_version": "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e",
-            "training_protocol": "process-gnn-rust-v1",
-            "accuracy_note": "自建合成数据集训练（320 零件 / 8646 面），测试集面级准确率 0.4367、macro-F1 0.2826，多数类基线 0.399；非原版模型与权重",
-        },
+        "process": process.as_id(),
+        "route": route,
+        "unevaluated": unevaluated,
+        "models": models,
         "elapsed_ms": elapsed_ms,
+        "exact_geometry": exact_bundle.report(),
         "notes": notes,
         "geometries": geometries,
     });
@@ -721,7 +775,14 @@ impl crate::MyCadApp {
         Ok(())
     }
 
-    /// 检查模型注册表与权重完整性并缓存结果（Ribbon 启用条件与属性栏共用）。
+    /// 从 ModelRegistry 动态获取当前所有模型状态（UI 与报告共用）。
+    pub fn ai_model_statuses(&self) -> Vec<(String, aag_rs::manufacturing::ModelStatus)> {
+        self.ai.runtime.as_ref()
+            .map(|runtime| aag_rs::manufacturing::model_statuses(runtime))
+            .unwrap_or_default()
+    }
+
+    /// 检查当前工艺下路由所选模型是否可运行，并缓存结果。
     pub fn ai_refresh_model_state(&mut self) -> bool {
         if let Some(ready) = self.ai.model_ready {
             return ready;
@@ -731,29 +792,17 @@ impl crate::MyCadApp {
             self.ai.model_message = message;
             return false;
         }
-        let outcome = self
-            .ai
-            .runtime
-            .as_ref()
-            .expect("runtime initialized")
-            .availability("process-gnn");
-        match outcome {
-            Ok(availability) if availability.is_available() => {
-                self.ai.model_ready = Some(true);
-                self.ai.model_message = "process-gnn 可用（权重大小与 SHA-1 校验通过，按需加载）".into();
-                true
-            }
-            Ok(availability) => {
-                self.ai.model_ready = Some(false);
-                self.ai.model_message = format!("process-gnn 不可用：{availability:?}");
-                false
-            }
-            Err(error) => {
-                self.ai.model_ready = Some(false);
-                self.ai.model_message = format!("模型注册表错误：{error}");
-                false
-            }
-        }
+        let process = aag_rs::manufacturing::process_from_dfm(self.dfm.process.as_str());
+        let decision = aag_rs::manufacturing::route(
+            self.ai.runtime.as_ref().expect("runtime initialized"),
+            PredictionTask::ManufacturingProcess,
+            process,
+            true, true, true, true, true,
+        );
+        let ready = decision.is_ready();
+        self.ai.model_ready = Some(ready);
+        self.ai.model_message = decision.reason;
+        ready
     }
 
     /// 执行一次完整 AI 评估：按分析模式与范围对已放置精确几何提取工艺图并用 process-gnn 推理。
@@ -811,8 +860,8 @@ impl crate::MyCadApp {
             let runtime = self.ai.runtime.as_ref().expect("runtime initialized");
             evaluate_document(
                 &document,
-                &self.ir_exact_geometries,
-                &self.ir_solids_by_geometry,
+                &self.ir_exact_bundle,
+                aag_rs::manufacturing::process_from_dfm(self.dfm.process.as_str()),
                 &self.ir_model_refs,
                 &self.meshes,
                 runtime,
@@ -1048,29 +1097,37 @@ impl crate::MyCadApp {
                 })
             })
             .collect();
-        let isolated_tasks = serde_json::json!([
-            {"id": "virl-cnc-time", "task": "cnc_machining_time", "reason": "上游无权重/未发布任务头（TaskHeadNotTrained），模型隔离，不输出预测值"},
-            {"id": "virl-additive-time", "task": "additive_print_time", "reason": "上游无权重/未发布任务头（TaskHeadNotTrained），模型隔离，不输出预测值"},
-            {"id": "virl-residual-stress", "task": "residual_stress", "reason": "上游无权重/未发布任务头（TaskHeadNotTrained），模型隔离，不输出预测值"},
-            {"id": "virl-recoat-collision", "task": "powder_recoat_collision", "reason": "上游无权重/未发布任务头（TaskHeadNotTrained），模型隔离，不输出预测值"},
-            {"id": "bendfm-feasibility", "task": "bend_feasibility", "reason": "数据集不可获取（DatasetUnavailable），模型隔离，不输出预测值"},
-            {"id": "bendfm-tool-collision", "task": "bend_collision", "reason": "数据集不可获取（DatasetUnavailable），模型隔离，不输出预测值"},
-            {"id": "bendfm-unfold-overlap", "task": "unfold_overlap", "reason": "数据集不可获取（DatasetUnavailable），模型隔离，不输出预测值"},
-        ]);
+        let models: Vec<serde_json::Value> = self.ai.runtime.as_ref()
+            .map(|runtime| runtime.registry().list().iter().map(|descriptor| {
+                let status = runtime.registry().status(&descriptor.id, runtime.has_loader(&descriptor.id));
+                serde_json::json!({
+                    "id": descriptor.id,
+                    "version": descriptor.version,
+                    "tasks": descriptor.tasks.iter().map(|task| task.key()).collect::<Vec<_>>(),
+                    "applicable_processes": descriptor.applicable_processes,
+                    "status": status.label_zh(),
+                    "runnable": status.is_runnable(),
+                    "validated": descriptor.validated,
+                    "weights_sha1": descriptor.weights.as_ref().and_then(|w| w.sha1.clone()),
+                    "notes": descriptor.notes,
+                })
+            }).collect())
+            .unwrap_or_default();
+        let unevaluated: Vec<serde_json::Value> = models.iter()
+            .filter(|model| model["runnable"] != true)
+            .map(|model| serde_json::json!({
+                "id": model["id"],
+                "task": model["tasks"],
+                "reason": format!("{}：{}", model["status"], model["notes"]),
+            }))
+            .collect();
+        let active_process = aag_rs::manufacturing::process_from_dfm(self.dfm.process.as_str());
         serde_json::json!({
             "schema": "drafton.ai.evaluation.v1",
             "task": "manufacturing_process",
-            "model": {
-                "id": "process-gnn",
-                "version": "0.1.0",
-                "task": "manufacturing_process",
-                "granularity": "face",
-                "weights_version": "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e",
-                "training_protocol": "process-gnn-rust-v1",
-                "validated": true,
-                "accuracy_note": "自建合成数据集训练（320 零件 / 8646 面），测试集面级准确率 0.4367、macro-F1 0.2826，多数类基线 0.399；非原版模型与权重",
-                "applicability": "单实体精确 B-Rep 几何；9 类机械加工工艺步骤；softmax 未校准，不提供置信度",
-            },
+            "process": active_process.as_id(),
+            "models": models,
+            "exact_geometry": self.ir_exact_bundle.report(),
             "evaluation": {
                 "mode": self.ai.mode.key(),
                 "mode_label": self.ai.mode.label(),
@@ -1097,8 +1154,7 @@ impl crate::MyCadApp {
             "geometries": geometries,
             "cross_validation": cross_validation,
             "history": history,
-            "unevaluated": isolated_tasks,
-            "isolated_tasks": isolated_tasks,
+            "unevaluated": unevaluated,
         })
     }
 
@@ -1152,6 +1208,7 @@ impl crate::MyCadApp {
                         &model_names,
                         &model_hierarchies,
                         &self.dfm.notes,
+                        Some(&self.ir_exact_bundle),
                     )
                 }
                 Err(error) => serde_json::json!({ "error": format!("DFM 配置无效：{error}") }),
@@ -1359,29 +1416,39 @@ impl crate::MyCadApp {
             });
         });
         ui.separator();
+        let statuses = self.ai_model_statuses();
+        let status_of = |id: &str| -> (String, bool) {
+            statuses.iter().find(|(key, _)| key == id)
+                .map(|(_, status)| (status.label_zh().to_string(), status.is_runnable()))
+                .unwrap_or_else(|| ("未注册".into(), false))
+        };
         crate::ribbon_group(ui, "制造可行性", |ui| {
             ui.horizontal(|ui| {
-                for (caption, tip) in [
-                    ("折弯评估", "BenDFM 折弯可行性：DatasetUnavailable（数据集未获取），模型隔离，不输出预测值"),
-                    ("碰撞预测", "BenDFM 折弯碰撞：DatasetUnavailable（数据集未获取），模型隔离，不输出预测值"),
-                    ("展开评估", "BenDFM-U 展开重叠：DatasetUnavailable（数据集未获取），模型隔离，不输出预测值"),
+                for (caption, id) in [
+                    ("折弯评估", "bendfm-feasibility"),
+                    ("碰撞预测", "bendfm-tool-collision"),
+                    ("展开评估", "bendfm-unfold-overlap"),
                 ] {
+                    let (status, runnable) = status_of(id);
+                    let tip = format!("{id}：{status}（状态由 ModelRegistry 动态获取）");
                     let label = format!(" \n{caption}");
-                    let _ = crate::ribbon_button_state(ui, &label, tip, false);
+                    let _ = crate::ribbon_button_state(ui, &label, &tip, runnable && has_document);
                 }
             });
         });
         ui.separator();
         crate::ribbon_group(ui, "制造性能", |ui| {
             ui.horizontal(|ui| {
-                for (caption, tip) in [
-                    ("CNC时间", "VIRL CNC 加工时间：TaskHeadNotTrained（上游无权重/任务头），模型隔离"),
-                    ("增材时间", "VIRL 增材打印时间：TaskHeadNotTrained（上游无权重/任务头），模型隔离"),
-                    ("残余应力", "VIRL 残余应力：TaskHeadNotTrained（上游无权重/任务头），且仅适用于对应工艺"),
-                    ("铺粉风险", "VIRL 铺粉刮刀干涉风险：TaskHeadNotTrained（上游无权重/任务头），仅适用于增材工艺"),
+                for (caption, id) in [
+                    ("CNC时间", "virl-cnc-time"),
+                    ("增材时间", "virl-additive-time"),
+                    ("残余应力", "virl-residual-stress"),
+                    ("铺粉风险", "virl-recoat-collision"),
                 ] {
+                    let (status, runnable) = status_of(id);
+                    let tip = format!("{id}：{status}（状态由 ModelRegistry 动态获取）");
                     let label = format!(" \n{caption}");
-                    let _ = crate::ribbon_button_state(ui, &label, tip, false);
+                    let _ = crate::ribbon_button_state(ui, &label, &tip, runnable && has_document);
                 }
             });
         });
@@ -1554,11 +1621,17 @@ impl crate::MyCadApp {
                         warnings
                     ));
                 }
-                ui.label("未评估项目：制造可行性 3 项（BenDFM/BenDFM-U 数据集不可获取，模型隔离）；制造性能 4 项（VIRL 无可用权重/任务头，模型隔离）。");
-                ui.label("模型适用条件：单实体精确 B-Rep；9 类机械加工工艺步骤；softmax 未校准，不输出置信度；非原版模型（自建合成数据集训练）。");
-                if self.ai.enable_feasibility {
-                    ui.label("提示：可行性预测开关已打开，但对应模型隔离，不会产生预测值。");
+                let statuses = self.ai_model_statuses();
+                let not_ready: Vec<String> = statuses.iter()
+                    .filter(|(_, status)| !status.is_runnable())
+                    .map(|(id, status)| format!("{id}：{}", status.label_zh()))
+                    .collect();
+                if not_ready.is_empty() {
+                    ui.label("未评估项目：无（全部注册模型已就绪）");
+                } else {
+                    ui.label(format!("未评估项目（{} 项，状态来自 ModelRegistry）：{}", not_ready.len(), not_ready.join("；")));
                 }
+                ui.label("模型适用条件：单实体精确 B-Rep；当前工艺需与所选模型适用范围一致；未校准概率不解释为制造成功率。");
                 if self.ai.enable_performance {
                     ui.label("提示：性能预测开关已打开，但对应模型隔离，不会产生预测值。");
                 }
@@ -1632,9 +1705,17 @@ impl crate::MyCadApp {
 
                 // ---- 制造可行性 ----
                 egui::CollapsingHeader::new("制造可行性").default_open(false).show(ui, |ui| {
-                    ui.label("折弯可行性：未评估（BenDFM 模型隔离：DatasetUnavailable）");
-                    ui.label("折弯碰撞风险：未评估（BenDFM 模型隔离：DatasetUnavailable）");
-                    ui.label("展开重叠风险：未评估（BenDFM-U 模型隔离：DatasetUnavailable）");
+                    let statuses = self.ai_model_statuses();
+                    for (caption, id) in [
+                        ("折弯可行性", "bendfm-feasibility"),
+                        ("折弯碰撞风险", "bendfm-tool-collision"),
+                        ("展开重叠风险", "bendfm-unfold-overlap"),
+                    ] {
+                        let state = statuses.iter().find(|(key, _)| key == id)
+                            .map(|(_, status)| status.label_zh())
+                            .unwrap_or("未注册");
+                        ui.label(format!("{caption}：{state}（{id}）"));
+                    }
                     let rows = self.ai_comparison_rows();
                     if rows.is_empty() {
                         ui.label("DFM 交叉验证结果：尚无对照结果");
@@ -1648,18 +1729,31 @@ impl crate::MyCadApp {
 
                 // ---- 制造性能 ----
                 egui::CollapsingHeader::new("制造性能").default_open(false).show(ui, |ui| {
-                    ui.label("CNC 加工时间：未评估（VIRL 模型隔离：TaskHeadNotTrained）");
-                    ui.label("增材制造时间：未评估（VIRL 模型隔离：TaskHeadNotTrained）");
-                    ui.label("残余应力预测：未评估（VIRL 模型隔离：TaskHeadNotTrained，仅适用对应工艺）");
-                    ui.label("铺粉碰撞风险：未评估（VIRL 模型隔离：TaskHeadNotTrained，仅适用增材工艺）");
+                    let statuses = self.ai_model_statuses();
+                    for (caption, id) in [
+                        ("CNC 加工时间", "virl-cnc-time"),
+                        ("增材制造时间", "virl-additive-time"),
+                        ("残余应力预测", "virl-residual-stress"),
+                        ("铺粉碰撞风险", "virl-recoat-collision"),
+                    ] {
+                        let state = statuses.iter().find(|(key, _)| key == id)
+                            .map(|(_, status)| status.label_zh())
+                            .unwrap_or("未注册");
+                        ui.label(format!("{caption}：{state}（{id}）"));
+                    }
                 });
 
                 // ---- 预测详情 ----
                 egui::CollapsingHeader::new("预测详情").default_open(false).show(ui, |ui| {
                     egui::Grid::new("ai_prediction_detail").num_columns(2).show(ui, |ui| {
-                        ui.label("模型名称"); ui.label("process-gnn（面级制造工艺选择 GNN，GraphSAGE 风格边条件消息传递，2 层 / 隐藏 64 / 9 类）"); ui.end_row();
-                        ui.label("模型版本"); ui.label("0.1.0（训练协议 process-gnn-rust-v1）"); ui.end_row();
-                        ui.label("权重版本"); ui.label("SHA-1 914d8685107c0d3be57c6b73dfe5db2d56cd8e7e（195,476 字节）"); ui.end_row();
+                        let descriptor = self.ai.runtime.as_ref().and_then(|rt| rt.model_descriptor("process-gnn").ok());
+                        let availability = self.ai.runtime.as_ref().and_then(|rt| rt.availability("process-gnn").ok());
+                        ui.label("模型名称"); ui.label(match descriptor { Some(d) => d.name.clone(), None => "未注册".into() }); ui.end_row();
+                        ui.label("模型版本"); ui.label(match descriptor { Some(d) => d.version.clone(), None => "—".into() }); ui.end_row();
+                        ui.label("权重版本"); ui.label(match availability {
+                            Some(aag_rs::manufacturing::ModelAvailability::Available { sha1, size_bytes, .. }) => format!("SHA-1 {sha1}（{size_bytes} 字节）"),
+                            _ => "未安装或校验未通过".into(),
+                        }); ui.end_row();
                         ui.label("输入条件"); ui.label("10 维面属性 + 16 维边属性 + COO 面邻接，经 occt-topology 从 OCCT 精确实体提取"); ui.end_row();
                         ui.label("制造条件"); ui.label(self.ai.conditions_summary()); ui.end_row();
                         ui.label("预测单位"); ui.label("面级：9 类 softmax 概率（无量纲）；零件级：面级概率均值的派生汇总"); ui.end_row();
@@ -1709,16 +1803,12 @@ impl crate::MyCadApp {
         let mut models: Vec<(String, String, String, bool)> = Vec::new();
         if let Some(runtime) = self.ai.runtime.as_ref() {
             for descriptor in runtime.registry().list() {
-                let (state_text, available) = match runtime.availability(&descriptor.id) {
-                    Ok(availability) if availability.is_available() => ("可用（按需加载）".to_string(), true),
-                    Ok(availability) => (format!("不可用：{availability:?}"), false),
-                    Err(error) => (format!("注册表错误：{error}"), false),
-                };
+                let status = runtime.registry().status(&descriptor.id, runtime.has_loader(&descriptor.id));
                 models.push((
                     descriptor.id.clone(),
-                    format!("{}（{}）", descriptor.name, descriptor.source_license),
-                    state_text,
-                    available,
+                    format!("{}（{}；适用工艺：{}）", descriptor.name, descriptor.source_license, descriptor.applicable_processes.join(", ")),
+                    status.label_zh().to_string(),
+                    status.is_runnable(),
                 ));
             }
         }
@@ -1774,23 +1864,23 @@ impl crate::MyCadApp {
                         ui.label(egui::RichText::new(state).size(10.5).weak());
                     });
                 }
+                let feasibility_ready = models.iter().any(|(id, _, _, ready)| *ready && id.starts_with("bendfm-"));
+                let performance_ready = models.iter().any(|(id, _, _, ready)| *ready && id.starts_with("virl-"));
                 ui.label(
-                    egui::RichText::new("当前仅 process-gnn 可用且通过验证；VIRL / BenDFM 模型已隔离，禁用以避免产生任何虚假预测值。")
+                    egui::RichText::new("模型状态由 ModelRegistry 根据实际权重、推理加载器与验证记录动态计算；未就绪时不输出预测值。")
                         .size(10.5)
                         .weak(),
                 );
                 ui.separator();
                 ui.strong("预测开关");
                 ui.add_enabled(
-                    false,
+                    feasibility_ready,
                     egui::Checkbox::new(&mut self.ai.enable_feasibility, "可行性预测（BenDFM / BenDFM-U）"),
                 );
-                ui.label(egui::RichText::new("不可开启：数据集不可获取（DatasetUnavailable），模型隔离。").size(10.5).weak());
                 ui.add_enabled(
-                    false,
+                    performance_ready,
                     egui::Checkbox::new(&mut self.ai.enable_performance, "性能预测（VIRL 四项）"),
                 );
-                ui.label(egui::RichText::new("不可开启：上游无可用权重 / 任务头（TaskHeadNotTrained），模型隔离。").size(10.5).weak());
                 ui.checkbox(
                     &mut self.ai.enable_dfm_cross_check,
                     "DFM 交叉验证（AI 预测后按需调用 DFM-rs 确定性规则验证）",
@@ -1860,10 +1950,16 @@ impl crate::MyCadApp {
                 });
                 ui.separator();
                 ui.label(egui::RichText::new(&self.ai.status).size(11.5));
-                ui.label(egui::RichText::new(
-                    "模型：process-gnn（自建合成数据集训练；面级准确率 0.4367 / macro-F1 0.2826，仅作基线参考；softmax 未校准，不提供置信度）。\
-                     VIRL 与 BenDFM 因权重/数据集不可获取已隔离，不输出预测值。",
-                ).size(11.0).weak());
+                let model_line = self.ai.runtime.as_ref()
+                    .map(|runtime| runtime.registry().list().iter()
+                        .map(|descriptor| {
+                            let status = runtime.registry().status(&descriptor.id, runtime.has_loader(&descriptor.id));
+                            format!("{} [{}]", descriptor.id, status.label_zh())
+                        })
+                        .collect::<Vec<_>>()
+                        .join("；"))
+                    .unwrap_or_else(|| "模型注册表未初始化".into());
+                ui.label(egui::RichText::new(format!("模型状态（ModelRegistry）：{model_line}")).size(11.0).weak());
                 ui.label(egui::RichText::new(format!("制造条件：{}", self.ai.conditions_summary())).size(11.0).weak());
                 if !self.ai.notes.is_empty() {
                     for note in &self.ai.notes {

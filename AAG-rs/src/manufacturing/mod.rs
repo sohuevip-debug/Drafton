@@ -13,6 +13,7 @@
 pub mod prediction;
 pub mod process_gnn;
 pub mod registry;
+pub mod router;
 pub mod runtime;
 
 pub use prediction::{
@@ -20,7 +21,12 @@ pub use prediction::{
     PredictionValue,
 };
 pub use registry::{
-    AvailabilityGap, ModelAvailability, ModelDescriptor, ModelRegistry, WeightFormat, WeightSpec,
+    AvailabilityGap, ModelAvailability, ModelDescriptor, ModelRegistry, ModelStatus,
+    WeightFormat, WeightSpec,
+};
+pub use router::{
+    model_statuses, process_from_dfm, process_supports_task, route, RouteDecision,
+    RouteStatus, RouterProcess, TaskGeometryRequirements,
 };
 pub use runtime::{InferenceRequest, InferenceRuntime, ModelLoader, Predictor};
 

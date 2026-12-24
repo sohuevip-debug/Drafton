@@ -580,6 +580,11 @@ pub fn import_step_with_progress<F: FnMut(&str, usize, usize)>(
         size_hint: String,
         snapshot: Result<crate::step_snapshot::Snapshot, String>,
         mesh: Result<cad_ir::TriangleMesh, String>,
+        /// Exact native OCCT shape serialized from the same in-memory XDE solid
+        /// that produced the snapshot and the display mesh. Attached to the
+        /// cad-IR geometry so the consumer can restore exact B-Rep without
+        /// re-reading the STEP file or relaxing canonical topology checks.
+        brep_bin: Result<Vec<u8>, String>,
         snapshot_elapsed: std::time::Duration,
         mesh_elapsed: std::time::Duration,
     }
@@ -592,7 +597,11 @@ pub fn import_step_with_progress<F: FnMut(&str, usize, usize)>(
         let mesh_started = Instant::now();
         let mesh = tessellated_mesh(solid);
         let mesh_elapsed = mesh_started.elapsed();
-        SolidOutcome { size_hint, snapshot, mesh, snapshot_elapsed, mesh_elapsed }
+        let mut brep_bytes = Vec::new();
+        let brep_bin = Solid::write_brep(std::iter::once(solid), &mut brep_bytes)
+            .map(|_| brep_bytes)
+            .map_err(|error| format!("OCCT BREP serialization failed: {error:?}"));
+        SolidOutcome { size_hint, snapshot, mesh, brep_bin, snapshot_elapsed, mesh_elapsed }
     }
 
     let total_jobs = job_meta.len();
@@ -670,6 +679,39 @@ pub fn import_step_with_progress<F: FnMut(&str, usize, usize)>(
                     });
                     let frame_attributes=snapshot.frames.to_attributes(geometry_id,document.source.format.clone());
                     if !frame_attributes.attributes.is_empty(){document.native_attributes.push(frame_attributes);}
+                    match outcome.brep_bin {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            use cad_ir::attributes::{AttributeExactness, AttributeOwner, NativeAttribute, NativeAttributeSet, NativeValue};
+                            document.native_attributes.push(NativeAttributeSet {
+                                owner: AttributeOwner::Geometry(geometry_id),
+                                format: document.source.format.clone(),
+                                namespace: "occt.brep".into(),
+                                object_type: Some("TopoDS_Compound".into()),
+                                attributes: vec![NativeAttribute {
+                                    name: "brep_bin".into(),
+                                    value: NativeValue::Bytes(bytes),
+                                    source: None,
+                                    exactness: AttributeExactness::SourceExact,
+                                }],
+                            });
+                        }
+                        Ok(_) => {
+                            document.diagnostics.push(cad_ir::Diagnostic {
+                                severity: cad_ir::DiagnosticSeverity::Warning,
+                                code: "step.brep_payload_empty".into(),
+                                message: format!("Definition {} / solid {}: native BREP serialization produced an empty payload", definition.id, solid_index + 1),
+                                source_id: None,
+                            });
+                        }
+                        Err(error) => {
+                            document.diagnostics.push(cad_ir::Diagnostic {
+                                severity: cad_ir::DiagnosticSeverity::Warning,
+                                code: "step.brep_payload_unavailable".into(),
+                                message: format!("Definition {} / solid {}: {error}", definition.id, solid_index + 1),
+                                source_id: None,
+                            });
+                        }
+                    }
                     crate::step_upstream::store_reference(&mut document,geometry_id,identity_reference);
                     products[definition_index].geometries.push(geometry_id);
                 }
@@ -693,10 +735,37 @@ pub fn import_step_with_progress<F: FnMut(&str, usize, usize)>(
                                     value: format!("{}:{solid_index}", definition.id),
                                 }),
                                 material: None,
-                                name: Some(format!("{geometry_name}（仅显示网格）")),
+                                name: Some(format!("{geometry_name}（仅显示网格，保留精确壳）")),
                                 data: GeometryData::TriangleMesh(mesh),
                                 properties: Vec::new(),
                             });
+                            // A legal open shell must retain its exact native OCCT
+                            // geometry even when the canonical B-Rep snapshot rejects
+                            // it. Attach the same in-memory XDE shape as a payload;
+                            // the consumer restores it without relaxing validation.
+                            if let Ok(bytes) = outcome.brep_bin.as_ref() {
+                                if !bytes.is_empty() {
+                                    use cad_ir::attributes::{AttributeExactness, AttributeOwner, NativeAttribute, NativeAttributeSet, NativeValue};
+                                    document.native_attributes.push(NativeAttributeSet {
+                                        owner: AttributeOwner::Geometry(geometry_id),
+                                        format: document.source.format.clone(),
+                                        namespace: "occt.brep".into(),
+                                        object_type: Some("TopoDS_Compound".into()),
+                                        attributes: vec![NativeAttribute {
+                                            name: "brep_bin".into(),
+                                            value: NativeValue::Bytes(bytes.clone()),
+                                            source: None,
+                                            exactness: AttributeExactness::SourceExact,
+                                        }],
+                                    });
+                                }
+                            }
+                            crate::step_upstream::store_reference(&mut document, geometry_id, serde_json::json!({
+                                "xde_definition_id": definition.id,
+                                "xde_solid_index": solid_index,
+                                "xde_solid_count": solid_count,
+                                "recovery": "open_shell_display_mesh",
+                            }));
                             document.diagnostics.push(cad_ir::Diagnostic {
                                 severity: cad_ir::DiagnosticSeverity::Warning,
                                 code: "step.definition_brep_unavailable".into(),

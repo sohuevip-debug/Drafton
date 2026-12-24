@@ -34,6 +34,7 @@ mod native_recognition;
 mod native_feature_document;
 mod dfm;
 mod ai;
+mod exact_geometry;
 
 use topology::{brep_aag, topology_features};
 use machining::legacy_quiddity;
@@ -2240,6 +2241,8 @@ struct MyCadApp {
     /// Placed B-Rep/Hybrid references emitted by the single IR consumer.
     /// Exact topology itself remains in ir_document and is resolved by GeometryId.
     ir_exact_geometries: Vec<ConsumedExactGeometry>,
+    /// One canonical exact-geometry service shared by AI, DFM and AAG.
+    ir_exact_bundle: exact_geometry::ExactGeometryBundle,
     feature_results: Vec<ModelRecognizedFeature>,
     geometry_topology_results: Vec<ModelGeometryTopology>,
     aag_document: Option<Arc<Document>>,
@@ -2361,6 +2364,7 @@ impl MyCadApp {
             ir_model_solids: Vec::new(),
             ir_solids_by_geometry: std::collections::HashMap::new(),
             ir_exact_geometries: Vec::new(),
+            ir_exact_bundle: exact_geometry::ExactGeometryBundle::default(),
             feature_results: Vec::new(),
             geometry_topology_results: Vec::new(),
             aag_document: None,
@@ -3152,6 +3156,7 @@ impl MyCadApp {
         self.ir_model_solids.clear();
         self.ir_solids_by_geometry.clear();
         self.ir_exact_geometries.clear();
+        self.ir_exact_bundle = exact_geometry::ExactGeometryBundle::default();
         if Self::is_interchange_path(&path) {
             self.open_interchange(path);
             return;
@@ -3410,6 +3415,9 @@ impl MyCadApp {
         self.model_vertex_cache = vertex_cache;
         self.face_details_by_model.clear();
         self.source_brep = None;
+        // One canonical exact-geometry service for AI, DFM and AAG: identity
+        // verification, capability assessment and XDE fallback happen once.
+        let exact_bundle = exact_geometry::ExactGeometryBundle::build(&document, &exact_geometries);
         self.ir_document = Some(Arc::new(document));
         self.ir_model_refs = ir_model_refs;
         let exact_brep_count = exact_geometries.iter()
@@ -3427,20 +3435,17 @@ impl MyCadApp {
         let restored_occt_solids = exact_geometries.iter()
             .map(|item| item.occt_solids.len())
             .sum::<usize>();
+        for note in &exact_bundle.notes {
+            self.log(format!("精确几何服务：{note}"));
+        }
         self.ir_exact_geometries = exact_geometries;
+        self.ir_exact_bundle = exact_bundle;
 
         // Bind restored OCCT solids to their placed viewport models.
         // A shared GeometryId stores its local-space solids only once
         // in the consumer output; resolve that canonical set for every
         // placed occurrence without duplicating ownership in the IR.
-        let mut solids_by_geometry = std::collections::HashMap::new();
-        for exact in &self.ir_exact_geometries {
-            if !exact.occt_solids.is_empty() {
-                solids_by_geometry
-                    .entry(exact.geometry_id)
-                    .or_insert_with(|| exact.occt_solids.iter().map(Solid::shallow).collect::<Vec<_>>());
-            }
-        }
+        let solids_by_geometry = self.ir_exact_bundle.solids_by_geometry.clone();
         self.face_details_by_model = vec![std::collections::HashMap::new(); self.models.len()];
         self.ir_model_solids = vec![Vec::new(); self.models.len()];
         self.ir_solids_by_geometry = solids_by_geometry.iter()

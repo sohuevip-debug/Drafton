@@ -766,6 +766,10 @@ impl<'a> BrepQuery for DfmBrep<'a> {
         self.bbox
     }
 
+    fn edge_adjacent_faces(&self, id: TopologyId) -> Option<Vec<TopologyId>> {
+        self.edge_faces.get(&id.0).cloned()
+    }
+
     fn edge_endpoints(&self, id: TopologyId) -> Option<(Vec3, Vec3)> {
         let edge = self.brep.edges.get(*self.edge_pos.get(&id.0)?)?;
         if let Some(e) = self.occt_edge(&edge.id) {
@@ -1411,6 +1415,8 @@ pub struct DfmAnalysisRequest<'a> {
     pub context: &'a AnalysisContext,
     /// Previous results; entries with the same geometry id and context signature are reused.
     pub cache: &'a [DfmGeometryResult],
+    /// Canonical exact geometry service (solids, verified identity maps, capabilities).
+    pub exact_bundle: &'a crate::exact_geometry::ExactGeometryBundle,
 }
 
 pub struct DfmRunOutcome {
@@ -1462,16 +1468,45 @@ pub fn run_document_analysis(request: &DfmAnalysisRequest<'_>) -> DfmRunOutcome 
             continue;
         }
         let exact = request.exact_geometries.iter().find(|e| e.geometry_id == geometry_id);
+        let exact_entry = request.exact_bundle.entry(geometry_id);
         // Borrow the shared solids: cloning a `Solid` deep-copies the OCCT shape and
         // invalidates the TShape ids recorded in `occt_face_ids` / `occt_edge_ids`.
         let empty_solids: Vec<Solid> = Vec::new();
-        let solids: &[Solid] = request
-            .solids_by_geometry
-            .get(&geometry_id)
-            .map(Vec::as_slice)
-            .unwrap_or(empty_solids.as_slice());
-        let face_to_occt = exact.map(|e| &e.occt_face_ids).unwrap_or(&empty_map);
-        let edge_to_occt = exact.map(|e| &e.occt_edge_ids).unwrap_or(&empty_map);
+        let solids: &[Solid] = exact_entry
+            .map(|e| e.solids.as_slice())
+            .unwrap_or_else(|| request
+                .solids_by_geometry
+                .get(&geometry_id)
+                .map(Vec::as_slice)
+                .unwrap_or(empty_solids.as_slice()));
+        let face_to_occt = exact_entry.map(|e| &e.occt_face_ids).unwrap_or(&empty_map);
+        let edge_to_occt = exact_entry.map(|e| &e.occt_edge_ids).unwrap_or(&empty_map);
+        if let Some(entry) = exact_entry {
+            if entry.capabilities.display_mesh_only {
+                notes.push(format!(
+                    "几何 {}：仅显示网格，缺少精确 OCCT B-Rep；DFM 规则按 MissingInput 跳过，不生成无几何依据的风险",
+                    geometry_id.0
+                ));
+                continue;
+            }
+            if entry.capabilities.exact_open_shell && !entry.capabilities.exact_solid {
+                notes.push(format!(
+                    "几何 {}：仅恢复精确开放壳，缺少闭合实体；实体包含/射线/干涉查询按 UnsupportedGeometry 跳过",
+                    geometry_id.0
+                ));
+            }
+            if entry.source == crate::exact_geometry::ExactGeometrySource::XdeFallback {
+                notes.push(format!(
+                    "几何 {}：精确实体来自 XDE 受控回退（源：{}），非 CAD-IR 正式恢复",
+                    geometry_id.0, entry.geometry_quality
+                ));
+            }
+            for note in &request.exact_bundle.notes {
+                if note.starts_with(&format!("几何 {}：", geometry_id.0)) {
+                    notes.push(note.clone());
+                }
+            }
+        }
         let first_model = model_indices[0];
         let mesh = request.meshes.get(first_model).cloned();
         let tri_faces = match (exact, mesh.as_ref()) {
@@ -1495,6 +1530,7 @@ pub fn run_document_analysis(request: &DfmAnalysisRequest<'_>) -> DfmRunOutcome 
                 }
             }
         }
+        let geom_started = std::time::Instant::now();
         let adapter = DfmBrep::new(
             &brep,
             &solids,
@@ -1533,6 +1569,9 @@ pub fn run_document_analysis(request: &DfmAnalysisRequest<'_>) -> DfmRunOutcome 
                 })
             })
             .collect();
+        if std::env::var("DFM_DEBUG").is_ok() {
+            eprintln!("DFM_DEBUG geom {} faces={} occt={} prep={:?}", geometry_id.0, brep.faces.len(), adapter.occt_face_count, geom_started.elapsed());
+        }
         match dfm_rs::analyze_process(&input) {
             Ok(analysis) => {
                 let rows = build_rows(&analysis);
@@ -1574,6 +1613,7 @@ pub fn build_report_json(
     model_names: &[String],
     model_hierarchies: &[Vec<String>],
     notes: &[String],
+    exact_geometry: Option<&crate::exact_geometry::ExactGeometryBundle>,
 ) -> serde_json::Value {
     let mut context_json = serde_json::to_value(context).unwrap_or(serde_json::Value::Null);
     if let Some(object) = context_json.as_object_mut() {
@@ -1646,6 +1686,7 @@ pub fn build_report_json(
         "document": document_path,
         "elapsed_ms": elapsed_ms,
         "context": context_json,
+        "exact_geometry": exact_geometry.map(|bundle| bundle.report()),
         "results": results_json,
         "notes": notes,
     })
@@ -1690,6 +1731,7 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
         None => RuleMode::PalmettoCompatible,
     };
     let started = std::time::Instant::now();
+    let debug = std::env::var("DFM_DEBUG").is_ok();
     let is_step = model_path
         .extension()
         .and_then(|value| value.to_str())
@@ -1714,14 +1756,10 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
     let model_names: Vec<String> = models.iter().map(|model| model.name.clone()).collect();
     let model_hierarchies: Vec<Vec<String>> =
         models.iter().map(|model| model.hierarchy.clone()).collect();
-    let mut solids_by_geometry: HashMap<cad_ir::GeometryId, Vec<Solid>> = HashMap::new();
-    for exact in &exact_geometries {
-        if !exact.occt_solids.is_empty() {
-            solids_by_geometry
-                .entry(exact.geometry_id)
-                .or_insert_with(|| exact.occt_solids.iter().map(Solid::shallow).collect());
-        }
-    }
+    if debug { eprintln!("DFM_DEBUG stage import+consume {:?}", started.elapsed()); }
+    let exact_bundle = crate::exact_geometry::ExactGeometryBundle::build(&document, &exact_geometries);
+    if debug { eprintln!("DFM_DEBUG stage exact_bundle {:?}", started.elapsed()); }
+    let solids_by_geometry = exact_bundle.solids_by_geometry.clone();
     let mut state = DfmState::default();
     state.process = process;
     state.rule_mode = rule_mode;
@@ -1774,8 +1812,11 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
         features_by_geometry: &features_by_geometry,
         context: &context,
         cache: &[],
+        exact_bundle: &exact_bundle,
     };
+    if debug { eprintln!("DFM_DEBUG stage features {:?}", started.elapsed()); }
     let outcome = run_document_analysis(&request);
+    if debug { eprintln!("DFM_DEBUG stage analysis {:?}", started.elapsed()); }
     let report = build_report_json(
         Some(&model_path.display().to_string()),
         outcome.elapsed_ms,
@@ -1785,6 +1826,7 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
         &model_names,
         &model_hierarchies,
         &[cli_notes.clone(), outcome.notes.clone()].concat(),
+        Some(&exact_bundle),
     );
     let text = serde_json::to_string_pretty(&report).map_err(|e| format!("序列化失败：{e}"))?;
     std::fs::write(&output_path, text)
@@ -1933,6 +1975,7 @@ impl crate::MyCadApp {
             features_by_geometry: &features_by_geometry,
             context: &context,
             cache: &cache,
+            exact_bundle: &self.ir_exact_bundle,
         };
         let outcome = run_document_analysis(&request);
         self.dfm.last_elapsed_ms = outcome.elapsed_ms;
@@ -2328,6 +2371,7 @@ impl crate::MyCadApp {
             &model_names,
             &model_hierarchies,
             &self.dfm.notes,
+            Some(&self.ir_exact_bundle),
         );
         match serde_json::to_string_pretty(&report) {
             Ok(text) => match std::fs::write(path, text) {
@@ -2378,6 +2422,7 @@ impl crate::MyCadApp {
                     );
                     if crate::ribbon_button(ui, &label, &tip) && !active {
                         self.dfm.process = process;
+                        self.ai.model_ready = None;
                         self.dfm.status = format!(
                             "已切换工艺为 {}（点击“开始分析”重新计算）",
                             DfmState::process_label(process)
@@ -2545,6 +2590,7 @@ impl crate::MyCadApp {
                 }
                 DfmUiAction::SetProcess(process) => {
                     self.dfm.process = process;
+                    self.ai.model_ready = None;
                     self.dfm.status = format!(
                         "已切换工艺为 {}（点击“开始分析”重新计算）",
                         DfmState::process_label(process)
@@ -2579,6 +2625,7 @@ impl crate::MyCadApp {
                         });
                     if process != self.dfm.process {
                         self.dfm.process = process;
+                        self.ai.model_ready = None;
                         self.dfm.status = format!(
                             "已切换工艺为 {}（点击“开始分析”重新计算）",
                             DfmState::process_label(process)
