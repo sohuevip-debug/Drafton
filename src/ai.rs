@@ -651,7 +651,7 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
         PredictionTask::ManufacturingProcess,
         process,
         true,
-        false,
+        true,
         false,
         false,
         true,
