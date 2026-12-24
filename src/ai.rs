@@ -1239,7 +1239,7 @@ impl crate::MyCadApp {
     }
 
     /// AI 预测与 DFM 确定性结果的逐几何对照状态（6.4 的七种状态）。
-    pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
+pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
         let mut ids: Vec<u64> = Vec::new();
         for result in &self.ai.results {
             ids.push(result.geometry_id.0);
@@ -1293,41 +1293,36 @@ impl crate::MyCadApp {
                     "未评估",
                     "AI 未产生该几何结果（例如非单实体 B-Rep、缺少精确实体或提取失败）".into(),
                 ),
-                (Some(_), Some(dfm_result)) => {
+                (Some(ai_result), Some(dfm_result)) => {
                     let process = crate::dfm::DfmState::process_label(self.dfm.process);
-                    if !cross_enabled {
-                        (
-                            "ai_prediction",
-                            "AI预测",
-                            "DFM 结果存在但未启用对照（纯 AI 模式或关闭了 DFM 交叉验证）".into(),
-                        )
-                    } else if self.dfm.process != dfm_rs::ManufacturingProcess::CncMachining {
-                        (
-                            "conflict",
-                            "AI与DFM结果不一致",
-                            format!(
-                                "AI 面级类别均为机械加工步骤（车/铣/钻/磨），而 DFM 当前按「{process}」分析：工艺范围不一致"
-                            ),
-                        )
-                    } else if dfm_result.error_count() > 0 {
-                        (
-                            "verified_fail",
-                            "确定性验证不通过",
-                            format!("DFM 在「{process}」下发现 {} 个错误、{} 个警告", dfm_result.error_count(), dfm_result.warning_count()),
-                        )
-                    } else if dfm_result.warning_count() > 0 {
-                        (
-                            "verified_pass",
-                            "确定性验证通过",
-                            format!("DFM 在「{process}」下未发现错误，存在 {} 个警告", dfm_result.warning_count()),
-                        )
-                    } else {
-                        (
-                            "consistent",
-                            "AI与DFM结果一致",
-                            format!("AI 预测为机械加工步骤，DFM 在「{process}」下未发现错误或警告"),
-                        )
-                    }
+                    let ai_classes: Vec<&str> = ai_result
+                        .faces
+                        .iter()
+                        .map(|face| face.class_key.as_str())
+                        .collect();
+                    let note_prefix = format!("Geometry {} Quiddity", gid);
+                    let skipped = self.dfm.notes.iter().any(|note| {
+                        note.starts_with(&note_prefix)
+                            && (note.contains("跳过加工特征识别") || note.contains("识别失败"))
+                    });
+                    let dfm_feature_kinds: Vec<_> = dfm_result
+                        .features
+                        .iter()
+                        .map(|feature| feature.kind)
+                        .collect();
+                    let (status_key, status_label, detail) = evidence_comparison(
+                        &ai_classes,
+                        &dfm_feature_kinds,
+                        self.dfm.process,
+                        cross_enabled,
+                        skipped,
+                    );
+                    let dfm_context = format!(
+                        "DFM 按「{process}」报告错误 {}、警告 {}（仅作独立风险信息，不作为 AI 预测真伪依据）",
+                        dfm_result.error_count(),
+                        dfm_result.warning_count()
+                    );
+                    (status_key, status_label, format!("{detail}；{dfm_context}"))
                 }
             };
             rows.push(AiComparisonRow {
@@ -1997,9 +1992,15 @@ impl crate::MyCadApp {
                                 for row in &comparison {
                                     ui.label(format!("{}", row.geometry_id));
                                     let color = match row.status_key {
-                                        "consistent" | "verified_pass" => egui::Color32::from_rgb(120, 190, 120),
-                                        "verified_fail" | "conflict" => egui::Color32::from_rgb(224, 120, 96),
-                                        "not_verifiable" | "not_evaluated" => egui::Color32::from_rgb(190, 170, 110),
+                                        "evidence_supported" | "consistent" | "verified_pass" => {
+                                            egui::Color32::from_rgb(120, 190, 120)
+                                        }
+                                        "evidence_conflict" | "verified_fail" | "conflict" => {
+                                            egui::Color32::from_rgb(224, 120, 96)
+                                        }
+                                        "not_applicable" | "not_verifiable" | "not_evaluated" => {
+                                            egui::Color32::from_rgb(190, 170, 110)
+                                        }
                                         _ => egui::Color32::from_rgb(150, 170, 210),
                                     };
                                     ui.colored_label(color, row.status_label);
@@ -2094,5 +2095,159 @@ impl crate::MyCadApp {
         if request_run {
             self.ai_run_evaluation();
         }
+    }
+}
+
+/// Evidence-based comparison of one AI task against matching DFM evidence.
+///
+/// This never treats "DFM found no errors" as proof that an AI prediction is
+/// correct. It compares the same manufacturing proposition: a predicted
+/// drilling / turning / milling step against recognised hole / rotational /
+/// pocket-slot features with the same geometry identity and process scope.
+pub fn evidence_comparison(
+    ai_classes: &[&str],
+    dfm_features: &[dfm_rs::input::FeatureKind],
+    dfm_process: dfm_rs::ManufacturingProcess,
+    cross_enabled: bool,
+    feature_recognition_skipped: bool,
+) -> (&'static str, &'static str, String) {
+    use dfm_rs::input::FeatureKind;
+    if !cross_enabled {
+        return (
+            "ai_prediction",
+            "AI预测",
+            "未启用 DFM 交叉验证：仅保留 AI 预测，不做确定性验证".into(),
+        );
+    }
+    if dfm_process != dfm_rs::ManufacturingProcess::CncMachining {
+        return (
+            "not_applicable",
+            "工艺范围不适用",
+            "当前 DFM 工艺非 CNC 机加工；面级机加工工步预测与该工艺命题不一致，不对 DFM 错误/警告做真伪判定".into(),
+        );
+    }
+    if feature_recognition_skipped {
+        return (
+            "not_verifiable",
+            "不具备验证条件",
+            "DFM 加工特征识别被跳过或失败（非解析曲线/拓扑不完整），无法提供钻孔、车削、铣削证据".into(),
+        );
+    }
+    if ai_classes.is_empty() {
+        return ("not_evaluated", "未评估", "AI 未产生面级预测".into());
+    }
+    let count = |prefixes: &[&str]| -> usize {
+        ai_classes
+            .iter()
+            .filter(|class| prefixes.iter().any(|prefix| class.starts_with(prefix)))
+            .count()
+    };
+    let drilling = count(&["drilling"]);
+    let turning = count(&["rough_turning", "finish_turning", "turning"]);
+    let milling = count(&["rough_milling", "finish_milling", "milling"]);
+    let holes = dfm_features.iter().filter(|kind| **kind == FeatureKind::Hole).count();
+    let rotational = dfm_features.iter().filter(|kind| **kind == FeatureKind::Boss).count();
+    let removal = dfm_features
+        .iter()
+        .filter(|kind| matches!(kind, FeatureKind::Pocket | FeatureKind::Slot | FeatureKind::Groove))
+        .count();
+
+    if drilling >= turning && drilling >= milling {
+        if holes > 0 {
+            (
+                "evidence_supported",
+                "证据支持",
+                format!("AI 主要预测钻孔类工步（{drilling} 面）；DFM 识别到 {holes} 个孔特征，可作为孔工步几何证据（非完整工序验证）"),
+            )
+        } else {
+            (
+                "evidence_conflict",
+                "证据冲突",
+                format!("AI 主要预测钻孔类工步（{drilling} 面），但 DFM 未识别到孔特征；DFM 错误数不作为预测真伪依据"),
+            )
+        }
+    } else if turning >= milling {
+        if rotational > 0 {
+            (
+                "evidence_supported",
+                "证据支持",
+                format!("AI 主要预测车削类工步（{turning} 面）；DFM 识别到 {rotational} 个回转类特征，可部分支持回转轴证据"),
+            )
+        } else {
+            (
+                "not_verifiable",
+                "不具备验证条件",
+                "DFM 当前无车削回转特征/轴线约束证据，不能验证或否定车削工步预测".into(),
+            )
+        }
+    } else if removal > 0 {
+        (
+            "evidence_supported",
+            "证据支持",
+            format!("AI 主要预测铣削类工步（{milling} 面）；DFM 识别到 {removal} 个槽/型腔特征，可部分支持铣削可达性证据"),
+        )
+    } else {
+        (
+            "not_verifiable",
+            "不具备验证条件",
+            "DFM 未提供槽/型腔/可达性验证证据，不能验证或否定铣削工步预测".into(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dfm_rs::input::FeatureKind;
+
+    #[test]
+    fn dfm_no_errors_does_not_verify_ai_prediction() {
+        let ai_classes = vec!["drilling", "drilling_reaming", "drilling"];
+        let (key, _, detail) = evidence_comparison(
+            &ai_classes,
+            &[],
+            dfm_rs::ManufacturingProcess::CncMachining,
+            true,
+            false,
+        );
+        assert_eq!(key, "evidence_conflict");
+        assert!(detail.contains("DFM 错误数不作为预测真伪依据"));
+    }
+
+    #[test]
+    fn recognised_holes_support_drilling_evidence() {
+        let ai_classes = vec!["drilling", "rough_milling"];
+        let (key, _, _) = evidence_comparison(
+            &ai_classes,
+            &[FeatureKind::Hole],
+            dfm_rs::ManufacturingProcess::CncMachining,
+            true,
+            false,
+        );
+        assert_eq!(key, "evidence_supported");
+    }
+
+    #[test]
+    fn non_cnc_process_is_not_applicable() {
+        let (key, _, _) = evidence_comparison(
+            &["drilling"],
+            &[FeatureKind::Hole],
+            dfm_rs::ManufacturingProcess::SheetMetal,
+            true,
+            false,
+        );
+        assert_eq!(key, "not_applicable");
+    }
+
+    #[test]
+    fn skipped_feature_recognition_is_not_verifiable() {
+        let (key, _, _) = evidence_comparison(
+            &["drilling"],
+            &[],
+            dfm_rs::ManufacturingProcess::CncMachining,
+            true,
+            true,
+        );
+        assert_eq!(key, "not_verifiable");
     }
 }
