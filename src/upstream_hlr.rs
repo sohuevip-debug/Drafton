@@ -11,6 +11,9 @@ use crate::machining::legacy_quiddity::{
 pub(crate) type Views = Vec<(ProjectionView, Vec<BRepProjectedCurve>)>;
 
 fn camera(kind: ProjectionView) -> Result<View,String> {
+    if kind==ProjectionView::Custom {
+        return Err("自定义视图方向需要显式提供相机方向".into());
+    }
     let (direction,up)=kind.camera();
     View::new(direction,up).ok_or_else(||"Invalid Haecceity HLR camera".into())
 }
@@ -83,6 +86,24 @@ pub(crate) fn project_part_views(brep:&BRepTopology,part:&quiddity::kernel::brep
         result.push((view,curves));
     }
     Ok(result)
+}
+
+/// Project one view with an explicit camera direction supplied by the 3D
+/// viewport. The result is tagged as `ProjectionView::Custom`.
+pub(crate) fn project_part_custom_view(
+    brep:&BRepTopology, part:&quiddity::kernel::brep::Part,
+    toward:[f64;3], up:[f64;3],
+) -> Result<Vec<BRepProjectedCurve>,String> {
+    validate_part(brep,part)?;
+    if toward.iter().chain(up.iter()).any(|v|!v.is_finite()) {
+        return Err("自定义视图相机方向包含非有限值".into());
+    }
+    let camera=View::new(toward,up).ok_or("自定义视图相机方向无效")?;
+    let native=hlr::project_with_origin(part,&camera)
+        .map_err(|e|format!("当前视图 Haecceity HLR: {e}"))?;
+    let curves=map_curves(brep,part.edges.len(),ProjectionView::Custom,native)?;
+    if curves.is_empty(){return Err("当前视图 Haecceity 未返回曲线".into());}
+    Ok(curves)
 }
 
 /// The plane origin is expressed in source units, the normal is dimensionless.

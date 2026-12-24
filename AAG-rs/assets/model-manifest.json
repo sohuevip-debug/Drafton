@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "crate_version": "0.2.0-rc.1",
+  "architecture": "AAGNetGraphEncoder/MFInstSeg/full",
+  "upstream": {
+    "repository": "whjdark/AAGNet",
+    "commit": "e0e36b7a12a7f01a29d7be36efc22730d293a1bd",
+    "checkpoint_path": "weights/weight_on_MFInstseg.pth",
+    "checkpoint_git_blob": "cba2f05c35b83e89c757f7a7797f10de0a821355",
+    "checkpoint_size_bytes": 1785920,
+    "statistics_git_blob": "4aac723c126ed939d32cfdf6b5f67fc19293d89c"
+  },
+  "tensors": {
+    "face_attr": 10,
+    "edge_attr": 12,
+    "uv_grid": [
+      7,
+      5,
+      5
+    ],
+    "class_count": 25
+  },
+  "inference": {
+    "device": "CPU",
+    "dtype": "F32",
+    "dense_face_limit": 4096,
+    "stream_face_limit": 32768,
+    "default_row_block": 128
+  },
+  "status": "release candidate; full corpus gate required before stable release"
+}

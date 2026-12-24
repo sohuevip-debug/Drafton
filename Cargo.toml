@@ -12,6 +12,7 @@ path = "src/main.rs"
 [workspace]
 members = [
     ".",
+    "AAG-rs",
     "cad-ir-consumer",
     "occt-hlr",
     "occt-topology",
@@ -24,6 +25,7 @@ cadrum = { version = "0.9.3", git = "https://github.com/sohuevip-debug/cadrum", 
 cad-ir = { path = "../cad-IR" } # local centralized format adapters + canonical IR (all 10 parsers inlined, no nwdc-rs git dep)
 occt-hlr = { path = "occt-hlr" }
 occt-topology = { path = "occt-topology" }
+aag-rs = { path = "AAG-rs" }
 
 [dependencies]
 eframe = { version = "0.38", features = ["wgpu", "default_fonts"] }
@@ -37,12 +39,15 @@ rfd = "0.18.0"
 cadrum = { workspace = true }
 occt-hlr = { workspace = true }
 occt-topology = { workspace = true }
+aag-rs = { workspace = true }
 cad-ir = { workspace = true }
 cad-ir-consumer = { path = "cad-ir-consumer" }
 # Original recognition, dimension planning and Haecceity PMI presentation; no CLI.
 quiddity = { version = "=0.7.3", default-features = false, features = ["presentation"] }
 serde_json = "1"
 glam = "=0.30.10"
+# Phase 7: independent DFM analysis engine (rules, geometry analyses, process checks).
+dfm-rs = { path = "../DFM-rs" }
 
 [patch.crates-io]
 cadrum = { version = "0.9.3", git = "https://github.com/sohuevip-debug/cadrum", rev = "b5cf04cddd86205dc74a472d78957ff711dfcd3b" }

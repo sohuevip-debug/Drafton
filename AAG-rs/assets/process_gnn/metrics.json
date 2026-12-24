@@ -1,0 +1,596 @@
+{
+  "protocol": "process-gnn-rust-v1",
+  "source_dataset": "synthetic generator from mah95/Deep-Transfer-Learning-with-Graph-Neural-Networks-for-the-Selection-of-Manufacturing-Processes (Apache-2.0)",
+  "dataset_note": "Newly generated with the upstream generator via an OCP compatibility shim; NOT the original paper dataset or original weights.",
+  "hidden": 64,
+  "layers": 2,
+  "classes": [
+    "rough_turning",
+    "rough_milling",
+    "drilling",
+    "finish_turning",
+    "finish_milling",
+    "drilling_reaming",
+    "turning_grinding",
+    "milling_grinding",
+    "drilling_grinding"
+  ],
+  "epochs": 160,
+  "seed": 42,
+  "batch": 16,
+  "lr": 0.003,
+  "samples_total": 320,
+  "samples_skipped": [],
+  "split": {
+    "train": 224,
+    "val": 48,
+    "test": 48
+  },
+  "train": {
+    "faces": 6009,
+    "accuracy": 0.9549009818605425,
+    "macro_f1": 0.9713932218052572,
+    "per_class": [
+      {
+        "class_id": 1,
+        "key": "rough_turning",
+        "support": 702,
+        "precision": 0.9788434414668548,
+        "recall": 0.9886039886039886,
+        "f1": 0.9836995038979447
+      },
+      {
+        "class_id": 2,
+        "key": "rough_milling",
+        "support": 2400,
+        "precision": 0.9820627802690582,
+        "recall": 0.9125,
+        "f1": 0.9460043196544277
+      },
+      {
+        "class_id": 3,
+        "key": "drilling",
+        "support": 901,
+        "precision": 0.9713971397139713,
+        "recall": 0.9800221975582686,
+        "f1": 0.9756906077348066
+      },
+      {
+        "class_id": 4,
+        "key": "finish_turning",
+        "support": 142,
+        "precision": 0.9659863945578231,
+        "recall": 1.0,
+        "f1": 0.9826989619377162
+      },
+      {
+        "class_id": 5,
+        "key": "finish_milling",
+        "support": 599,
+        "precision": 0.935126582278481,
+        "recall": 0.986644407345576,
+        "f1": 0.9601949634443542
+      },
+      {
+        "class_id": 6,
+        "key": "drilling_reaming",
+        "support": 248,
+        "precision": 0.992,
+        "recall": 1.0,
+        "f1": 0.9959839357429718
+      },
+      {
+        "class_id": 7,
+        "key": "turning_grinding",
+        "support": 153,
+        "precision": 0.9935064935064936,
+        "recall": 1.0,
+        "f1": 0.996742671009772
+      },
+      {
+        "class_id": 8,
+        "key": "milling_grinding",
+        "support": 796,
+        "precision": 0.845054945054945,
+        "recall": 0.9660804020100503,
+        "f1": 0.9015240328253223
+      },
+      {
+        "class_id": 9,
+        "key": "drilling_grinding",
+        "support": 68,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    ],
+    "confusion_matrix": [
+      [
+        694,
+        1,
+        3,
+        1,
+        1,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        10,
+        2190,
+        22,
+        2,
+        37,
+        0,
+        0,
+        139,
+        0
+      ],
+      [
+        5,
+        6,
+        883,
+        2,
+        2,
+        1,
+        0,
+        2,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        142,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        8,
+        0,
+        0,
+        591,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        248,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        153,
+        0,
+        0
+      ],
+      [
+        0,
+        25,
+        1,
+        0,
+        1,
+        0,
+        0,
+        769,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        68
+      ]
+    ]
+  },
+  "val": {
+    "faces": 1325,
+    "accuracy": 0.4611320754716981,
+    "macro_f1": 0.2986868279056586,
+    "per_class": [
+      {
+        "class_id": 1,
+        "key": "rough_turning",
+        "support": 192,
+        "precision": 0.572972972972973,
+        "recall": 0.5520833333333334,
+        "f1": 0.5623342175066313
+      },
+      {
+        "class_id": 2,
+        "key": "rough_milling",
+        "support": 529,
+        "precision": 0.5865384615384616,
+        "recall": 0.5765595463137996,
+        "f1": 0.5815061963775023
+      },
+      {
+        "class_id": 3,
+        "key": "drilling",
+        "support": 199,
+        "precision": 0.5833333333333334,
+        "recall": 0.6331658291457286,
+        "f1": 0.6072289156626506
+      },
+      {
+        "class_id": 4,
+        "key": "finish_turning",
+        "support": 40,
+        "precision": 0.19047619047619047,
+        "recall": 0.2,
+        "f1": 0.1951219512195122
+      },
+      {
+        "class_id": 5,
+        "key": "finish_milling",
+        "support": 117,
+        "precision": 0.16363636363636364,
+        "recall": 0.15384615384615385,
+        "f1": 0.15859030837004406
+      },
+      {
+        "class_id": 6,
+        "key": "drilling_reaming",
+        "support": 50,
+        "precision": 0.1794871794871795,
+        "recall": 0.14,
+        "f1": 0.15730337078651685
+      },
+      {
+        "class_id": 7,
+        "key": "turning_grinding",
+        "support": 34,
+        "precision": 0.12195121951219512,
+        "recall": 0.14705882352941177,
+        "f1": 0.13333333333333333
+      },
+      {
+        "class_id": 8,
+        "key": "milling_grinding",
+        "support": 149,
+        "precision": 0.22580645161290322,
+        "recall": 0.2348993288590604,
+        "f1": 0.23026315789473684
+      },
+      {
+        "class_id": 9,
+        "key": "drilling_grinding",
+        "support": 15,
+        "precision": 0.058823529411764705,
+        "recall": 0.06666666666666667,
+        "f1": 0.0625
+      }
+    ],
+    "confusion_matrix": [
+      [
+        106,
+        15,
+        10,
+        28,
+        2,
+        2,
+        25,
+        3,
+        1
+      ],
+      [
+        20,
+        305,
+        27,
+        1,
+        70,
+        2,
+        3,
+        98,
+        3
+      ],
+      [
+        7,
+        31,
+        126,
+        0,
+        1,
+        20,
+        1,
+        4,
+        9
+      ],
+      [
+        26,
+        2,
+        1,
+        8,
+        0,
+        0,
+        3,
+        0,
+        0
+      ],
+      [
+        7,
+        73,
+        1,
+        0,
+        18,
+        2,
+        2,
+        14,
+        0
+      ],
+      [
+        2,
+        6,
+        31,
+        0,
+        0,
+        7,
+        1,
+        1,
+        2
+      ],
+      [
+        15,
+        6,
+        4,
+        4,
+        0,
+        0,
+        5,
+        0,
+        0
+      ],
+      [
+        2,
+        82,
+        7,
+        1,
+        19,
+        1,
+        1,
+        35,
+        1
+      ],
+      [
+        0,
+        0,
+        9,
+        0,
+        0,
+        5,
+        0,
+        0,
+        1
+      ]
+    ]
+  },
+  "test": {
+    "faces": 1312,
+    "accuracy": 0.4367378048780488,
+    "macro_f1": 0.28258584039536255,
+    "per_class": [
+      {
+        "class_id": 1,
+        "key": "rough_turning",
+        "support": 178,
+        "precision": 0.5606936416184971,
+        "recall": 0.5449438202247191,
+        "f1": 0.5527065527065527
+      },
+      {
+        "class_id": 2,
+        "key": "rough_milling",
+        "support": 528,
+        "precision": 0.5881147540983607,
+        "recall": 0.5435606060606061,
+        "f1": 0.5649606299212598
+      },
+      {
+        "class_id": 3,
+        "key": "drilling",
+        "support": 200,
+        "precision": 0.5774647887323944,
+        "recall": 0.615,
+        "f1": 0.5956416464891041
+      },
+      {
+        "class_id": 4,
+        "key": "finish_turning",
+        "support": 36,
+        "precision": 0.11764705882352941,
+        "recall": 0.1111111111111111,
+        "f1": 0.11428571428571428
+      },
+      {
+        "class_id": 5,
+        "key": "finish_milling",
+        "support": 114,
+        "precision": 0.11764705882352941,
+        "recall": 0.10526315789473684,
+        "f1": 0.1111111111111111
+      },
+      {
+        "class_id": 6,
+        "key": "drilling_reaming",
+        "support": 59,
+        "precision": 0.29310344827586204,
+        "recall": 0.288135593220339,
+        "f1": 0.2905982905982906
+      },
+      {
+        "class_id": 7,
+        "key": "turning_grinding",
+        "support": 29,
+        "precision": 0.07894736842105263,
+        "recall": 0.10344827586206896,
+        "f1": 0.08955223880597014
+      },
+      {
+        "class_id": 8,
+        "key": "milling_grinding",
+        "support": 151,
+        "precision": 0.15760869565217392,
+        "recall": 0.19205298013245034,
+        "f1": 0.17313432835820897
+      },
+      {
+        "class_id": 9,
+        "key": "drilling_grinding",
+        "support": 17,
+        "precision": 0.045454545454545456,
+        "recall": 0.058823529411764705,
+        "f1": 0.05128205128205128
+      }
+    ],
+    "confusion_matrix": [
+      [
+        97,
+        16,
+        16,
+        17,
+        1,
+        1,
+        21,
+        8,
+        1
+      ],
+      [
+        15,
+        287,
+        20,
+        2,
+        72,
+        3,
+        8,
+        118,
+        3
+      ],
+      [
+        11,
+        19,
+        123,
+        2,
+        2,
+        28,
+        0,
+        4,
+        11
+      ],
+      [
+        21,
+        1,
+        4,
+        4,
+        1,
+        1,
+        4,
+        0,
+        0
+      ],
+      [
+        2,
+        70,
+        7,
+        0,
+        12,
+        0,
+        1,
+        22,
+        0
+      ],
+      [
+        2,
+        5,
+        24,
+        2,
+        0,
+        17,
+        1,
+        2,
+        6
+      ],
+      [
+        15,
+        2,
+        2,
+        6,
+        0,
+        1,
+        3,
+        0,
+        0
+      ],
+      [
+        10,
+        87,
+        8,
+        1,
+        14,
+        2,
+        0,
+        29,
+        0
+      ],
+      [
+        0,
+        1,
+        9,
+        0,
+        0,
+        5,
+        0,
+        1,
+        1
+      ]
+    ]
+  },
+  "history_tail": [
+    {
+      "epoch": 156,
+      "loss": 0.03459835717720645,
+      "val_accuracy": 0.4550943396226415
+    },
+    {
+      "epoch": 157,
+      "loss": 0.03433260454663208,
+      "val_accuracy": 0.4550943396226415
+    },
+    {
+      "epoch": 158,
+      "loss": 0.034271196728306155,
+      "val_accuracy": 0.4550943396226415
+    },
+    {
+      "epoch": 159,
+      "loss": 0.03442790811615331,
+      "val_accuracy": 0.4550943396226415
+    },
+    {
+      "epoch": 160,
+      "loss": 0.034739471173712184,
+      "val_accuracy": 0.4550943396226415
+    }
+  ]
+}

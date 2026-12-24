@@ -98,7 +98,7 @@ fn real_inventor_parts_land_on_their_source_world_bounds() {
 
 fn model_bounds(case: &str) -> Vec<[[f64; 3]; 2]> {
     let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../cad-IR/tests/fixtures/inventor/cad-convert/asm")
+        .join("../../cad-IR/tests/fixtures/inventor/cad-convert/asm")
         .join(format!("{case}.iam"));
     let document = cad_ir::adapters::inventor::read_file_document(&input)
         .unwrap_or_else(|error| panic!("{}: {error}", input.display()));

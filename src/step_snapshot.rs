@@ -101,6 +101,10 @@ fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParamete
             3 if p1.abs()>0.&&p1.abs()<std::f64::consts::FRAC_PI_2=>SurfaceGeometry::Cone{origin:o,axis:a,semi_angle:p1},
             4 if p1>0.=>SurfaceGeometry::Sphere{center:o,radius:p1},
             5 if p1>p2&&p2>0.=>SurfaceGeometry::Torus{center:o,axis:a,major_radius:p1,minor_radius:p2},
+            // A self-intersecting / degenerate torus (minor radius >= major radius)
+            // has no valid neutral torus carrier. Keep its exact topology as a
+            // non-analytic carrier instead of discarding the whole solid.
+            5=>SurfaceGeometry::Other{type_name:"OCCT degenerate torus".into()},
             6=>SurfaceGeometry::Other{type_name:"OCCT non-analytic surface".into()},
             _=>return Err("invalid face carrier".into()),
         };
@@ -124,14 +128,16 @@ fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParamete
         }
         if roles.iter().filter(|&&r|r==WireRole::Outer).count()!=1{return Err("ambiguous face outer wire".into());}
         let face_id=id(FACE,i);
-        if kind<=5 {if let Some(frame)=frame{frames.surfaces.insert(face_id,frame);}}
+        let analytic_surface=matches!(&surface,SurfaceGeometry::Plane{..}|SurfaceGeometry::Cylinder{..}
+            |SurfaceGeometry::Cone{..}|SurfaceGeometry::Sphere{..}|SurfaceGeometry::Torus{..});
+        if analytic_surface {if let Some(frame)=frame{frames.surfaces.insert(face_id,frame);}}
         if kind==3&&version>=3{if p2<0.0{return Err("negative cone radius".into());}frames.cone_reference_radii.insert(face_id,p2);}
         shell_faces[shell_index-1].push(face_id);
         // CAD-IR only accepts periodic flags when the carrier exposes a known
         // parameterization. OCCT's non-analytic bucket also contains periodic
         // BSpline/offset surfaces, but SurfaceGeometry::Other has no period
         // domain. Preserve source flags in the signature; never invent a domain.
-        let (u_periodic,v_periodic)=if kind==6{(false,false)}else{(u_periodic,v_periodic)};
+        let (u_periodic,v_periodic)=if analytic_surface{(u_periodic,v_periodic)}else{(false,false)};
         b.faces.push(BRepFace{id:face_id,wires,wire_roles:roles,edge_curves:Vec::new(),uv_bounds:None,
             u_periodic,v_periodic,surface,orientation,tolerance,material_index:None});
         signatures.push(FaceSignature{area,center,source_u_periodic,source_v_periodic});
@@ -146,6 +152,33 @@ fn read_with_frames(raw:&[f64])->R<(BRepTopology,Vec<FaceSignature>,BRepParamete
     Ok((b,signatures,frames,witnesses))
 }
 fn distance(a:[f64;3],b:[f64;3])->f64{(a[0]-b[0]).hypot(a[1]-b[1]).hypot(a[2]-b[2])}
+fn directions_parallel(a:[f64;3],b:[f64;3])->bool{
+    let (la,lb)=((a[0]*a[0]+a[1]*a[1]+a[2]*a[2]).sqrt(),(b[0]*b[0]+b[1]*b[1]+b[2]*b[2]).sqrt());
+    if la<=0.||lb<=0.{return false;}
+    ((a[0]*b[0]+a[1]*b[1]+a[2]*b[2])/(la*lb)).abs()>=1.-1e-6
+}
+fn native_face_surface_matches(source:&SurfaceGeometry,native:&cadrum::Surface)->bool{
+    use cadrum::SurfaceKind as K;
+    let origin=[native.origin.x,native.origin.y,native.origin.z];
+    let native_axis=[native.axis_z.x,native.axis_z.y,native.axis_z.z];
+    let point_tolerance=1e-4*(1.0+origin.iter().fold(0.0_f64,|m,x|m.max(x.abs())));
+    let radius_tolerance=|r:f64|1e-4*(1.0+r.abs());
+    match (source,&native.kind){
+        (SurfaceGeometry::Plane{origin:p,normal:n},K::Plane)=>
+            distance(origin,p.0)<=point_tolerance&&directions_parallel(n.0,native_axis),
+        (SurfaceGeometry::Cylinder{origin:p,axis:a,radius},K::Cylinder{radius:r})=>
+            distance(origin,p.0)<=point_tolerance&&directions_parallel(a.0,native_axis)&&(*radius-r).abs()<=radius_tolerance(*radius),
+        (SurfaceGeometry::Cone{origin:p,axis:a,semi_angle},K::Cone{semi_angle:angle,..})=>
+            distance(origin,p.0)<=point_tolerance&&directions_parallel(a.0,native_axis)&&(*semi_angle-angle).abs()<=1e-6,
+        (SurfaceGeometry::Sphere{center,radius},K::Sphere{radius:r})=>
+            distance(origin,center.0)<=point_tolerance&&(*radius-r).abs()<=radius_tolerance(*radius),
+        (SurfaceGeometry::Torus{center,axis,major_radius,minor_radius},K::Torus{major_radius:major,minor_radius:minor})=>
+            distance(origin,center.0)<=point_tolerance&&directions_parallel(axis.0,native_axis)&&
+                (*major_radius-major).abs()<=radius_tolerance(*major_radius)&&(*minor_radius-minor).abs()<=radius_tolerance(*minor_radius),
+        (SurfaceGeometry::BSpline(_)|SurfaceGeometry::Other{..},_)=>true,
+        _=>false,
+    }
+}
 fn unique<T:Copy>(mut items:impl Iterator<Item=T>)->R<T>{
     let x=items.next().ok_or("no geometry identity match")?;
     if items.next().is_some(){Err("ambiguous geometry identity match".into())}else{Ok(x)}
@@ -160,34 +193,54 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
     if native_faces.len()!=brep.faces.len()||native_edges.len()!=brep.edges.len(){return Err("native topology count mismatch".into());}
 
     // OCCT face queries and edge exploration cross the FFI boundary. The old
-    // matcher repeated area(), center() and iter_edge() for every candidate
-    // pair (quadratic FFI traffic on large STEP parts). Snapshot each native
-    // face once, then perform the same strict geometric/adjacency comparison
-    // against Rust-owned signatures.
-    let native_face_signatures:Vec<_>=native_faces.iter().map(|face|{
-        let area=face.area();
-        let center=face.center().to_array();
-        let edge_count=face.iter_edge().map(|edge|edge.id()).collect::<BTreeSet<_>>().len();
-        (face.id(),area,center,edge_count)
-    }).collect();
-    let mut native_face_signatures=native_face_signatures;
-    native_face_signatures.sort_by(|a,b|a.1.total_cmp(&b.1));
+    // matcher called area() and center() (two GProp passes per face) on every
+    // native face; on a 15k-face STEP assembly that alone costs ~12 s CPU.
+    // Both sides traverse faces in the same depth-first TopExp order, so map
+    // by index first and verify the carrier surface + incident edge count;
+    // only if that verification fails fall back to the exact GProp matcher.
     let mut faces=HashMap::new();let mut reverse=HashMap::new();
-    for (f,s) in brep.faces.iter().zip(&sig){
-        let tolerance=4.*f.tolerance.max(1e-8);
-        let edge_count=graph.face_edges(f.id).len();
-        let area_tolerance=s.area*1e-8+tolerance*tolerance;
-        let lower=s.area-area_tolerance;
-        let upper=s.area+area_tolerance;
-        let begin=native_face_signatures.partition_point(|entry|entry.1<lower);
-        let end=native_face_signatures.partition_point(|entry|entry.1<=upper);
-        let native=unique(native_face_signatures[begin..end].iter().filter(|(_,area,center,count)|{
-            area.is_finite()&&center.iter().all(|x|x.is_finite())&&
-                (*area-s.area).abs()<=area_tolerance&&
-                distance(*center,s.center)<=tolerance&&*count==edge_count
-        }).map(|(id,_,_,_)|*id))?;
-        if reverse.insert(native,f.id).is_some(){return Err("duplicate face mapping".into());}
-        faces.insert(f.id,native);
+    let order_matches=native_faces.len()==brep.faces.len()
+        && native_faces.iter().zip(&brep.faces).all(|(native,f)|{
+            let edge_count=graph.face_edges(f.id).len();
+            let surface_ok=match native.surface(){
+                Some(surface)=>native_face_surface_matches(&f.surface,&surface),
+                None=>true,
+            };
+            native.iter_edge().count()==edge_count&&surface_ok
+        });
+    if order_matches {
+        let mut seen_native=BTreeSet::new();
+        for (native,f) in native_faces.iter().zip(&brep.faces){
+            let native_id=native.id();
+            if !seen_native.insert(native_id)||reverse.insert(native_id,f.id).is_some(){break;}
+            faces.insert(f.id,native_id);
+        }
+    }
+    if faces.len()!=brep.faces.len()||reverse.len()!=brep.faces.len(){
+        faces.clear();reverse.clear();
+        let mut native_face_signatures:Vec<_>=native_faces.iter().map(|face|{
+            let area=face.area();
+            let center=face.center().to_array();
+            let edge_count=face.iter_edge().map(|edge|edge.id()).collect::<BTreeSet<_>>().len();
+            (face.id(),area,center,edge_count)
+        }).collect();
+        native_face_signatures.sort_by(|a,b|a.1.total_cmp(&b.1));
+        for (f,s) in brep.faces.iter().zip(&sig){
+            let tolerance=4.*f.tolerance.max(1e-8);
+            let edge_count=graph.face_edges(f.id).len();
+            let area_tolerance=s.area*1e-8+tolerance*tolerance;
+            let lower=s.area-area_tolerance;
+            let upper=s.area+area_tolerance;
+            let begin=native_face_signatures.partition_point(|entry|entry.1<lower);
+            let end=native_face_signatures.partition_point(|entry|entry.1<=upper);
+            let native=unique(native_face_signatures[begin..end].iter().filter(|(_,area,center,count)|{
+                area.is_finite()&&center.iter().all(|x|x.is_finite())&&
+                    (*area-s.area).abs()<=area_tolerance&&
+                    distance(*center,s.center)<=tolerance&&*count==edge_count
+            }).map(|(id,_,_,_)|*id))?;
+            if reverse.insert(native,f.id).is_some(){return Err("duplicate face mapping".into());}
+            faces.insert(f.id,native);
+        }
     }
     let mut native_incidence=BTreeMap::<u64,BTreeSet<TopologyId>>::new();
     for f in native_faces{
@@ -195,6 +248,7 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
         for e in f.iter_edge(){native_incidence.entry(e.id()).or_default().insert(source);}
     }
     let vertices:HashMap<_,_>=brep.vertices.iter().map(|v|(v.id,v.point.0)).collect();
+    let vertex_tolerances:HashMap<_,_>=brep.vertices.iter().map(|v|(v.id,v.tolerance)).collect();
     // As with faces, cache native edge endpoint/parameter queries once. The
     // edge matcher remains exact and rejects ambiguous identities.
     let native_edge_signatures:Vec<_>=native_edges.iter().map(|edge|{
@@ -213,9 +267,19 @@ pub fn extract(solid:&Solid)->R<Snapshot>{
     }
     let mut edges=HashMap::new();let mut used=BTreeSet::new();
     for e in &brep.edges{
-        let p=vertices[&e.vertices[0]];let q=vertices[e.vertices.last().ok_or("missing edge vertex")?];
+        let first_vertex=e.vertices[0];
+        let last_vertex=*e.vertices.last().ok_or("missing edge vertex")?;
+        let p=vertices[&first_vertex];let q=vertices[&last_vertex];
         let wanted:BTreeSet<_>=graph.edge_faces(e.id).iter().copied().collect();
-        let t=4.*e.tolerance.max(1e-8);
+        // A curve endpoint may deviate from the stored vertex point by up to the
+        // vertex tolerance (real-world STEP parts routinely carry vertex
+        // tolerances of 1e-5..4e-4 while the edge tolerance stays at 1e-7).
+        // The identity proof still requires a unique candidate by incidence,
+        // range, closedness and degeneracy.
+        let t=4.*e.tolerance
+            .max(vertex_tolerances.get(&first_vertex).copied().unwrap_or(0.))
+            .max(vertex_tolerances.get(&last_vertex).copied().unwrap_or(0.))
+            .max(1e-8);
         let degenerated=edge_witnesses.get(&e.id).ok_or("native edge witness missing")?.is_empty();
         let candidates=native_edges_by_incidence.get(&wanted)
             .ok_or("no native edge with matching face incidence")?;

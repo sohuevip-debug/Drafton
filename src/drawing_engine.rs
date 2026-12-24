@@ -323,7 +323,12 @@ pub(crate) fn validate_native_exact(exact:&Exact,points:&[[f64;2]])->Result<(),S
     }
     for (end,sample) in ends.iter().zip(samples){
         let scale=end.iter().chain(sample.iter()).fold(1.0_f64,|a,b|a.max(b.abs()));
-        let tol=1e-5_f64.max(scale*1e-12);
+        // Haecceity pins a sampled stretch's ends to the edge's vertices, which a
+        // STEP file may leave a few 1e-4 mm off the curve (its own chord tolerance
+        // is 2e-4 mm), while the exact interval ends at the curve parameter of
+        // those vertices. Accept that documented sampling offset; a reversed,
+        // shifted or foreign interval still fails by orders of magnitude.
+        let tol=1e-3_f64.max(scale*1e-12);
         if (end[0]-sample[0]).hypot(end[1]-sample[1])>tol{
             return Err("Haecceity exact interval disagrees with original sampled endpoints".into());
         }
@@ -909,6 +914,9 @@ mod tests {
     fn exact_native_interval_must_keep_its_original_endpoint_order(){
         let exact=Exact::Line([1.,2.],[3.,4.]);
         assert!(validate_native_exact(&exact,&[[1.,2.],[2.,3.],[3.,4.]]).is_ok());
+        // Haecceity pins sampled ends to the edge's vertices, which a STEP file
+        // may leave a few 1e-4 mm off the curve; that offset is accepted.
+        assert!(validate_native_exact(&exact,&[[1.,2.],[2.,3.],[3.0002,4.]]).is_ok());
         assert!(validate_native_exact(&exact,&[[3.,4.],[1.,2.]]).is_err());
         assert!(validate_native_exact(&exact,&[[1.,2.],[3.01,4.]]).is_err());
     }

@@ -1,0 +1,4 @@
+/target/
+/upstream/
+*.pth
+*.safetensors

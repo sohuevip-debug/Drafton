@@ -285,7 +285,20 @@ fn geometry(
             Err(error) => { diagnostics.push(error); None }
         }
     });
-    let machining = recognition.as_ref().map(|result|upstream_evaluation_export(result,id)).unwrap_or(Value::Null);
+    let machining = recognition.as_ref().map(|result| {
+        let mut export = upstream_evaluation_export(result, id);
+        if let Some(step) = mapped {
+            match legacy_quiddity::step_feature_inventory(step, id, result) {
+                Ok(inventory) => export["step_feature_inventory"] = inventory,
+                Err(reason) => {
+                    diagnostics.push(format!("STEP 特征身份映射：{reason}"));
+                    export["step_feature_inventory_error"] = json!(reason);
+                    export["complete"] = json!(false);
+                }
+            }
+        }
+        export
+    }).unwrap_or(Value::Null);
     let topology = recognition.map(|result|result.topo_features).unwrap_or_default();
     let mut topology_counts = BTreeMap::<String, usize>::new();
     let topology_features: Vec<_> = topology.iter().map(|feature| {

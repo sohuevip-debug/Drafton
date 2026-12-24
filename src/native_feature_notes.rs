@@ -26,6 +26,15 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
         ("semicircular_blind_slots","SemicircularBlindSlot")=>("ROUND BOTTOM BLIND SLOT",&[("length","L"),("radius","R"),("straight_height","STRAIGHT H")]),
         ("v_channels","VChannel")=>("V CHANNEL",&[("length","L"),("width","W"),("depth","D"),("included_angle_degrees","INCLUDED ANGLE")]),
         ("rectangular_through_notches","RectangularThroughNotch")=>("THROUGH NOTCH",&[("width","W"),("depth","D"),("thickness","THICKNESS")]),
+        ("grooves","Groove")=>("GROOVE",&[("diameter","DIA"),("width","W")]),
+        ("local_steps","LocalStep")=>("LOCAL STEP",&[("length","L"),("height","H"),("depth","D")]),
+        ("circular_blind_steps","CircularBlindStep")=>("CIRCULAR BLIND STEP",&[("radius","R"),("length","L")]),
+        ("rectangular_blind_slots","RectangularBlindSlot")=>("RECTANGULAR BLIND SLOT",&[("length","L"),("width","W"),("depth","D")]),
+        ("round_bottom_blind_slots","RoundBottomBlindSlot")=>("ROUND BOTTOM SLOT",&[("length","L"),("radius","R"),("flat_width","FLAT W")]),
+        ("double_d_bores","DoubleDBore")=>("DOUBLE D BORE",&[("major_diameter","MAJOR DIA"),("across_flats","AF"),("depth","D")]),
+        ("prismatic_pockets","PrismaticPocket")=>("PRISMATIC POCKET",&[("sides","SIDES"),("depth","D")]),
+        ("thin_wall_bodies","ThinWallBody")=>("THIN WALL",&[("thickness","THICKNESS")]),
+        ("modelled_threads","ModelledThread")=>("MODELLED THREAD",&[("major_diameter","MAJOR DIA"),("minor_diameter","MINOR DIA"),("pitch","PITCH"),("starts","STARTS"),("length","L")]),
         _=>return None,
     };
     let mut values=fields.iter().map(|&(key,_)|record.parameters.get(key)?.as_f64().filter(|v|v.is_finite()&&*v>0.).map(|v|(key,v))).collect::<Option<Vec<_>>>()?;
@@ -52,6 +61,21 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
                 "internal" if mouth<bottom=>"INTERNAL V GROOVE",_=>return None
             }
         },
+        "modelled_threads"=>{
+            if value("major_diameter")?<=value("minor_diameter")?||record.parameters.get("starts")?.as_u64()?==0{return None;}
+            match (record.parameters.get("side")?.as_str()?,record.parameters.get("hand")?.as_str()?){
+                ("internal","left")=>"INTERNAL LH THREAD",("internal","right")=>"INTERNAL RH THREAD",
+                ("external","left")=>"EXTERNAL LH THREAD",("external","right")=>"EXTERNAL RH THREAD",_=>return None,
+            }
+        },
+        "double_d_bores"=>{
+            if value("major_diameter")?<=value("across_flats")?{return None;}
+            if record.parameters.get("through")?.as_bool()?{"DOUBLE D THROUGH BORE"}else{"DOUBLE D BLIND BORE"}
+        },
+        "prismatic_pockets"=>{
+            if record.parameters.get("sides")?.as_u64()?<3{return None;}
+            label
+        },
         _=>label,
     };
     let optional=match record.family.as_str(){"v_channels"=>Some("trough_radius"),"rectangular_through_notches"=>Some("corner_radius"),_=>None};
@@ -66,7 +90,7 @@ fn quantities(record:&Record)->Option<(&'static str,Vec<(&'static str,f64)>)>{
 fn note_text(label:&str,values:&[(&str,f64)])->Result<String,String>{
     let mut text=label.to_string();
     for &(key,value) in values{
-        let prefix=match key{"radius"=>"R","leg1"=>"LEG1 ","leg2"=>"LEG2 ","width"=>"W ","length"=>"L ","depth"=>"D ","diameter"=>"DIA ","height"=>"H ","inner_radius"=>"RI ","outer_radius"=>"RO ","inner_diameter"=>"ID ","outer_diameter"=>"OD ","ring_diameter"=>"RING DIA ","bottom_radius"=>"R","across_flats"=>"AF ","straight_height"=>"STRAIGHT H ","included_angle_degrees"=>"INCLUDED ANGLE ","thickness"=>"THICKNESS ","trough_radius"=>"TROUGH R","corner_radius"=>"CORNER R","large_diameter"=>"LARGE DIA ","small_diameter"=>"SMALL DIA ","mouth_diameter"=>"MOUTH DIA ","bottom_diameter"=>"BOTTOM DIA ","included_angle"=>"INCLUDED ANGLE ",_=>return Err("未知原版参考量".into())};
+        let prefix=match key{"radius"=>"R","leg1"=>"LEG1 ","leg2"=>"LEG2 ","width"=>"W ","length"=>"L ","depth"=>"D ","diameter"=>"DIA ","height"=>"H ","inner_radius"=>"RI ","outer_radius"=>"RO ","inner_diameter"=>"ID ","outer_diameter"=>"OD ","ring_diameter"=>"RING DIA ","bottom_radius"=>"R","across_flats"=>"AF ","straight_height"=>"STRAIGHT H ","included_angle_degrees"=>"INCLUDED ANGLE ","thickness"=>"THICKNESS ","trough_radius"=>"TROUGH R","corner_radius"=>"CORNER R","large_diameter"=>"LARGE DIA ","small_diameter"=>"SMALL DIA ","mouth_diameter"=>"MOUTH DIA ","bottom_diameter"=>"BOTTOM DIA ","included_angle"=>"INCLUDED ANGLE ","major_diameter"=>"MAJOR DIA ","minor_diameter"=>"MINOR DIA ","pitch"=>"PITCH ","starts"=>"STARTS ","sides"=>"SIDES ","flat_width"=>"FLAT W ",_=>return Err("未知原版参考量".into())};
         let value=pmi::Decimal::parse(&value.to_string()).map_err(|e|format!("原版参考量数字转换失败：{e:?}"))?;
         text.push_str(&format!(" {prefix}{}",presentation::tolerance::number(&value)));
         if matches!(key,"included_angle_degrees"|"included_angle"){text.push('°');}

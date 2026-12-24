@@ -1,0 +1,8 @@
+{
+  "schema": "drafton.native-recognition-baseline.v1",
+  "status": "not_run",
+  "reason": "本阶段仅完成依赖和功能审计，未执行本地编译、测试或真实模型回归",
+  "quiddity_version": "0.7.3",
+  "models": [],
+  "metrics": null
+}

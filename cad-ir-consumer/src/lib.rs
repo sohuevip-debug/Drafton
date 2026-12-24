@@ -1639,10 +1639,41 @@ fn materialize_exact_geometry_mesh(
                 opts.resolution = 6;
             }
             let tessellated = if matches!(document.source.format, SourceFormat::InventorIam | SourceFormat::InventorIpt) {
-                cad_ir::brep_tessellate::tessellate_trimmed_brep(brep, &opts)
+                // Inventor carries explicit trimmed boundaries, but a malformed
+                // or partially decoded trim must never make an entire component
+                // disappear. Compare it with the topology tessellator and keep
+                // the result that covers more source faces, then triangles.
+                let trimmed = cad_ir::brep_tessellate::tessellate_trimmed_brep(brep, &opts);
+                let complete = cad_ir::brep_tessellate::tessellate_brep(brep, &opts);
+                match (trimmed, complete) {
+                    (Some(trimmed), Some(complete)) => {
+                        let trimmed_faces = trimmed.source_face_ids.iter().copied().collect::<HashSet<_>>().len();
+                        let complete_faces = complete.source_face_ids.iter().copied().collect::<HashSet<_>>().len();
+                        if complete_faces > trimmed_faces
+                            || (complete_faces == trimmed_faces && complete.indices.len() > trimmed.indices.len())
+                        {
+                            scene.diagnostics.push(format!(
+                                "Geometry {:?}: trimmed Inventor tessellation covered {trimmed_faces}/{} faces; used complete topology tessellation covering {complete_faces} faces.",
+                                geometry_id, brep.faces.len()
+                            ));
+                            complete
+                        } else {
+                            trimmed
+                        }
+                    }
+                    (Some(trimmed), None) => trimmed,
+                    (None, Some(complete)) => {
+                        scene.diagnostics.push(format!(
+                            "Geometry {:?}: trimmed Inventor tessellation failed; used complete topology tessellation.",
+                            geometry_id
+                        ));
+                        complete
+                    }
+                    (None, None) => return None,
+                }
             } else {
-                cad_ir::brep_tessellate::tessellate_brep(brep, &opts)
-            }?;
+                cad_ir::brep_tessellate::tessellate_brep(brep, &opts)?
+            };
             let tri_count=tessellated.indices.len()/3;
             let vertices=tessellated.positions.iter().map(|p|DVec3::from_array(*p)).collect::<Vec<_>>();
             let normals=tessellated.normals.iter().map(|n|DVec3::from_array(*n)).collect::<Vec<_>>();

@@ -1,0 +1,162 @@
+name: MFInstSeg corpus and scaling
+on:
+  push:
+    paths: ['.github/workflows/corpus.yml']
+  workflow_dispatch:
+jobs:
+  scaling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v4
+        with:
+          repository: whjdark/AAGNet
+          ref: e0e36b7a12a7f01a29d7be36efc22730d293a1bd
+          path: upstream
+      - run: cargo test --all-targets
+      - run: cargo build --release --bins
+      - name: Isolated process benchmarks (CPU, peak RSS)
+        run: |
+          mkdir -p reports
+          for n in 1024 4096; do
+            target/release/aag-bench upstream/weights/weight_on_MFInstseg.pth "$n" dense | tee -a reports/scaling.jsonl
+          done
+          for n in 1024 4096 8192 16384; do
+            target/release/aag-bench upstream/weights/weight_on_MFInstseg.pth "$n" stream | tee -a reports/scaling.jsonl
+          done
+      - name: Package release candidate (local only)
+        run: cargo package --allow-dirty
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aag-rs-crate-0.2.0-rc.1
+          path: target/package/aag-rs-0.2.0-rc.1.crate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scaling
+          path: reports/
+  upstream-step-sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v4
+        with:
+          repository: whjdark/AAGNet
+          ref: e0e36b7a12a7f01a29d7be36efc22730d293a1bd
+          path: upstream
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: oracle
+          create-args: >-
+            python=3.10 pythonocc-core=7.5.1 numpy<2 scipy networkx tqdm pip
+          init-shell: bash
+      - name: Extract one original STEP/label fixture
+        shell: bash -el {0}
+        run: |
+          pip install pydeprecate==0.3.2 "git+https://github.com/AutodeskAILab/occwl.git@f3731ce6198fcad449035cbda46b7f408baf2a80"
+          python tests/oracle/extract_sample.py upstream real-sample
+      - name: Install reference model dependencies
+        shell: bash -el {0}
+        run: |
+          pip install torch==2.0.1 torchvision==0.15.2 --index-url https://download.pytorch.org/whl/cpu
+          pip install 'numpy<2' dgl==1.1.3 timm==0.9.16 ijson
+      - run: cargo build --release --bins
+      - name: Compare original STEP predictions
+        shell: bash -el {0}
+        run: |
+          mkdir -p reports
+          python tests/oracle/corpus.py upstream real-sample real-sample/partition.txt sample reference.jsonl
+          set +e
+          target/release/aag-eval upstream/weights/weight_on_MFInstseg.pth real-sample real-sample/partition.txt sample reports/sample.json reference.jsonl
+          status=$?
+          cat reports/sample.json
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: step-sample
+          path: reports/
+  official-corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v4
+        with:
+          repository: whjdark/AAGNet
+          ref: e0e36b7a12a7f01a29d7be36efc22730d293a1bd
+          path: upstream
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Acquire official graph corpus from author link
+        run: |
+          pip install gdown==5.2.0
+          df -h .
+          timeout 30m gdown 1T2sHlL-4qlsXTxu3AMBB4h-N1I5VqNky -O dataset.archive
+          python tests/oracle/unpack_dataset.py dataset.archive mfinstseg
+          rm dataset.archive
+      - name: Install reference model dependencies
+        run: |
+          pip install torch==2.0.1 torchvision==0.15.2 --index-url https://download.pytorch.org/whl/cpu
+          pip install 'numpy<2' dgl==1.1.3 timm==0.9.16 ijson
+      - run: cargo build --release --bins
+      - name: Prepare original held-out prefixes in one archive scan
+        run: python tests/oracle/prepare_tiers.py mfinstseg upstream/MFInstseg_partition/test.txt heldout
+      - name: Evaluate 100 held-out IDs
+        id: tier100
+        run: |
+          mkdir -p reports/100
+          python tests/oracle/corpus.py upstream heldout/100 upstream/MFInstseg_partition/test.txt 100 reference.jsonl
+          set +e
+          target/release/aag-eval upstream/weights/weight_on_MFInstseg.pth heldout/100 upstream/MFInstseg_partition/test.txt 100 reports/100/metrics.json reference.jsonl
+          status=$?
+          set -e
+          python -c 'import json; x=json.load(open("reports/100/metrics.json")); print({k:x[k] for k in ("requested","evaluated","parity","parity_gate_passed")}); print("failures",x["failures"][:5],"missing",x["missing"][:5],"label_audits",len(x["label_audits"]));'
+          rm reference.jsonl
+          test "$status" = 0
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.tier100.outcome != 'skipped'
+        with:
+          name: mfinstseg-100-report
+          path: reports/100/
+      - name: Evaluate 1000 held-out IDs
+        id: tier1000
+        run: |
+          mkdir -p reports/1000
+          python tests/oracle/corpus.py upstream heldout/1000 upstream/MFInstseg_partition/test.txt 1000 reference.jsonl
+          set +e
+          target/release/aag-eval upstream/weights/weight_on_MFInstseg.pth heldout/1000 upstream/MFInstseg_partition/test.txt 1000 reports/1000/metrics.json reference.jsonl
+          status=$?
+          set -e
+          python -c 'import json; x=json.load(open("reports/1000/metrics.json")); print({k:x[k] for k in ("requested","evaluated","parity","parity_gate_passed")}); print("failures",x["failures"][:5],"missing",x["missing"][:5],"label_audits",len(x["label_audits"]));'
+          rm reference.jsonl
+          test "$status" = 0
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.tier1000.outcome != 'skipped'
+        with:
+          name: mfinstseg-1000-report
+          path: reports/1000/
+      - name: Evaluate all held-out IDs
+        id: tierall
+        run: |
+          mkdir -p reports/all
+          python tests/oracle/corpus.py upstream heldout/all upstream/MFInstseg_partition/test.txt all reference.jsonl
+          set +e
+          target/release/aag-eval upstream/weights/weight_on_MFInstseg.pth heldout/all upstream/MFInstseg_partition/test.txt all reports/all/metrics.json reference.jsonl
+          status=$?
+          set -e
+          python -c 'import json; x=json.load(open("reports/all/metrics.json")); print({k:x[k] for k in ("requested","evaluated","parity","parity_gate_passed")}); print("failures",x["failures"][:5],"missing",x["missing"][:5],"label_audits",len(x["label_audits"]));'
+          rm reference.jsonl
+          test "$status" = 0
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.tierall.outcome != 'skipped'
+        with:
+          name: mfinstseg-all-report
+          path: reports/all/

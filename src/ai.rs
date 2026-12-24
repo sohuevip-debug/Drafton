@@ -1,0 +1,2002 @@
+//! AI 评估预测业务层（第六至第九阶段）：模型注册表/按需推理接入、结果缓存、
+//! 面级工艺着色、属性栏展示与 JSON 报告导出。
+//!
+//! 复用 `aag-rs::manufacturing` 的注册表与运行时：不在启动时加载权重，权重缺失或
+//! 被隔离的模型只返回失败原因，不产生任何预测值；`process-gnn` 的输入来自
+//! `occt-topology::extract_process_graph`（与训练数据生成器同口径的 10 维面属性、
+//! 16 维边属性与面邻接），面行顺序与 CAD-IR `BRepTopology.faces` 一致，预测结果按
+//! CAD-IR 原始 Face ID（`TopologyId`）映射回视口三角面。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use aag_rs::manufacturing::process_gnn::{
+    aggregate_part_process, class_keys, ProcessGraphInput, EDGE_ATTR_DIM, FACE_ATTR_DIM,
+    PROCESS_CLASSES,
+};
+use aag_rs::manufacturing::{
+    builtin_runtime, AiPrediction, InferenceRequest, InferenceRuntime, PredictionEntity,
+    PredictionStatus, PredictionTask, PredictionValue,
+};
+
+use crate::dfm::triangle_cad_face_ids;
+
+/// 面级工艺颜色（9 类固定配色，按 CAD-IR Face ID 着色）。
+fn process_srgb(class_index: usize) -> [f32; 3] {
+    const PALETTE: [[f32; 3]; 9] = [
+        [0.29, 0.56, 0.89], // 粗车 蓝
+        [0.35, 0.72, 0.55], // 粗铣 绿
+        [0.94, 0.66, 0.30], // 钻孔 橙
+        [0.36, 0.79, 0.86], // 精车 青
+        [0.56, 0.80, 0.38], // 精铣 黄绿
+        [0.93, 0.50, 0.39], // 钻孔与铰孔 红橙
+        [0.68, 0.55, 0.90], // 车削与磨削 紫
+        [0.72, 0.78, 0.42], // 铣削与磨削 橄榄
+        [0.90, 0.45, 0.70], // 钻孔与磨削 品红
+    ];
+    PALETTE[class_index.min(PALETTE.len() - 1)]
+}
+
+#[derive(Clone, Debug)]
+pub struct AiFacePrediction {
+    pub face_id: u64,
+    pub class_index: usize,
+    pub class_key: String,
+    pub label_zh: String,
+    pub probability: f32,
+    pub probs: Vec<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AiPartSummary {
+    pub class_index: usize,
+    pub class_key: String,
+    pub label_zh: String,
+    pub probability: f32,
+    pub probs: Vec<f32>,
+    pub derived: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AiGeometryResult {
+    pub geometry_id: cad_ir::GeometryId,
+    pub model_indices: Vec<usize>,
+    pub face_count: usize,
+    pub faces: Vec<AiFacePrediction>,
+    pub part: Option<AiPartSummary>,
+    pub signature: String,
+    pub notes: Vec<String>,
+}
+
+/// 一条 AI 预测与 DFM 确定性结果的对照记录。
+#[derive(Clone, Debug)]
+pub struct AiComparisonRow {
+    pub geometry_id: u64,
+    pub status_key: &'static str,
+    pub status_label: &'static str,
+    pub ai_text: String,
+    pub dfm_text: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AiViewMode {
+    Summary,
+    Faces,
+    Compare,
+}
+
+/// 分析模式（6.2）：纯 AI / AI+DFM 并行 / 按需交叉验证 / 复用已有结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiMode {
+    PureAi,
+    Parallel,
+    CrossValidate,
+    Reuse,
+}
+
+impl AiMode {
+    pub const ALL: [AiMode; 4] = [AiMode::PureAi, AiMode::Parallel, AiMode::CrossValidate, AiMode::Reuse];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            AiMode::PureAi => "pure_ai",
+            AiMode::Parallel => "ai_dfm_parallel",
+            AiMode::CrossValidate => "on_demand_cross_validation",
+            AiMode::Reuse => "reuse_existing",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AiMode::PureAi => "纯 AI 预测",
+            AiMode::Parallel => "AI 与 DFM 并行分析",
+            AiMode::CrossValidate => "按需交叉验证",
+            AiMode::Reuse => "复用已有结果",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            AiMode::PureAi => "仅 AAG-rs 输出预测结果，不运行 DFM；不进行确定性验证。",
+            AiMode::Parallel => "分别运行 DFM 与 AI，两类结果各自保留、由 Drafton 汇总对照，互不覆盖。",
+            AiMode::CrossValidate => "AI 给出预测后，在 DFM 具备对应验证能力时调用确定性规则验证。",
+            AiMode::Reuse => "直接复用已完成的 AI / DFM 结果，不重复运行；制造条件变化时 AI 重新评估。",
+        }
+    }
+}
+
+/// 分析范围（7.2）：全部已放置几何 / 结构树选中模型所在几何。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AiScope {
+    All,
+    Selected,
+}
+
+impl AiScope {
+    pub const ALL: [AiScope; 2] = [AiScope::All, AiScope::Selected];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AiScope::All => "全部已放置几何",
+            AiScope::Selected => "选中模型所在几何",
+        }
+    }
+}
+
+/// 一次评估的快照，用于“同一零件不同制造条件 / 不同模型版本”的对比（9.2）。
+#[derive(Clone, Debug)]
+pub struct AiSnapshot {
+    pub sequence: usize,
+    pub mode: AiMode,
+    pub conditions: String,
+    pub weights_version: String,
+    pub elapsed_ms: u128,
+    pub geometry_count: usize,
+    pub face_count: usize,
+    /// (geometry_id, 推荐工艺, 概率)
+    pub parts: Vec<(u64, String, f32)>,
+}
+
+pub struct AiState {
+    pub runtime: Option<InferenceRuntime>,
+    pub model_root: Option<PathBuf>,
+    pub results: Vec<AiGeometryResult>,
+    pub show_window: bool,
+    pub show_settings: bool,
+    pub view_mode: AiViewMode,
+    /// 面级工艺着色是否开启。
+    pub color_overlay: bool,
+    pub selected_face: Option<(cad_ir::GeometryId, u64)>,
+    pub triangle_colors: HashMap<usize, HashMap<usize, [f32; 3]>>,
+    pub status: String,
+    pub notes: Vec<String>,
+    pub last_elapsed_ms: u128,
+    pub last_signature: String,
+    /// 上次评估使用的条件签名（缓存/复用判断，含模型、几何与制造条件）。
+    pub last_context: String,
+    pub report_status: String,
+    // ---- 评估设置（7.2 / 6.3） ----
+    pub mode: AiMode,
+    pub scope: AiScope,
+    pub process_condition: String,
+    pub direction: String,
+    pub material: String,
+    pub equipment: String,
+    pub parameters: String,
+    pub enable_feasibility: bool,
+    pub enable_performance: bool,
+    pub enable_dfm_cross_check: bool,
+    pub selected_model: String,
+    // ---- 模型状态缓存（7.7） ----
+    pub model_ready: Option<bool>,
+    pub model_message: String,
+    // ---- 三维拾取同步 / 历次评估快照 ----
+    pub last_pick: (Option<usize>, Option<u64>),
+    pub history: Vec<AiSnapshot>,
+}
+
+impl Default for AiState {
+    fn default() -> Self {
+        Self {
+            runtime: None,
+            model_root: None,
+            results: Vec::new(),
+            show_window: false,
+            show_settings: false,
+            view_mode: AiViewMode::Summary,
+            color_overlay: false,
+            selected_face: None,
+            triangle_colors: HashMap::new(),
+            status: "尚未执行 AI 评估".into(),
+            notes: Vec::new(),
+            last_elapsed_ms: 0,
+            last_signature: String::new(),
+            last_context: String::new(),
+            report_status: String::new(),
+            mode: AiMode::PureAi,
+            scope: AiScope::All,
+            process_condition: String::new(),
+            direction: String::new(),
+            material: String::new(),
+            equipment: String::new(),
+            parameters: String::new(),
+            enable_feasibility: false,
+            enable_performance: false,
+            enable_dfm_cross_check: true,
+            selected_model: "process-gnn".into(),
+            model_ready: None,
+            model_message: "尚未检查模型状态".into(),
+            last_pick: (None, None),
+            history: Vec::new(),
+        }
+    }
+}
+
+impl AiState {
+    /// 当前制造条件与分析配置的可读摘要（写入报告与快照）。
+    pub fn conditions_summary(&self) -> String {
+        let mut parts = Vec::new();
+        let push = |parts: &mut Vec<String>, name: &str, value: &str| {
+            if !value.trim().is_empty() {
+                parts.push(format!("{name}={}", value.trim()));
+            }
+        };
+        push(&mut parts, "制造工艺", &self.process_condition);
+        push(&mut parts, "制造方向", &self.direction);
+        push(&mut parts, "材料", &self.material);
+        push(&mut parts, "设备", &self.equipment);
+        push(&mut parts, "制造参数", &self.parameters);
+        parts.push(format!("分析模式={}", self.mode.key()));
+        parts.push(format!("分析范围={}", match self.scope {
+            AiScope::All => "all",
+            AiScope::Selected => "selected",
+        }));
+        parts.push(format!("可行性预测={}", self.enable_feasibility));
+        parts.push(format!("性能预测={}", self.enable_performance));
+        parts.push(format!("DFM交叉验证={}", self.enable_dfm_cross_check));
+        parts.join("；")
+    }
+
+    /// 制造参数与分析配置签名：随 context 传入推理运行时，条件变化时缓存键随之失效。
+    pub fn context_signature(&self) -> String {
+        format!(
+            "process-gnn|process={}|direction={}|material={}|equipment={}|parameters={}|cross_check={}",
+            self.process_condition.trim(),
+            self.direction.trim(),
+            self.material.trim(),
+            self.equipment.trim(),
+            self.parameters.trim(),
+            self.enable_dfm_cross_check,
+        )
+    }
+
+    pub fn conditions_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "process": self.process_condition.trim(),
+            "direction": self.direction.trim(),
+            "material": self.material.trim(),
+            "equipment": self.equipment.trim(),
+            "parameters": self.parameters.trim(),
+            "mode": self.mode.key(),
+            "mode_label": self.mode.label(),
+            "scope": match self.scope { AiScope::All => "all", AiScope::Selected => "selected" },
+            "feasibility_enabled": self.enable_feasibility,
+            "performance_enabled": self.enable_performance,
+            "dfm_cross_validation_enabled": self.enable_dfm_cross_check,
+            "selected_model": self.selected_model,
+        })
+    }
+}
+
+/// 查找模型权重根目录：环境变量 → 可执行文件旁 → 当前目录 → 源码树（开发期）。
+pub fn resolve_model_root() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(value) = std::env::var("DRAFTON_AI_MODEL_ROOT") {
+        if !value.trim().is_empty() {
+            candidates.push(PathBuf::from(value));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("assets"));
+            candidates.push(dir.join("AAG-rs").join("assets"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("AAG-rs").join("assets"));
+        candidates.push(cwd.join("assets"));
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("AAG-rs").join("assets"));
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("process_gnn").join("weights.safetensors").exists())
+}
+
+fn graph_payload(
+    document: &cad_ir::Document,
+    geometry_id: cad_ir::GeometryId,
+    solid: &cadrum::Solid,
+) -> Result<ProcessGraphInput, String> {
+    let geometry = document
+        .geometries
+        .get(&geometry_id)
+        .ok_or_else(|| format!("几何 {} 不在文档中", geometry_id.0))?;
+    let brep = match &geometry.data {
+        cad_ir::GeometryData::BRep(brep) | cad_ir::GeometryData::Hybrid { brep, .. } => brep,
+        _ => return Err("非 B-Rep 几何，无法提取工艺图".into()),
+    };
+    let mut payload = Vec::new();
+    cadrum::Solid::write_brep([solid], &mut payload)
+        .map_err(|error| format!("序列化 OCCT 实体失败：{error:?}"))?;
+    let data = occt_topology::extract_process_graph(&payload)
+        .map_err(|error| format!("工艺图特征提取失败：{error}"))?;
+    if data.len() < 3 || data[0] != 1.0 {
+        return Err("工艺图提取协议版本不支持".into());
+    }
+    let face_count = data[1] as usize;
+    let edge_count = data[2] as usize;
+    let expected = 3 + face_count * FACE_ATTR_DIM + edge_count * (2 + EDGE_ATTR_DIM);
+    if data.len() != expected {
+        return Err(format!("工艺图数据长度不符：{} vs {}", data.len(), expected));
+    }
+    if face_count != brep.faces.len() {
+        return Err(format!(
+            "工艺图面数 {} 与 CAD-IR 面数 {} 不一致，拒绝映射 Face 身份",
+            face_count,
+            brep.faces.len()
+        ));
+    }
+    let face_ids: Vec<u64> = brep.faces.iter().map(|face| face.id.0).collect();
+    let mut offset = 3;
+    let mut face_attr = Vec::with_capacity(face_count);
+    for _ in 0..face_count {
+        let mut row = [0.0f32; FACE_ATTR_DIM];
+        for (i, slot) in row.iter_mut().enumerate() {
+            *slot = data[offset + i] as f32;
+        }
+        face_attr.push(row);
+        offset += FACE_ATTR_DIM;
+    }
+    let mut edge_src = Vec::with_capacity(edge_count);
+    let mut edge_dst = Vec::with_capacity(edge_count);
+    let mut edge_attr = Vec::with_capacity(edge_count);
+    for _ in 0..edge_count {
+        let src = data[offset] as usize;
+        let dst = data[offset + 1] as usize;
+        let mut row = [0.0f32; EDGE_ATTR_DIM];
+        for (i, slot) in row.iter_mut().enumerate() {
+            *slot = data[offset + 2 + i] as f32;
+        }
+        edge_src.push(src);
+        edge_dst.push(dst);
+        edge_attr.push(row);
+        offset += 2 + EDGE_ATTR_DIM;
+    }
+    let input = ProcessGraphInput { face_ids, face_attr, edge_src, edge_dst, edge_attr };
+    input.validate().map_err(|error| format!("工艺图校验失败：{error}"))?;
+    Ok(input)
+}
+
+fn signature_of(graph: &ProcessGraphInput) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    graph.face_ids.len().hash(&mut hasher);
+    graph.edge_src.len().hash(&mut hasher);
+    for row in &graph.face_attr {
+        for v in row {
+            v.to_bits().hash(&mut hasher);
+        }
+    }
+    for row in &graph.edge_attr {
+        for v in row {
+            v.to_bits().hash(&mut hasher);
+        }
+    }
+    format!("proc-{:016x}", hasher.finish())
+}
+
+fn summarize_part(predictions: &[AiPrediction], entity: PredictionEntity) -> Result<AiPartSummary, String> {
+    let part = aggregate_part_process(predictions, entity).map_err(|e| e.to_string())?;
+    let PredictionValue::Probabilities { probs, .. } = &part.value else {
+        return Err("零件级汇总缺少概率".into());
+    };
+    let classes = class_keys();
+    let (index, probability) = probs
+        .iter()
+        .enumerate()
+        .fold((0usize, f32::NEG_INFINITY), |best, (i, &p)| {
+            if p > best.1 { (i, p) } else { best }
+        });
+    Ok(AiPartSummary {
+        class_index: index,
+        class_key: classes[index].clone(),
+        label_zh: PROCESS_CLASSES[index].zh.to_string(),
+        probability,
+        probs: probs.clone(),
+        derived: part.derived,
+    })
+}
+
+fn to_face_predictions(predictions: &[AiPrediction], face_ids: &[u64]) -> Result<Vec<AiFacePrediction>, String> {
+    let classes = class_keys();
+    let mut out = Vec::with_capacity(predictions.len());
+    for (index, prediction) in predictions.iter().enumerate() {
+        if prediction.status != PredictionStatus::Succeeded {
+            return Err(format!(
+                "面 {} 推理失败：{}",
+                face_ids.get(index).copied().unwrap_or(0),
+                prediction.failure_reason.clone().unwrap_or_else(|| "未知原因".into())
+            ));
+        }
+        let PredictionValue::Probabilities { probs, .. } = &prediction.value else {
+            return Err("面级结果缺少概率分布".into());
+        };
+        let (class_index, probability) = probs
+            .iter()
+            .enumerate()
+            .fold((0usize, f32::NEG_INFINITY), |best, (i, &p)| {
+                if p > best.1 { (i, p) } else { best }
+            });
+        let face_id = prediction
+            .entity
+            .topology_id
+            .or_else(|| face_ids.get(index).copied())
+            .ok_or_else(|| "面级结果缺少 TopologyId".to_string())?;
+        out.push(AiFacePrediction {
+            face_id,
+            class_index,
+            class_key: classes[class_index].clone(),
+            label_zh: PROCESS_CLASSES[class_index].zh.to_string(),
+            probability,
+            probs: probs.clone(),
+        });
+    }
+    Ok(out)
+}
+
+
+/// 对文档内所有已放置精确几何执行 process-gnn 推理（GUI 与无头 CLI 共用）。
+pub fn evaluate_document(
+    document: &cad_ir::Document,
+    exact_geometries: &[cad_ir_consumer::ConsumedExactGeometry],
+    solids_by_geometry: &HashMap<cad_ir::GeometryId, Vec<cadrum::Solid>>,
+    model_refs: &[cad_ir_consumer::ConsumedModelRef],
+    meshes: &[cadrum::Mesh],
+    runtime: &InferenceRuntime,
+    scope: Option<cad_ir::GeometryId>,
+    context_signature: &str,
+) -> (Vec<AiGeometryResult>, Vec<String>) {
+    let mut results: Vec<AiGeometryResult> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let _ = exact_geometries;
+    let mut xde_solids: Option<Result<HashMap<cad_ir::GeometryId, cadrum::Solid>, String>> = None;
+    let mut geometry_ids: Vec<cad_ir::GeometryId> = document
+        .geometries
+        .iter()
+        .filter(|(_, geometry)| {
+            matches!(
+                geometry.data,
+                cad_ir::GeometryData::BRep(_) | cad_ir::GeometryData::Hybrid { .. }
+            )
+        })
+        .map(|(gid, _)| *gid)
+        .collect();
+    geometry_ids.sort_by_key(|gid| gid.0);
+    for geometry_id in geometry_ids {
+        if let Some(only) = scope {
+            if geometry_id != only {
+                continue;
+            }
+        }
+        let model_indices: Vec<usize> = model_refs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, identity)| {
+                let gid = match identity {
+                    cad_ir_consumer::ConsumedModelRef::Node { geometry_id, .. }
+                    | cad_ir_consumer::ConsumedModelRef::Occurrence { geometry_id, .. } => *geometry_id,
+                };
+                (gid == geometry_id && index < meshes.len()).then_some(index)
+            })
+            .collect();
+        if model_indices.is_empty() {
+            continue;
+        }
+        let solid = if let Some(solids) = solids_by_geometry.get(&geometry_id) {
+            if solids.len() != 1 {
+                notes.push(format!(
+                    "几何 {}：包含 {} 个实体，当前工艺图提取仅支持单实体几何，已跳过",
+                    geometry_id.0,
+                    solids.len()
+                ));
+                continue;
+            }
+            solids[0].clone()
+        } else {
+            // 与 AAG 识别一致的回退：CAD-IR 未附带可恢复实体时，从源 STEP 的 XDE 读取。
+            let fallback = xde_solids.get_or_insert_with(|| {
+                crate::aag_recognition::load_step_xde_solids(document)
+            });
+            match fallback {
+                Ok(map) => match map.get(&geometry_id) {
+                    Some(solid) => solid.clone(),
+                    None => {
+                        notes.push(format!("几何 {}：缺少精确 OCCT 实体，已跳过", geometry_id.0));
+                        continue;
+                    }
+                },
+                Err(error) => {
+                    notes.push(format!("几何 {}：缺少精确 OCCT 实体且 XDE 回退失败（{error}），已跳过", geometry_id.0));
+                    continue;
+                }
+            }
+        };
+        let graph = match graph_payload(document, geometry_id, &solid) {
+            Ok(graph) => graph,
+            Err(error) => {
+                notes.push(format!("几何 {}：{error}", geometry_id.0));
+                continue;
+            }
+        };
+        let signature = signature_of(&graph);
+        let payload = match serde_json::to_value(&graph) {
+            Ok(payload) => payload,
+            Err(error) => {
+                notes.push(format!("几何 {}：序列化工艺图失败：{error}", geometry_id.0));
+                continue;
+            }
+        };
+        let entity = PredictionEntity::for_geometry(geometry_id.0);
+        let request = InferenceRequest::new(PredictionTask::ManufacturingProcess, entity.clone())
+            .with_geometry(signature.clone())
+            .with_context(context_signature)
+            .with_payload(payload, signature.clone());
+        let cancel = InferenceRuntime::new_cancel_token();
+        let outcome = runtime.run("process-gnn", &request, &cancel);
+        let predictions = match outcome {
+            Ok(predictions) => predictions,
+            Err(error) => {
+                notes.push(format!("几何 {}：推理失败：{error}", geometry_id.0));
+                continue;
+            }
+        };
+        if predictions.iter().any(|p| p.status != PredictionStatus::Succeeded) {
+            let reason = predictions
+                .iter()
+                .find(|p| p.failure_reason.is_some())
+                .and_then(|p| p.failure_reason.clone())
+                .unwrap_or_else(|| "推理未成功".into());
+            notes.push(format!("几何 {}：{reason}", geometry_id.0));
+            continue;
+        }
+        let faces = match to_face_predictions(&predictions, &graph.face_ids) {
+            Ok(faces) => faces,
+            Err(error) => {
+                notes.push(format!("几何 {}：{error}", geometry_id.0));
+                continue;
+            }
+        };
+        let part = match summarize_part(&predictions, entity) {
+            Ok(part) => Some(part),
+            Err(error) => {
+                notes.push(format!("几何 {}：零件级汇总失败：{error}", geometry_id.0));
+                None
+            }
+        };
+        results.push(AiGeometryResult {
+            geometry_id,
+            model_indices,
+            face_count: graph.face_ids.len(),
+            faces,
+            part,
+            signature,
+            notes: Vec::new(),
+        });
+    }
+    (results, notes)
+}
+
+/// 无头 CLI：`drafton --ai-report model.step output.json`。
+pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
+    if args.len() != 4 {
+        return Err("usage: drafton --ai-report model.step output.json".into());
+    }
+    let model_path = PathBuf::from(&args[2]);
+    let output_path = PathBuf::from(&args[3]);
+    let started = std::time::Instant::now();
+    let is_step = model_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "step" | "stp"));
+    let document = if is_step {
+        crate::step_ir_import::import_step_with_progress(&model_path, |_, _, _| {})
+    } else {
+        cad_ir::formats::import_document(&model_path).map_err(|error| format!("导入失败：{error}"))
+    }
+    .map_err(|error| format!("导入失败：{error}"))?;
+    let scene = cad_ir_consumer::consume(&document)
+        .map_err(|errors| format!("cad-IR Document 验证失败：{errors:#?}"))?;
+    let cad_ir_consumer::ConsumedScene { models, exact_geometries, .. } = scene;
+    let model_refs: Vec<cad_ir_consumer::ConsumedModelRef> = models.iter().map(|m| m.identity).collect();
+    let meshes: Vec<cadrum::Mesh> = models.iter().map(|m| m.mesh.clone()).collect();
+    let mut solids_by_geometry: HashMap<cad_ir::GeometryId, Vec<cadrum::Solid>> = HashMap::new();
+    for exact in &exact_geometries {
+        if !exact.occt_solids.is_empty() {
+            solids_by_geometry
+                .entry(exact.geometry_id)
+                .or_insert_with(|| exact.occt_solids.iter().map(cadrum::Solid::shallow).collect());
+        }
+    }
+    let root = resolve_model_root().ok_or_else(|| "未找到 AI 模型权重目录（需包含 process_gnn/weights.safetensors；可用 DRAFTON_AI_MODEL_ROOT 指定）".to_string())?;
+    let runtime = builtin_runtime(root);
+    let availability = runtime.availability("process-gnn").map_err(|e| format!("模型注册表错误：{e}"))?;
+    if !availability.is_available() {
+        return Err(format!("模型 process-gnn 不可用：{availability:?}"));
+    }
+    let (results, notes) = evaluate_document(&document, &exact_geometries, &solids_by_geometry, &model_refs, &meshes, &runtime, None, "process-gnn/default");
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let geometries: Vec<serde_json::Value> = results
+        .iter()
+        .map(|result| {
+            serde_json::json!({
+                "geometry_id": result.geometry_id.0,
+                "model_indices": result.model_indices,
+                "face_count": result.face_count,
+                "signature": result.signature,
+                "part": result.part.as_ref().map(|part| serde_json::json!({
+                    "class_index": part.class_index,
+                    "class_key": part.class_key,
+                    "label_zh": part.label_zh,
+                    "probability": part.probability,
+                    "probs": part.probs,
+                    "derived": part.derived,
+                })),
+                "faces": result.faces.iter().map(|face| serde_json::json!({
+                    "face_id": face.face_id,
+                    "class_index": face.class_index,
+                    "class_key": face.class_key,
+                    "label_zh": face.label_zh,
+                    "probability": face.probability,
+                    "probs": face.probs,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let report = serde_json::json!({
+        "schema": "drafton.ai.evaluation.v1",
+        "task": "manufacturing_process",
+        "model": {
+            "id": "process-gnn",
+            "version": "0.1.0",
+            "task": "manufacturing_process",
+            "granularity": "face",
+            "weights_version": "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e",
+            "training_protocol": "process-gnn-rust-v1",
+            "accuracy_note": "自建合成数据集训练（320 零件 / 8646 面），测试集面级准确率 0.4367、macro-F1 0.2826，多数类基线 0.399；非原版模型与权重",
+        },
+        "elapsed_ms": elapsed_ms,
+        "notes": notes,
+        "geometries": geometries,
+    });
+    let text = serde_json::to_string_pretty(&report).map_err(|e| format!("序列化失败：{e}"))?;
+    std::fs::write(&output_path, text).map_err(|e| format!("写入 {} 失败：{e}", output_path.display()))?;
+    let faces: usize = results.iter().map(|r| r.face_count).sum();
+    println!(
+        "AI_CLI model={} geometries={} faces={} elapsed_ms={} output={}",
+        model_path.display(),
+        results.len(),
+        faces,
+        elapsed_ms,
+        output_path.display()
+    );
+    Ok(())
+}
+
+impl crate::MyCadApp {
+    pub fn ai_reset_document_state(&mut self) {
+        self.ai.results.clear();
+        self.ai.triangle_colors.clear();
+        self.ai.selected_face = None;
+        self.ai.notes.clear();
+        self.ai.last_signature.clear();
+        self.ai.last_context.clear();
+        self.ai.last_elapsed_ms = 0;
+        self.ai.color_overlay = false;
+        self.ai.report_status.clear();
+        self.ai.history.clear();
+        self.ai.last_pick = (None, None);
+        self.ai.status = "尚未执行 AI 评估".into();
+    }
+
+    fn ai_ensure_runtime(&mut self) -> Result<(), String> {
+        if self.ai.runtime.is_some() {
+            return Ok(());
+        }
+        let root = resolve_model_root().ok_or_else(|| {
+            "未找到 AI 模型权重目录（需包含 process_gnn/weights.safetensors；可用 DRAFTON_AI_MODEL_ROOT 指定）".to_string()
+        })?;
+        self.ai.runtime = Some(builtin_runtime(root.clone()));
+        self.ai.model_root = Some(root);
+        Ok(())
+    }
+
+    /// 检查模型注册表与权重完整性并缓存结果（Ribbon 启用条件与属性栏共用）。
+    pub fn ai_refresh_model_state(&mut self) -> bool {
+        if let Some(ready) = self.ai.model_ready {
+            return ready;
+        }
+        if let Err(message) = self.ai_ensure_runtime() {
+            self.ai.model_ready = Some(false);
+            self.ai.model_message = message;
+            return false;
+        }
+        let outcome = self
+            .ai
+            .runtime
+            .as_ref()
+            .expect("runtime initialized")
+            .availability("process-gnn");
+        match outcome {
+            Ok(availability) if availability.is_available() => {
+                self.ai.model_ready = Some(true);
+                self.ai.model_message = "process-gnn 可用（权重大小与 SHA-1 校验通过，按需加载）".into();
+                true
+            }
+            Ok(availability) => {
+                self.ai.model_ready = Some(false);
+                self.ai.model_message = format!("process-gnn 不可用：{availability:?}");
+                false
+            }
+            Err(error) => {
+                self.ai.model_ready = Some(false);
+                self.ai.model_message = format!("模型注册表错误：{error}");
+                false
+            }
+        }
+    }
+
+    /// 执行一次完整 AI 评估：按分析模式与范围对已放置精确几何提取工艺图并用 process-gnn 推理。
+    pub fn ai_run_evaluation(&mut self) {
+        let started = std::time::Instant::now();
+        if !self.ai_refresh_model_state() {
+            let message = self.ai.model_message.clone();
+            self.ai.status = message.clone();
+            self.log(message);
+            return;
+        }
+        let context_signature = self.ai.context_signature();
+        // 模式四：复用已有结果（制造条件未变化时直接复用，不重复推理，也不重复 DFM 分析）。
+        if self.ai.mode == AiMode::Reuse
+            && !self.ai.results.is_empty()
+            && self.ai.last_context == context_signature
+        {
+            let faces: usize = self.ai.results.iter().map(|r| r.face_count).sum();
+            self.ai.status = format!(
+                "复用已有 AI 结果：{} 个几何 / {} 个面（制造条件未变化；DFM 已有 {} 个几何结果）",
+                self.ai.results.len(),
+                faces,
+                self.dfm.results.len()
+            );
+            let status = self.ai.status.clone();
+            self.log(status);
+            self.ai_rebuild_overlay();
+            return;
+        }
+        let Some(document) = self.ir_document.clone() else {
+            self.ai.status = "AI 评估需要 CAD-IR 精确 B-Rep：请通过“导入”路线载入模型（当前文档没有 IR 拓扑）".into();
+            self.log(self.ai.status.clone());
+            return;
+        };
+        let scope_geometry = match self.ai.scope {
+            AiScope::All => None,
+            AiScope::Selected => match self.selected_model.and_then(|index| self.ir_model_refs.get(index)) {
+                Some(cad_ir_consumer::ConsumedModelRef::Node { geometry_id, .. })
+                | Some(cad_ir_consumer::ConsumedModelRef::Occurrence { geometry_id, .. }) => Some(*geometry_id),
+                None => {
+                    self.ai.status =
+                        "分析范围为“选中模型所在几何”，但结构树尚未选中模型；请先选中零件，或将分析范围改为全部几何".into();
+                    self.log(self.ai.status.clone());
+                    return;
+                }
+            },
+        };
+        // 模式二：AI 与 DFM 并行分析。先运行确定性 DFM，再运行 AI，结果分别保留。
+        let mut dfm_note = String::new();
+        if self.ai.mode == AiMode::Parallel {
+            self.dfm_run_analysis();
+            dfm_note = format!("；DFM：{}", self.dfm.status);
+        }
+        let (results, notes) = {
+            let runtime = self.ai.runtime.as_ref().expect("runtime initialized");
+            evaluate_document(
+                &document,
+                &self.ir_exact_geometries,
+                &self.ir_solids_by_geometry,
+                &self.ir_model_refs,
+                &self.meshes,
+                runtime,
+                scope_geometry,
+                &context_signature,
+            )
+        };
+        // 模式三：按需交叉验证。AI 给出面级预测后，在 DFM 具备对应能力时调用确定性规则验证。
+        if self.ai.mode == AiMode::CrossValidate && !results.is_empty() && self.ai.enable_dfm_cross_check {
+            self.dfm_run_analysis();
+            dfm_note = format!("；DFM 确定性验证：{}", self.dfm.status);
+        }
+        let face_total: usize = results.iter().map(|r| r.face_count).sum();
+        self.ai.results = results;
+        self.ai.notes = notes;
+        self.ai.selected_face = None;
+        self.ai.last_signature = self
+            .ai
+            .results
+            .iter()
+            .map(|r| r.signature.clone())
+            .collect::<Vec<_>>()
+            .join("|");
+        self.ai.last_context = context_signature;
+        self.ai.last_elapsed_ms = started.elapsed().as_millis();
+        self.ai.history.push(AiSnapshot {
+            sequence: self.ai.history.len() + 1,
+            mode: self.ai.mode,
+            conditions: self.ai.conditions_summary(),
+            weights_version: "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e".into(),
+            elapsed_ms: self.ai.last_elapsed_ms,
+            geometry_count: self.ai.results.len(),
+            face_count: face_total,
+            parts: self
+                .ai
+                .results
+                .iter()
+                .filter_map(|r| r.part.as_ref().map(|p| (r.geometry_id.0, p.label_zh.clone(), p.probability)))
+                .collect(),
+        });
+        if self.ai.history.len() > 8 {
+            self.ai.history.remove(0);
+        }
+        self.ai.status = format!(
+            "AI 评估完成（{}）：{} 个几何 / {} 个面 / {} ms{}。模型 process-gnn，面级准确率 0.4367、macro-F1 0.2826，仅作基线参考",
+            self.ai.mode.label(),
+            self.ai.results.len(),
+            face_total,
+            self.ai.last_elapsed_ms,
+            dfm_note
+        );
+        let status = self.ai.status.clone();
+        self.log(status);
+        self.ai_rebuild_overlay();
+        self.ai.show_window = true;
+    }
+
+    /// 按当前面级结果重建 AI 三角面着色（与 DFM 着色互相独立，AI 着色开启时优先显示）。
+    pub fn ai_rebuild_overlay(&mut self) {
+        self.ai.triangle_colors.clear();
+        if self.ai.color_overlay {
+            let results = self.ai.results.clone();
+            for result in &results {
+                let mut face_colors: HashMap<u64, [f32; 3]> = HashMap::new();
+                for face in &result.faces {
+                    face_colors.insert(face.face_id, process_srgb(face.class_index));
+                }
+                if face_colors.is_empty() {
+                    continue;
+                }
+                for &model_index in &result.model_indices {
+                    let Some(mesh) = self.meshes.get(model_index) else { continue };
+                    let exact = self.ir_exact_geometries.iter().find(|exact| {
+                        exact.geometry_id == result.geometry_id
+                            && exact.viewport_model_index == Some(model_index)
+                    });
+                    let mut tri_faces = triangle_cad_face_ids(
+                        self.ir_document.as_deref(),
+                        exact,
+                        mesh,
+                        result.geometry_id,
+                    );
+                    if tri_faces.is_empty() && mesh.face_ids.len() == mesh.indices.len() / 3 {
+                        // 回退：视口使用源网格且 CAD-IR 无 triangle_face_map 时，经 OCCT 面映射反查 CAD-IR 面 ID。
+                        if let Some(exact) = exact {
+                            tri_faces = mesh
+                                .face_ids
+                                .iter()
+                                .map(|occt| exact.source_face_from_occt(*occt).map(|id| id.0))
+                                .collect();
+                        }
+                    }
+                    if tri_faces.is_empty() {
+                        continue;
+                    }
+                    let mut map = HashMap::new();
+                    for (triangle, face) in tri_faces.iter().enumerate() {
+                        if let Some(face) = face {
+                            if let Some(color) = face_colors.get(face) {
+                                map.insert(triangle, *color);
+                            }
+                        }
+                    }
+                    if !map.is_empty() {
+                        self.ai.triangle_colors.insert(model_index, map);
+                    }
+                }
+            }
+        }
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+    }
+
+    pub fn ai_set_overlay(&mut self, enabled: bool) {
+        self.ai.color_overlay = enabled;
+        self.ai_rebuild_overlay();
+        if enabled {
+            let count: usize = self.ai.triangle_colors.values().map(|m| m.len()).sum();
+            self.status = format!("AI 面级工艺着色：{} 个三角形已着色", count);
+        } else {
+            self.status = "AI 面级工艺着色已关闭".into();
+        }
+    }
+
+    pub fn ai_clear_highlights(&mut self) {
+        self.ai.color_overlay = false;
+        self.ai.triangle_colors.clear();
+        self.ai.selected_face = None;
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = "已清除 AI 着色与选择".into();
+    }
+
+    /// 生成 AI 评估 JSON 报告值（GUI 导出与综合报告共用）。
+    pub fn ai_report_json(&self) -> serde_json::Value {
+        let total_faces: usize = self.ai.results.iter().map(|r| r.face_count).sum();
+        let mut class_counts = vec![0usize; PROCESS_CLASSES.len()];
+        for result in &self.ai.results {
+            for face in &result.faces {
+                if let Some(slot) = class_counts.get_mut(face.class_index) {
+                    *slot += 1;
+                }
+            }
+        }
+        let class_distribution: Vec<serde_json::Value> = class_counts
+            .iter()
+            .enumerate()
+            .map(|(index, count)| {
+                serde_json::json!({
+                    "class_index": index,
+                    "class_key": class_keys()[index],
+                    "label_zh": PROCESS_CLASSES[index].zh,
+                    "face_count": count,
+                    "ratio": if total_faces > 0 { *count as f32 / total_faces as f32 } else { 0.0 },
+                })
+            })
+            .collect();
+        let geometries: Vec<serde_json::Value> = self
+            .ai
+            .results
+            .iter()
+            .map(|result| {
+                let parts = result.part.as_ref().map(|part| {
+                    serde_json::json!({
+                        "class_index": part.class_index,
+                        "class_key": part.class_key,
+                        "label_zh": part.label_zh,
+                        "probability": part.probability,
+                        "probs": part.probs,
+                        "derived": part.derived,
+                    })
+                });
+                let faces: Vec<serde_json::Value> = result
+                    .faces
+                    .iter()
+                    .map(|face| {
+                        serde_json::json!({
+                            "face_id": face.face_id,
+                            "class_index": face.class_index,
+                            "class_key": face.class_key,
+                            "label_zh": face.label_zh,
+                            "probability": face.probability,
+                            "probs": face.probs,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "geometry_id": result.geometry_id.0,
+                    "model_indices": result.model_indices,
+                    "face_count": result.face_count,
+                    "signature": result.signature,
+                    "part": parts,
+                    "faces": faces,
+                    "notes": result.notes,
+                })
+            })
+            .collect();
+        let cross_validation: Vec<serde_json::Value> = self
+            .ai_comparison_rows()
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "geometry_id": row.geometry_id,
+                    "status": row.status_key,
+                    "status_label": row.status_label,
+                    "ai": row.ai_text,
+                    "dfm": row.dfm_text,
+                    "detail": row.detail,
+                })
+            })
+            .collect();
+        let history: Vec<serde_json::Value> = self
+            .ai
+            .history
+            .iter()
+            .map(|snapshot| {
+                serde_json::json!({
+                    "sequence": snapshot.sequence,
+                    "mode": snapshot.mode.key(),
+                    "mode_label": snapshot.mode.label(),
+                    "conditions": snapshot.conditions,
+                    "weights_version": snapshot.weights_version,
+                    "elapsed_ms": snapshot.elapsed_ms,
+                    "geometry_count": snapshot.geometry_count,
+                    "face_count": snapshot.face_count,
+                    "parts": snapshot.parts.iter().map(|(gid, label, prob)| serde_json::json!({
+                        "geometry_id": gid,
+                        "label_zh": label,
+                        "probability": prob,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let isolated_tasks = serde_json::json!([
+            {"id": "virl-cnc-time", "task": "cnc_machining_time", "reason": "上游无权重/未发布任务头（TaskHeadNotTrained），模型隔离，不输出预测值"},
+            {"id": "virl-additive-time", "task": "additive_print_time", "reason": "上游无权重/未发布任务头（TaskHeadNotTrained），模型隔离，不输出预测值"},
+            {"id": "virl-residual-stress", "task": "residual_stress", "reason": "上游无权重/未发布任务头（TaskHeadNotTrained），模型隔离，不输出预测值"},
+            {"id": "virl-recoat-collision", "task": "powder_recoat_collision", "reason": "上游无权重/未发布任务头（TaskHeadNotTrained），模型隔离，不输出预测值"},
+            {"id": "bendfm-feasibility", "task": "bend_feasibility", "reason": "数据集不可获取（DatasetUnavailable），模型隔离，不输出预测值"},
+            {"id": "bendfm-tool-collision", "task": "bend_collision", "reason": "数据集不可获取（DatasetUnavailable），模型隔离，不输出预测值"},
+            {"id": "bendfm-unfold-overlap", "task": "unfold_overlap", "reason": "数据集不可获取（DatasetUnavailable），模型隔离，不输出预测值"},
+        ]);
+        serde_json::json!({
+            "schema": "drafton.ai.evaluation.v1",
+            "task": "manufacturing_process",
+            "model": {
+                "id": "process-gnn",
+                "version": "0.1.0",
+                "task": "manufacturing_process",
+                "granularity": "face",
+                "weights_version": "914d8685107c0d3be57c6b73dfe5db2d56cd8e7e",
+                "training_protocol": "process-gnn-rust-v1",
+                "validated": true,
+                "accuracy_note": "自建合成数据集训练（320 零件 / 8646 面），测试集面级准确率 0.4367、macro-F1 0.2826，多数类基线 0.399；非原版模型与权重",
+                "applicability": "单实体精确 B-Rep 几何；9 类机械加工工艺步骤；softmax 未校准，不提供置信度",
+            },
+            "evaluation": {
+                "mode": self.ai.mode.key(),
+                "mode_label": self.ai.mode.label(),
+                "scope": match self.ai.scope { AiScope::All => "all", AiScope::Selected => "selected" },
+                "conditions": self.ai.conditions_json(),
+                "context_signature": self.ai.context_signature(),
+                "status": self.ai.status,
+                "elapsed_ms": self.ai.last_elapsed_ms,
+            },
+            "summary": {
+                "geometry_count": self.ai.results.len(),
+                "face_count": total_faces,
+                "class_distribution": class_distribution,
+                "process_candidates": self.ai.results.iter().filter_map(|result| result.part.as_ref().map(|part| serde_json::json!({
+                    "geometry_id": result.geometry_id.0,
+                    "label_zh": part.label_zh,
+                    "class_key": part.class_key,
+                    "probability": part.probability,
+                    "derived": part.derived,
+                }))).collect::<Vec<_>>(),
+                "dfm_result_geometries": self.dfm.results.len(),
+            },
+            "notes": self.ai.notes,
+            "geometries": geometries,
+            "cross_validation": cross_validation,
+            "history": history,
+            "unevaluated": isolated_tasks,
+            "isolated_tasks": isolated_tasks,
+        })
+    }
+
+    /// 导出 AI 评估 JSON 报告（含制造条件、面级统计、交叉验证与隔离任务清单）。
+    pub fn ai_export_report(&mut self, path: &Path) {
+        let report = self.ai_report_json();
+        match serde_json::to_string_pretty(&report) {
+            Ok(text) => match std::fs::write(path, text) {
+                Ok(()) => {
+                    self.ai.report_status = format!("AI 报告已导出：{}", path.display());
+                    self.status = self.ai.report_status.clone();
+                }
+                Err(error) => {
+                    self.ai.report_status = format!("AI 报告导出失败：{error}");
+                    self.status = self.ai.report_status.clone();
+                }
+            },
+            Err(error) => {
+                self.ai.report_status = format!("AI 报告序列化失败：{error}");
+                self.status = self.ai.report_status.clone();
+            }
+        }
+    }
+
+    /// 导出综合制造分析报告：AI 报告与 DFM 报告分节合并，各自保留、互不覆盖。
+    pub fn ai_export_combined_report(&mut self, path: &Path) {
+        let ai_report = self.ai_report_json();
+        let dfm_report = if self.dfm.results.is_empty() {
+            serde_json::json!({ "status": "无 DFM 分析结果", "results": [] })
+        } else {
+            match self.dfm.build_context() {
+                Ok(context) => {
+                    let model_names: Vec<String> = self.models.iter().map(|m| m.name.clone()).collect();
+                    let model_hierarchies: Vec<Vec<String>> = self.models.iter().map(|m| m.hierarchy.clone()).collect();
+                    let rule_info = crate::dfm::ReportRuleInfo {
+                        rule_set_name: self.dfm.rule_set.as_ref().map(|s| s.name.clone()),
+                        rule_set_imported: self.dfm.rule_set_imported,
+                        disabled_rules: {
+                            let mut ids: Vec<String> = self.dfm.disabled_rules.iter().cloned().collect();
+                            ids.sort();
+                            ids
+                        },
+                    };
+                    let document_path = self.current_file.as_ref().map(|p| p.display().to_string());
+                    crate::dfm::build_report_json(
+                        document_path.as_deref(),
+                        self.dfm.last_elapsed_ms,
+                        &context,
+                        &rule_info,
+                        &self.dfm.results,
+                        &model_names,
+                        &model_hierarchies,
+                        &self.dfm.notes,
+                    )
+                }
+                Err(error) => serde_json::json!({ "error": format!("DFM 配置无效：{error}") }),
+            }
+        };
+        let combined = serde_json::json!({
+            "schema": "drafton.manufacturing-analysis.v1",
+            "note": "AI 预测与 DFM 确定性结果分别保留、互不覆盖；本文件按需合并两类报告。",
+            "ai": ai_report,
+            "dfm": dfm_report,
+        });
+        match serde_json::to_string_pretty(&combined) {
+            Ok(text) => match std::fs::write(path, text) {
+                Ok(()) => {
+                    self.ai.report_status = format!("综合制造分析报告已导出：{}", path.display());
+                    self.status = self.ai.report_status.clone();
+                }
+                Err(error) => {
+                    self.ai.report_status = format!("综合报告导出失败：{error}");
+                    self.status = self.ai.report_status.clone();
+                }
+            },
+            Err(error) => {
+                self.ai.report_status = format!("综合报告序列化失败：{error}");
+                self.status = self.ai.report_status.clone();
+            }
+        }
+    }
+
+    /// AI 预测与 DFM 确定性结果的逐几何对照状态（6.4 的七种状态）。
+    pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
+        let mut ids: Vec<u64> = Vec::new();
+        for result in &self.ai.results {
+            ids.push(result.geometry_id.0);
+        }
+        for result in &self.dfm.results {
+            if !ids.contains(&result.geometry_id.0) {
+                ids.push(result.geometry_id.0);
+            }
+        }
+        ids.sort_unstable();
+        let mut rows = Vec::new();
+        for gid in ids {
+            let ai = self.ai.results.iter().find(|r| r.geometry_id.0 == gid);
+            let dfm = self.dfm.results.iter().find(|r| r.geometry_id.0 == gid);
+            let ai_text = ai
+                .map(|result| match &result.part {
+                    Some(part) => format!("{}（{:.1}%，派生）", part.label_zh, part.probability * 100.0),
+                    None => format!("{} 个面已分类（无零件级汇总）", result.faces.len()),
+                })
+                .unwrap_or_else(|| "未评估".into());
+            let dfm_text = dfm
+                .map(|result| {
+                    format!(
+                        "{} 项（错误 {}，警告 {}）",
+                        result.rows.len(),
+                        result.error_count(),
+                        result.warning_count()
+                    )
+                })
+                .unwrap_or_else(|| "无结果".into());
+            let cross_enabled = self.ai.enable_dfm_cross_check && self.ai.mode != AiMode::PureAi;
+            let (status_key, status_label, detail): (&'static str, &'static str, String) = match (ai, dfm) {
+                (None, None) => ("not_evaluated", "未评估", "AI 与 DFM 均无该几何结果".into()),
+                (Some(_), None) => {
+                    if cross_enabled {
+                        (
+                            "not_verifiable",
+                            "不具备验证条件",
+                            "尚无该几何的 DFM 确定性结果：可执行 DFM 分析后复核".into(),
+                        )
+                    } else {
+                        (
+                            "ai_prediction",
+                            "AI预测",
+                            "纯 AI 模式或未启用 DFM 交叉验证：仅保留 AI 预测，不做确定性验证".into(),
+                        )
+                    }
+                }
+                (None, Some(_)) => (
+                    "not_evaluated",
+                    "未评估",
+                    "AI 未产生该几何结果（例如非单实体 B-Rep、缺少精确实体或提取失败）".into(),
+                ),
+                (Some(_), Some(dfm_result)) => {
+                    let process = crate::dfm::DfmState::process_label(self.dfm.process);
+                    if !cross_enabled {
+                        (
+                            "ai_prediction",
+                            "AI预测",
+                            "DFM 结果存在但未启用对照（纯 AI 模式或关闭了 DFM 交叉验证）".into(),
+                        )
+                    } else if self.dfm.process != dfm_rs::ManufacturingProcess::CncMachining {
+                        (
+                            "conflict",
+                            "AI与DFM结果不一致",
+                            format!(
+                                "AI 面级类别均为机械加工步骤（车/铣/钻/磨），而 DFM 当前按「{process}」分析：工艺范围不一致"
+                            ),
+                        )
+                    } else if dfm_result.error_count() > 0 {
+                        (
+                            "verified_fail",
+                            "确定性验证不通过",
+                            format!("DFM 在「{process}」下发现 {} 个错误、{} 个警告", dfm_result.error_count(), dfm_result.warning_count()),
+                        )
+                    } else if dfm_result.warning_count() > 0 {
+                        (
+                            "verified_pass",
+                            "确定性验证通过",
+                            format!("DFM 在「{process}」下未发现错误，存在 {} 个警告", dfm_result.warning_count()),
+                        )
+                    } else {
+                        (
+                            "consistent",
+                            "AI与DFM结果一致",
+                            format!("AI 预测为机械加工步骤，DFM 在「{process}」下未发现错误或警告"),
+                        )
+                    }
+                }
+            };
+            rows.push(AiComparisonRow {
+                geometry_id: gid,
+                status_key,
+                status_label,
+                ai_text,
+                dfm_text,
+                detail,
+            });
+        }
+        rows
+    }
+
+    fn ai_pick(&mut self, geometry_id: cad_ir::GeometryId, face_id: u64) {
+        self.ai.selected_face = Some((geometry_id, face_id));
+        self.status = format!("AI 选中 Face {}（几何 {}）", face_id, geometry_id.0);
+    }
+
+    // ----- 第七阶段：AI 评估预测 Ribbon --------------------------------------
+
+    pub fn ai_ribbon(&mut self, ui: &mut egui::Ui) {
+        if self.ai.model_ready.is_none() {
+            self.ai_refresh_model_state();
+        }
+        let has_document = self.ir_document.is_some();
+        let model_ready = self.ai.model_ready == Some(true);
+        let has_results = !self.ai.results.is_empty();
+        let has_dfm = !self.dfm.results.is_empty();
+        let color_on = self.ai.color_overlay;
+        crate::ribbon_group(ui, "综合评估", |ui| {
+            ui.horizontal(|ui| {
+                let run_tip = if !has_document {
+                    "未加载 CAD-IR 精确 B-Rep：请先通过“导入”路线载入模型".to_string()
+                } else if !model_ready {
+                    format!("缺少可用模型权重，已禁用评估：{}", self.ai.model_message)
+                } else {
+                    format!(
+                        "按当前设置执行评估（{}；范围：{}）。设置：{}",
+                        self.ai.mode.label(),
+                        self.ai.scope.label(),
+                        if self.ai.process_condition.trim().is_empty() && self.ai.material.trim().is_empty() && self.ai.equipment.trim().is_empty() {
+                            "制造条件未填写（可选）".to_string()
+                        } else {
+                            self.ai.conditions_summary()
+                        }
+                    )
+                };
+                if crate::ribbon_button_state(ui, "▶\n开始评估", &run_tip, has_document && model_ready) {
+                    self.ai_run_evaluation();
+                }
+                if crate::ribbon_button(ui, "⚙\n评估设置", "分析模式、范围、制造条件、模型选择与预测开关") {
+                    self.ai.show_settings = true;
+                }
+            });
+        });
+        ui.separator();
+        crate::ribbon_group(ui, "制造工艺", |ui| {
+            ui.horizontal(|ui| {
+                if crate::ribbon_button_state(
+                    ui,
+                    if self.ai.view_mode == AiViewMode::Summary && has_results { "✓\n工艺推荐" } else { " \n工艺推荐" },
+                    "显示零件级推荐工艺（面级概率均值派生汇总）",
+                    has_results,
+                ) {
+                    self.ai.view_mode = AiViewMode::Summary;
+                    self.ai.show_window = true;
+                }
+                if crate::ribbon_button_state(
+                    ui,
+                    if self.ai.view_mode == AiViewMode::Faces { "✓\n面级工艺" } else { " \n面级工艺" },
+                    "显示每个面的工艺类别与 9 类概率分布",
+                    has_results,
+                ) {
+                    self.ai.view_mode = AiViewMode::Faces;
+                    self.ai.show_window = true;
+                }
+                if crate::ribbon_button_state(
+                    ui,
+                    if color_on { "✓\n工艺着色" } else { " \n工艺着色" },
+                    "按面级工艺着色（9 类固定配色；与 DFM 着色独立）",
+                    has_results,
+                ) {
+                    self.ai_set_overlay(!color_on);
+                }
+            });
+        });
+        ui.separator();
+        crate::ribbon_group(ui, "制造可行性", |ui| {
+            ui.horizontal(|ui| {
+                for (caption, tip) in [
+                    ("折弯评估", "BenDFM 折弯可行性：DatasetUnavailable（数据集未获取），模型隔离，不输出预测值"),
+                    ("碰撞预测", "BenDFM 折弯碰撞：DatasetUnavailable（数据集未获取），模型隔离，不输出预测值"),
+                    ("展开评估", "BenDFM-U 展开重叠：DatasetUnavailable（数据集未获取），模型隔离，不输出预测值"),
+                ] {
+                    let label = format!(" \n{caption}");
+                    let _ = crate::ribbon_button_state(ui, &label, tip, false);
+                }
+            });
+        });
+        ui.separator();
+        crate::ribbon_group(ui, "制造性能", |ui| {
+            ui.horizontal(|ui| {
+                for (caption, tip) in [
+                    ("CNC时间", "VIRL CNC 加工时间：TaskHeadNotTrained（上游无权重/任务头），模型隔离"),
+                    ("增材时间", "VIRL 增材打印时间：TaskHeadNotTrained（上游无权重/任务头），模型隔离"),
+                    ("残余应力", "VIRL 残余应力：TaskHeadNotTrained（上游无权重/任务头），且仅适用于对应工艺"),
+                    ("铺粉风险", "VIRL 铺粉刮刀干涉风险：TaskHeadNotTrained（上游无权重/任务头），仅适用于增材工艺"),
+                ] {
+                    let label = format!(" \n{caption}");
+                    let _ = crate::ribbon_button_state(ui, &label, tip, false);
+                }
+            });
+        });
+        ui.separator();
+        crate::ribbon_group(ui, "结果管理", |ui| {
+            ui.horizontal(|ui| {
+                if crate::ribbon_button_state(ui, " \n评估结果", "打开 AI 评估结果窗口（零件级 / 面级结果）", has_results) {
+                    self.ai.view_mode = AiViewMode::Summary;
+                    self.ai.show_window = true;
+                }
+                if crate::ribbon_button_state(
+                    ui,
+                    if self.ai.view_mode == AiViewMode::Compare { "✓\n结果对比" } else { " \n结果对比" },
+                    "对比 AI 预测与 DFM 确定性结果（AI 不覆盖 DFM 结论）",
+                    has_results || has_dfm,
+                ) {
+                    self.ai.view_mode = AiViewMode::Compare;
+                    self.ai.show_window = true;
+                }
+                if crate::ribbon_button_state(ui, " \n清除高亮", "清除 AI 着色与面选择", has_results || color_on) {
+                    self.ai_clear_highlights();
+                }
+                if crate::ribbon_button_state(
+                    ui,
+                    " \n导出报告",
+                    "导出 JSON 报告：模型信息、制造条件、面级统计、交叉验证、历次快照与隔离任务",
+                    has_results,
+                ) {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("AI 评估报告 (JSON)", &["json"])
+                        .set_file_name("ai-report.json")
+                        .save_file()
+                    {
+                        self.ai_export_report(&path);
+                    }
+                }
+            });
+        });
+    }
+
+    // ----- 第八阶段：右侧属性栏与三维交互 ----------------------------------------
+
+    /// 三维拾取同步：点击三维面时，把视口面映射回 CAD-IR Face ID 并定位 AI 面级工艺。
+    pub fn ai_sync_pick(&mut self) {
+        let pick = (self.selected_model, self.selected_face);
+        if pick == self.ai.last_pick {
+            return;
+        }
+        self.ai.last_pick = pick;
+        let (Some(model_index), Some(viewport_face)) = pick else { return };
+        let Some(result) = self
+            .ai
+            .results
+            .iter()
+            .find(|result| result.model_indices.contains(&model_index))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(mesh) = self.meshes.get(model_index) else { return };
+        let exact = self.ir_exact_geometries.iter().find(|exact| {
+            exact.geometry_id == result.geometry_id && exact.viewport_model_index == Some(model_index)
+        });
+        let tri_faces = triangle_cad_face_ids(
+            self.ir_document.as_deref(),
+            exact,
+            mesh,
+            result.geometry_id,
+        );
+        let mut cad_face: Option<u64> = None;
+        if !tri_faces.is_empty() {
+            for (tri, face) in tri_faces.iter().enumerate() {
+                if face.is_some() && mesh.face_ids.get(tri).copied() == Some(viewport_face) {
+                    cad_face = *face;
+                    break;
+                }
+            }
+        }
+        if cad_face.is_none() {
+            if let Some(exact) = exact {
+                cad_face = exact.source_face_from_occt(viewport_face).map(|id| id.0);
+            }
+        }
+        if let Some(face_id) = cad_face {
+            if let Some(face) = result.faces.iter().find(|face| face.face_id == face_id) {
+                self.ai.selected_face = Some((result.geometry_id, face_id));
+                self.status = format!(
+                    "AI 面级工艺：几何 {} / Face {} → {}（{:.1}%）",
+                    result.geometry_id.0,
+                    face_id,
+                    face.label_zh,
+                    face.probability * 100.0
+                );
+            }
+        }
+    }
+
+    pub fn ai_properties_panel(&mut self, ui: &mut egui::Ui) {
+        self.ai_sync_pick();
+        let selected_geometry = self.selected_model.and_then(|index| {
+            self.ir_model_refs.get(index).map(|identity| match identity {
+                cad_ir_consumer::ConsumedModelRef::Node { geometry_id, .. }
+                | cad_ir_consumer::ConsumedModelRef::Occurrence { geometry_id, .. } => *geometry_id,
+            })
+        });
+        if self.ai.model_ready.is_none() {
+            self.ai_refresh_model_state();
+        }
+        let model_ready = self.ai.model_ready == Some(true);
+        egui::CollapsingHeader::new("AI 评估预测").default_open(true).show(ui, |ui| {
+            ui.label(egui::RichText::new(&self.ai.status).size(11.0));
+            ui.label(
+                egui::RichText::new(if model_ready {
+                    format!("模型：process-gnn｜{}", self.ai.model_message)
+                } else {
+                    self.ai.model_message.clone()
+                })
+                .size(11.0)
+                .weak(),
+            );
+            if self.ai.results.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "尚无 AI 评估结果：需要 CAD-IR 精确 B-Rep（经“导入”路线载入），并在“AI 评估预测”Tab 点击“开始评估”。",
+                    )
+                    .size(11.0)
+                    .weak(),
+                );
+            }
+
+            // ---- 综合评估 ----
+            egui::CollapsingHeader::new("综合评估").default_open(true).show(ui, |ui| {
+                if self.ai.results.is_empty() {
+                    ui.label(egui::RichText::new("未评估：尚无已完成的 AI 任务。").size(11.0).weak());
+                } else {
+                    let faces: usize = self.ai.results.iter().map(|r| r.face_count).sum();
+                    ui.label(format!(
+                        "已完成任务：{} 个几何 / {} 个面（{}，耗时 {} ms）",
+                        self.ai.results.len(),
+                        faces,
+                        self.ai.mode.label(),
+                        self.ai.last_elapsed_ms
+                    ));
+                    ui.label("制造工艺候选（面级概率均值派生汇总）：");
+                    for result in &self.ai.results {
+                        match &result.part {
+                            Some(part) => {
+                                ui.label(format!(
+                                    "  几何 {}：{}（{:.1}%）",
+                                    result.geometry_id.0,
+                                    part.label_zh,
+                                    part.probability * 100.0
+                                ));
+                            }
+                            None => {
+                                ui.label(format!("  几何 {}：无零件级汇总", result.geometry_id.0));
+                            }
+                        }
+                    }
+                }
+                let errors: usize = self.dfm.results.iter().map(|r| r.error_count()).sum();
+                let warnings: usize = self.dfm.results.iter().map(|r| r.warning_count()).sum();
+                if self.dfm.results.is_empty() {
+                    ui.label("制造风险汇总：尚未执行 DFM 确定性分析（不具备交叉验证条件）。");
+                } else {
+                    ui.label(format!(
+                        "制造风险汇总（DFM）：{} 个几何 / 错误 {} / 警告 {}（AI 不覆盖确定性结果）",
+                        self.dfm.results.len(),
+                        errors,
+                        warnings
+                    ));
+                }
+                ui.label("未评估项目：制造可行性 3 项（BenDFM/BenDFM-U 数据集不可获取，模型隔离）；制造性能 4 项（VIRL 无可用权重/任务头，模型隔离）。");
+                ui.label("模型适用条件：单实体精确 B-Rep；9 类机械加工工艺步骤；softmax 未校准，不输出置信度；非原版模型（自建合成数据集训练）。");
+                if self.ai.enable_feasibility {
+                    ui.label("提示：可行性预测开关已打开，但对应模型隔离，不会产生预测值。");
+                }
+                if self.ai.enable_performance {
+                    ui.label("提示：性能预测开关已打开，但对应模型隔离，不会产生预测值。");
+                }
+            });
+
+            if !self.ai.results.is_empty() {
+                // ---- 制造工艺 ----
+                egui::CollapsingHeader::new("制造工艺").default_open(true).show(ui, |ui| {
+                    let mut class_counts = vec![0usize; PROCESS_CLASSES.len()];
+                    for result in &self.ai.results {
+                        for face in &result.faces {
+                            if let Some(slot) = class_counts.get_mut(face.class_index) {
+                                *slot += 1;
+                            }
+                        }
+                    }
+                    let total: usize = class_counts.iter().sum();
+                    ui.label(format!("面级工艺分布（共 {} 面）：", total));
+                    for (index, count) in class_counts.iter().enumerate() {
+                        if *count == 0 {
+                            continue;
+                        }
+                        let color = process_srgb(index);
+                        ui.colored_label(
+                            egui::Color32::from_rgb((color[0] * 255.0) as u8, (color[1] * 255.0) as u8, (color[2] * 255.0) as u8),
+                            format!("  {}：{} 面（{:.1}%）", PROCESS_CLASSES[index].zh, count, *count as f32 / total.max(1) as f32 * 100.0),
+                        );
+                    }
+                    if let Some((gid, face_id)) = self.ai.selected_face {
+                        if let Some(result) = self.ai.results.iter().find(|r| r.geometry_id == gid) {
+                            if let Some(face) = result.faces.iter().find(|f| f.face_id == face_id) {
+                                ui.separator();
+                                ui.label(format!("选中面 Face {}：{}（{:.1}%）", face.face_id, face.label_zh, face.probability * 100.0));
+                                let features: Vec<String> = self
+                                    .dfm
+                                    .results
+                                    .iter()
+                                    .find(|r| r.geometry_id == result.geometry_id)
+                                    .map(|r| {
+                                        r.features
+                                            .iter()
+                                            .filter(|feature| feature.face_ids.iter().any(|id| id.0 == face_id))
+                                            .map(|feature| format!("{}（{:?}）", feature.feature_id.0, feature.kind))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if features.is_empty() {
+                                    ui.label(egui::RichText::new("关联加工特征：无（尚未识别或该面未归属特征）").size(10.5).weak());
+                                } else {
+                                    ui.label(format!("关联加工特征：{}", features.join("，")));
+                                }
+                                egui::Grid::new(format!("ai_face_probs_{}", face.face_id)).num_columns(2).show(ui, |ui| {
+                                    for (index, prob) in face.probs.iter().enumerate() {
+                                        ui.label(format!("{}. {}", index + 1, PROCESS_CLASSES[index].zh));
+                                        ui.label(format!("{:.3}", prob));
+                                        ui.end_row();
+                                    }
+                                });
+                            }
+                        }
+                    } else {
+                        ui.label(egui::RichText::new("点击三维面、或在上方属性/结果窗口选择 Face 查看单面概率与关联加工特征。").size(10.5).weak());
+                    }
+                    if let Some(gid) = selected_geometry {
+                        if let Some(result) = self.ai.results.iter().find(|r| r.geometry_id == gid) {
+                            ui.separator();
+                            ui.label(format!("结构树选中几何 {}：{} 个面已分类", gid.0, result.faces.len()));
+                        }
+                    }
+                });
+
+                // ---- 制造可行性 ----
+                egui::CollapsingHeader::new("制造可行性").default_open(false).show(ui, |ui| {
+                    ui.label("折弯可行性：未评估（BenDFM 模型隔离：DatasetUnavailable）");
+                    ui.label("折弯碰撞风险：未评估（BenDFM 模型隔离：DatasetUnavailable）");
+                    ui.label("展开重叠风险：未评估（BenDFM-U 模型隔离：DatasetUnavailable）");
+                    let rows = self.ai_comparison_rows();
+                    if rows.is_empty() {
+                        ui.label("DFM 交叉验证结果：尚无对照结果");
+                    } else {
+                        ui.label("DFM 交叉验证结果：");
+                        for row in &rows {
+                            ui.label(format!("  几何 {}：{} — {}", row.geometry_id, row.status_label, row.detail));
+                        }
+                    }
+                });
+
+                // ---- 制造性能 ----
+                egui::CollapsingHeader::new("制造性能").default_open(false).show(ui, |ui| {
+                    ui.label("CNC 加工时间：未评估（VIRL 模型隔离：TaskHeadNotTrained）");
+                    ui.label("增材制造时间：未评估（VIRL 模型隔离：TaskHeadNotTrained）");
+                    ui.label("残余应力预测：未评估（VIRL 模型隔离：TaskHeadNotTrained，仅适用对应工艺）");
+                    ui.label("铺粉碰撞风险：未评估（VIRL 模型隔离：TaskHeadNotTrained，仅适用增材工艺）");
+                });
+
+                // ---- 预测详情 ----
+                egui::CollapsingHeader::new("预测详情").default_open(false).show(ui, |ui| {
+                    egui::Grid::new("ai_prediction_detail").num_columns(2).show(ui, |ui| {
+                        ui.label("模型名称"); ui.label("process-gnn（面级制造工艺选择 GNN，GraphSAGE 风格边条件消息传递，2 层 / 隐藏 64 / 9 类）"); ui.end_row();
+                        ui.label("模型版本"); ui.label("0.1.0（训练协议 process-gnn-rust-v1）"); ui.end_row();
+                        ui.label("权重版本"); ui.label("SHA-1 914d8685107c0d3be57c6b73dfe5db2d56cd8e7e（195,476 字节）"); ui.end_row();
+                        ui.label("输入条件"); ui.label("10 维面属性 + 16 维边属性 + COO 面邻接，经 occt-topology 从 OCCT 精确实体提取"); ui.end_row();
+                        ui.label("制造条件"); ui.label(self.ai.conditions_summary()); ui.end_row();
+                        ui.label("预测单位"); ui.label("面级：9 类 softmax 概率（无量纲）；零件级：面级概率均值的派生汇总"); ui.end_row();
+                        ui.label("预测概率"); ui.label("已给出类别概率，但未校准，因此不提供置信度（confidence 为空）"); ui.end_row();
+                        ui.label("推理耗时"); ui.label(format!("{} ms（最近一次评估，含工艺图提取与渲染准备）", self.ai.last_elapsed_ms)); ui.end_row();
+                        ui.label("适用范围"); ui.label("单实体精确 B-Rep 几何；非单实体几何会跳过并在结果窗口提示；不适合直接作为制造可行性结论"); ui.end_row();
+                        ui.label("未评估原因"); ui.label("VIRL 4 项：无任务头权重；BenDFM 3 项：数据集不可获取；详见“评估设置”中的模型注册表"); ui.end_row();
+                    });
+                    if !self.ai.notes.is_empty() {
+                        ui.separator();
+                        for note in &self.ai.notes {
+                            ui.label(egui::RichText::new(format!("提示：{note}")).size(10.5).color(egui::Color32::from_rgb(224, 168, 88)));
+                        }
+                    }
+                });
+            }
+
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("打开结果窗口").clicked() {
+                    self.ai.show_window = true;
+                }
+                if ui.small_button("评估设置").clicked() {
+                    self.ai.show_settings = true;
+                }
+                let overlay_label = if self.ai.color_overlay { "关闭面级工艺着色" } else { "面级工艺着色" };
+                if ui.add_enabled(!self.ai.results.is_empty(), egui::Button::new(overlay_label)).clicked() {
+                    let enabled = !self.ai.color_overlay;
+                    self.ai_set_overlay(enabled);
+                }
+                if ui.add_enabled(!self.ai.results.is_empty(), egui::Button::new("清除高亮")).clicked() {
+                    self.ai_clear_highlights();
+                }
+            });
+        });
+    }
+
+    // ----- 评估设置窗口 ---------------------------------------------------------
+
+    pub fn ai_settings_window(&mut self, ctx: &egui::Context) {
+        if !self.ai.show_settings {
+            return;
+        }
+        self.ai_refresh_model_state();
+        let mut open = self.ai.show_settings;
+        // 收集注册表模型状态，避免在闭包内同时借用 runtime 与可变字段。
+        let mut models: Vec<(String, String, String, bool)> = Vec::new();
+        if let Some(runtime) = self.ai.runtime.as_ref() {
+            for descriptor in runtime.registry().list() {
+                let (state_text, available) = match runtime.availability(&descriptor.id) {
+                    Ok(availability) if availability.is_available() => ("可用（按需加载）".to_string(), true),
+                    Ok(availability) => (format!("不可用：{availability:?}"), false),
+                    Err(error) => (format!("注册表错误：{error}"), false),
+                };
+                models.push((
+                    descriptor.id.clone(),
+                    format!("{}（{}）", descriptor.name, descriptor.source_license),
+                    state_text,
+                    available,
+                ));
+            }
+        }
+        egui::Window::new("AI 评估设置")
+            .open(&mut open)
+            .default_size([560.0, 600.0])
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.strong("分析模式（6.2）");
+                for mode in AiMode::ALL {
+                    ui.radio_value(&mut self.ai.mode, mode, format!("{} — {}", mode.label(), mode.description()));
+                }
+                ui.separator();
+                ui.strong("分析范围");
+                ui.horizontal(|ui| {
+                    for scope in AiScope::ALL {
+                        ui.radio_value(&mut self.ai.scope, scope, scope.label());
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("“选中模型所在几何”仅评估结构树中当前选中的零件；未选中时会提示并中止。")
+                        .size(10.5)
+                        .weak(),
+                );
+                ui.separator();
+                ui.strong("制造条件");
+                ui.label(
+                    egui::RichText::new("写入报告与模型上下文签名；制造方向、设备、材料或制造参数变化后重新评估会重新推理（缓存按条件签名失效）。")
+                        .size(10.5)
+                        .weak(),
+                );
+                egui::Grid::new("ai_condition_grid").num_columns(2).show(ui, |ui| {
+                    ui.label("制造工艺"); ui.add(egui::TextEdit::singleline(&mut self.ai.process_condition).hint_text("如：CNC 加工 / 注塑 / 钣金 / 增材 / 熔模")); ui.end_row();
+                    ui.label("制造方向"); ui.add(egui::TextEdit::singleline(&mut self.ai.direction).hint_text("如：Z 向 / 装夹方向")); ui.end_row();
+                    ui.label("材料"); ui.add(egui::TextEdit::singleline(&mut self.ai.material).hint_text("如：45 钢 / ABS")); ui.end_row();
+                    ui.label("设备"); ui.add(egui::TextEdit::singleline(&mut self.ai.equipment).hint_text("如：三轴立式加工中心")); ui.end_row();
+                    ui.label("制造参数"); ui.add(egui::TextEdit::singleline(&mut self.ai.parameters).hint_text("如：刀具 Ø6、层厚 0.2 mm")); ui.end_row();
+                });
+                ui.separator();
+                ui.strong("预测模型");
+                for (id, name, state, available) in &models {
+                    ui.horizontal(|ui| {
+                        let selected = self.ai.selected_model == *id;
+                        if selected {
+                            ui.label(format!("● {id} — {name}"));
+                        } else if *available && *id == "process-gnn" {
+                            if ui.small_button(format!("选择 {id}")).clicked() {
+                                self.ai.selected_model = id.clone();
+                            }
+                        } else {
+                            ui.label(format!("○ {id}"));
+                        }
+                        ui.label(egui::RichText::new(state).size(10.5).weak());
+                    });
+                }
+                ui.label(
+                    egui::RichText::new("当前仅 process-gnn 可用且通过验证；VIRL / BenDFM 模型已隔离，禁用以避免产生任何虚假预测值。")
+                        .size(10.5)
+                        .weak(),
+                );
+                ui.separator();
+                ui.strong("预测开关");
+                ui.add_enabled(
+                    false,
+                    egui::Checkbox::new(&mut self.ai.enable_feasibility, "可行性预测（BenDFM / BenDFM-U）"),
+                );
+                ui.label(egui::RichText::new("不可开启：数据集不可获取（DatasetUnavailable），模型隔离。").size(10.5).weak());
+                ui.add_enabled(
+                    false,
+                    egui::Checkbox::new(&mut self.ai.enable_performance, "性能预测（VIRL 四项）"),
+                );
+                ui.label(egui::RichText::new("不可开启：上游无可用权重 / 任务头（TaskHeadNotTrained），模型隔离。").size(10.5).weak());
+                ui.checkbox(
+                    &mut self.ai.enable_dfm_cross_check,
+                    "DFM 交叉验证（AI 预测后按需调用 DFM-rs 确定性规则验证）",
+                );
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(
+                        "说明：未通过验证的模型不会默认启用；不适用当前工艺的功能保持禁用；所有不可用任务均不显示模拟或随机结果。",
+                    )
+                    .size(10.5)
+                    .weak(),
+                );
+            });
+        self.ai.show_settings = open;
+    }
+
+    // ----- 结果窗口 ------------------------------------------------------------
+
+    pub fn ai_window(&mut self, ctx: &egui::Context) {
+        if !self.ai.show_window {
+            return;
+        }
+        let comparison = self.ai_comparison_rows();
+        let history = self.ai.history.clone();
+        let mut open = self.ai.show_window;
+        let mut pressed: Option<(cad_ir::GeometryId, u64)> = None;
+        let mut request_run = false;
+        egui::Window::new("AI 评估预测")
+            .open(&mut open)
+            .default_size([820.0, 560.0])
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("开始评估").clicked() {
+                        request_run = true;
+                    }
+                    if ui.button("评估设置").clicked() {
+                        self.ai.show_settings = true;
+                    }
+                    let color_label = if self.ai.color_overlay { "关闭工艺着色" } else { "面级工艺着色" };
+                    if ui.add_enabled(!self.ai.results.is_empty(), egui::Button::new(color_label)).clicked() {
+                        let enabled = !self.ai.color_overlay;
+                        self.ai_set_overlay(enabled);
+                    }
+                    if ui.add_enabled(!self.ai.results.is_empty(), egui::Button::new("清除高亮")).clicked() {
+                        self.ai_clear_highlights();
+                    }
+                    if ui.add_enabled(!self.ai.results.is_empty(), egui::Button::new("导出报告")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("AI 评估报告 (JSON)", &["json"])
+                            .set_file_name("ai-report.json")
+                            .save_file()
+                        {
+                            self.ai_export_report(&path);
+                        }
+                    }
+                    let can_merge = !self.ai.results.is_empty() || !self.dfm.results.is_empty();
+                    if ui.add_enabled(can_merge, egui::Button::new("导出综合报告")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("综合制造分析报告 (JSON)", &["json"])
+                            .set_file_name("manufacturing-analysis.json")
+                            .save_file()
+                        {
+                            self.ai_export_combined_report(&path);
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label(egui::RichText::new(&self.ai.status).size(11.5));
+                ui.label(egui::RichText::new(
+                    "模型：process-gnn（自建合成数据集训练；面级准确率 0.4367 / macro-F1 0.2826，仅作基线参考；softmax 未校准，不提供置信度）。\
+                     VIRL 与 BenDFM 因权重/数据集不可获取已隔离，不输出预测值。",
+                ).size(11.0).weak());
+                ui.label(egui::RichText::new(format!("制造条件：{}", self.ai.conditions_summary())).size(11.0).weak());
+                if !self.ai.notes.is_empty() {
+                    for note in &self.ai.notes {
+                        ui.label(egui::RichText::new(format!("提示：{note}")).size(11.0).color(egui::Color32::from_rgb(224, 168, 88)));
+                    }
+                }
+                if !self.ai.report_status.is_empty() {
+                    ui.label(egui::RichText::new(&self.ai.report_status).size(11.0).weak());
+                }
+                ui.separator();
+                if self.ai.results.is_empty() && self.ai.view_mode != AiViewMode::Compare {
+                    ui.label("尚无结果：请先加载模型（“导入”路线，需 CAD-IR 精确 B-Rep），再点击“开始评估”。");
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(self.ai.view_mode == AiViewMode::Summary, "零件级结果").clicked() {
+                        self.ai.view_mode = AiViewMode::Summary;
+                    }
+                    if ui.selectable_label(self.ai.view_mode == AiViewMode::Faces, "面级结果").clicked() {
+                        self.ai.view_mode = AiViewMode::Faces;
+                    }
+                    if ui.selectable_label(self.ai.view_mode == AiViewMode::Compare, "结果对比").clicked() {
+                        self.ai.view_mode = AiViewMode::Compare;
+                    }
+                });
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                    if self.ai.view_mode == AiViewMode::Compare {
+                        ui.strong("结果对比（AI 预测 vs DFM 确定性结果）");
+                        ui.label(egui::RichText::new("AI 预测与 DFM 规则结果分别保留，AI 不覆盖确定性几何结论；状态取自 6.4 的七种状态。").size(11.0).weak());
+                        if comparison.is_empty() {
+                            ui.label("尚无 AI 或 DFM 评估结果，请先执行评估/分析。");
+                        } else {
+                            egui::Grid::new("ai_compare_grid").striped(true).num_columns(5).show(ui, |ui| {
+                                ui.strong("几何"); ui.strong("状态"); ui.strong("AI 预测"); ui.strong("DFM 确定性结果"); ui.strong("说明"); ui.end_row();
+                                for row in &comparison {
+                                    ui.label(format!("{}", row.geometry_id));
+                                    let color = match row.status_key {
+                                        "consistent" | "verified_pass" => egui::Color32::from_rgb(120, 190, 120),
+                                        "verified_fail" | "conflict" => egui::Color32::from_rgb(224, 120, 96),
+                                        "not_verifiable" | "not_evaluated" => egui::Color32::from_rgb(190, 170, 110),
+                                        _ => egui::Color32::from_rgb(150, 170, 210),
+                                    };
+                                    ui.colored_label(color, row.status_label);
+                                    ui.label(&row.ai_text);
+                                    ui.label(&row.dfm_text);
+                                    ui.label(&row.detail);
+                                    ui.end_row();
+                                }
+                            });
+                        }
+                        ui.separator();
+                        ui.strong("历次评估快照（不同制造条件 / 模型版本对比）");
+                        if history.is_empty() {
+                            ui.label("尚无评估快照。");
+                        } else {
+                            for snapshot in &history {
+                                let parts = if snapshot.parts.is_empty() {
+                                    "无零件级汇总".to_string()
+                                } else {
+                                    snapshot
+                                        .parts
+                                        .iter()
+                                        .map(|(gid, label, prob)| format!("几何 {gid}：{label}（{:.1}%）", prob * 100.0))
+                                        .collect::<Vec<_>>()
+                                        .join("；")
+                                };
+                                ui.label(format!(
+                                    "#{} [{}] {} ms｜权重 {}｜{}",
+                                    snapshot.sequence,
+                                    snapshot.mode.label(),
+                                    snapshot.elapsed_ms,
+                                    &snapshot.weights_version[..12.min(snapshot.weights_version.len())],
+                                    snapshot.conditions
+                                ));
+                                ui.label(format!("    {} 个几何 / {} 个面｜{}", snapshot.geometry_count, snapshot.face_count, parts));
+                            }
+                            ui.label(egui::RichText::new("不同制造条件下的预测值仅作并列展示，不做无条件排名。").size(10.5).weak());
+                        }
+                    } else {
+                        for result in &self.ai.results {
+                            ui.horizontal(|ui| {
+                                ui.strong(format!("几何 {}（{} 个面，{} 个实例）", result.geometry_id.0, result.face_count, result.model_indices.len()));
+                            });
+                            if let Some(part) = &result.part {
+                                ui.label(format!(
+                                    "推荐工艺：{}（均值概率 {:.1}%，derived={}）",
+                                    part.label_zh,
+                                    part.probability * 100.0,
+                                    part.derived
+                                ));
+                                ui.horizontal_wrapped(|ui| {
+                                    for (index, prob) in part.probs.iter().enumerate() {
+                                        let color = process_srgb(index);
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb((color[0] * 255.0) as u8, (color[1] * 255.0) as u8, (color[2] * 255.0) as u8),
+                                            format!("{} {:.1}%", PROCESS_CLASSES[index].zh, prob * 100.0),
+                                        );
+                                    }
+                                });
+                            }
+                            if self.ai.view_mode == AiViewMode::Faces {
+                                egui::ScrollArea::vertical().max_height(260.0).id_salt(format!("ai_faces_{}", result.geometry_id.0)).show(ui, |ui| {
+                                    egui::Grid::new(format!("ai_face_grid_{}", result.geometry_id.0)).striped(true).num_columns(4).show(ui, |ui| {
+                                        ui.strong("Face ID"); ui.strong("工艺类别"); ui.strong("概率"); ui.strong("Top-3"); ui.end_row();
+                                        for face in &result.faces {
+                                            let selected = self.ai.selected_face == Some((result.geometry_id, face.face_id));
+                                            if ui.selectable_label(selected, format!("{}", face.face_id)).clicked() {
+                                                pressed = Some((result.geometry_id, face.face_id));
+                                            }
+                                            ui.label(&face.label_zh);
+                                            ui.label(format!("{:.1}%", face.probability * 100.0));
+                                            let mut order: Vec<usize> = (0..face.probs.len()).collect();
+                                            order.sort_by(|&a, &b| face.probs[b].total_cmp(&face.probs[a]));
+                                            let top = order.iter().take(3)
+                                                .map(|&i| format!("{} {:.0}%", PROCESS_CLASSES[i].zh, face.probs[i] * 100.0))
+                                                .collect::<Vec<_>>().join(" / ");
+                                            ui.label(top);
+                                            ui.end_row();
+                                        }
+                                    });
+                                });
+                            }
+                            ui.separator();
+                        }
+                    }
+                });
+            });
+        if let Some((gid, face_id)) = pressed {
+            self.ai_pick(gid, face_id);
+        }
+        self.ai.show_window = open;
+        if request_run {
+            self.ai_run_evaluation();
+        }
+    }
+}

@@ -15,6 +15,11 @@ mod machining;
 mod drawing_engine;
 mod drawing_sheet;
 mod drawing_workspace;
+mod drawing_document;
+mod drawing_export;
+mod drawing_review;
+mod drawing_spec;
+mod drawing_manual;
 mod drawing_requirements;
 mod native_pmi;
 mod native_feature_notes;
@@ -24,6 +29,11 @@ mod step_upstream;
 mod step_ir_import;
 mod face_alignment;
 mod aag_audit;
+mod aag_recognition;
+mod native_recognition;
+mod native_feature_document;
+mod dfm;
+mod ai;
 
 use topology::{brep_aag, topology_features};
 use machining::legacy_quiddity;
@@ -452,6 +462,99 @@ fn evaluate_ir_document(
     Ok(export)
 }
 
+/// Headless verification of the definition-sheet batch pipeline: loads STEP
+/// solids through the same OCCT/XDE reader, maps each definition to the
+/// original Haecceity Part, projects HLR views and builds one sheet per
+/// definition (with projection-only fallback when native planning is unavailable).
+fn batch_draw_check(step: &std::path::Path, out: &std::path::Path) -> Result<(), String> {
+    let mut file = File::open(step).map_err(|e| format!("文件打开失败：{e}"))?;
+    let assembly = Solid::read_step_assembly(&mut file).map_err(|e| format!("STEP/XDE 解析失败：{e:?}"))?;
+    let solids: Vec<Solid> = assembly.solids.into_iter().map(|(_, solid)| solid).collect();
+    if solids.is_empty() { return Err("STEP 文件中没有可用实体".into()); }
+    std::fs::create_dir_all(out).map_err(|e| format!("创建输出目录失败：{e}"))?;
+    let mut options = SheetOptions::drawing_defaults();
+    // Optional headless knobs so the dimension-scheme / hole-table extras can
+    // be exercised by the batch regression without the GUI.
+    let scheme_env = std::env::var("DRAFTON_DRAW_SCHEME").ok().and_then(|v| drawing_spec::normalize_scheme(&v));
+    let hole_env = std::env::var("DRAFTON_HOLE_TABLE").ok().and_then(|v| drawing_spec::normalize_hole_table(&v));
+    if let Some(scheme) = &scheme_env { options.dimension_scheme = scheme.clone(); }
+    if let Some(hole_table) = &hole_env { options.hole_table = hole_table.clone(); }
+    let mut plain = options.clone();
+    plain.annotations = false;
+    plain.feature_reference_notes = false;
+    plain.centerlines = scheme_env.is_some() || hole_env.is_some();
+    let mut engine = step_upstream::StepEngine::open(step, false)?;
+    let mut session = drawing_requirements::PartSession::new();
+    let mut report = String::new();
+    let mut review_log = String::new();
+    let mut review_items = Vec::new();
+    let (mut ok, mut fallback, mut fail) = (0usize, 0usize, 0usize);
+    let (mut r_incomplete, mut r_decision, mut r_readability, mut r_advisory) = (0usize, 0usize, 0usize, 0usize);
+    for (index, solid) in solids.iter().enumerate() {
+        let id = cad_ir::GeometryId(index as u64 + 1);
+        let title = format!("几何 {:03}", index + 1);
+        let result = (|| -> Result<(drawing_workspace::Page, Option<String>), String> {
+            let snapshot = step_snapshot::extract(solid).map_err(|e| format!("快照失败：{e}"))?;
+            let mapped = engine.map(&snapshot.brep, &step_upstream::reference(&snapshot))?;
+            let mut diagnostics = Vec::new();
+            let views = project_geometry_views(&snapshot.brep, 1.0, id, None, &mut diagnostics, &snapshot.frames, Some(&mapped));
+            if views.iter().all(|view| view.drawing.curves.is_empty()) {
+                return Err(format!("无投影曲线：{}", diagnostics.join("; ")));
+            }
+            let inputs: Vec<_> = views.iter().map(|projection| {
+                let backend = projection.drawing.diagnostics.messages.iter().find_map(|msg|
+                    msg.strip_prefix("HLR backend: ").and_then(|s| s.split(';').next())).unwrap_or("未验证");
+                SheetInput { view: projection.view, drawing: &projection.drawing, annotations: &[], backend, section: None }
+            }).collect();
+            let planned = (|| -> Result<drawing_workspace::Page, String> {
+                let (inventory, _, _) = session.with_part(None, Some(solid), Some(step), id,
+                    |brep, part| drawing_requirements::requirement_inventory(brep, part, id))?;
+                drawing_sheet::preview_planned_sheet(&inputs, &options, &title, None, id.0, inventory)
+            })();
+            match planned {
+                Ok(page) => Ok((page, None)),
+                Err(reason) => drawing_sheet::preview_projection_sheet(&inputs, &plain, &title)
+                    .map(|page| (page, Some(reason))),
+            }
+        })();
+        match result {
+            Ok((page, warning)) => {
+                let review = drawing_review::review_sheet(&page, &options, &title);
+                if let Some(reason) = warning {
+                    fallback += 1;
+                    report.push_str(&format!("{title}: FALLBACK {reason} | 检查：{}\n", review.summary_line()));
+                } else {
+                    ok += 1;
+                    report.push_str(&format!("{title}: OK {} | 检查：{}\n", page.annotation_summary, review.summary_line()));
+                }
+                let prims = page.export_primitives(&[], 3.5, &[]);
+                std::fs::write(out.join(format!("sheet_{:03}.svg", index + 1)), &page.svg).map_err(|e| format!("写入 SVG 失败：{e}"))?;
+                std::fs::write(out.join(format!("sheet_{:03}.pdf", index + 1)), drawing_export::to_pdf(&prims)).map_err(|e| format!("写入 PDF 失败：{e}"))?;
+                std::fs::write(out.join(format!("sheet_{:03}.dxf", index + 1)), drawing_export::to_dxf(&prims)).map_err(|e| format!("写入 DXF 失败：{e}"))?;
+                r_incomplete += review.count(drawing_review::ReviewSeverity::Incomplete);
+                r_decision += review.count(drawing_review::ReviewSeverity::Decision);
+                r_readability += review.count(drawing_review::ReviewSeverity::Readability);
+                r_advisory += review.count(drawing_review::ReviewSeverity::Advisory);
+                review_log.push_str(&review.to_text(&title));
+                review_log.push('\n');
+                review_items.push(serde_json::json!({"sheet": format!("sheet_{:03}", index + 1), "title": title, "review": review.to_json()}));
+            }
+            Err(error) => {
+                fail += 1;
+                report.push_str(&format!("{title}: FAIL {error}\n"));
+            }
+        }
+    }
+    report.push_str(&format!("REVIEW incomplete={r_incomplete} decision={r_decision} readability={r_readability} advisory={r_advisory}\n"));
+    report.push_str(&format!("TOTAL ok={ok} fallback={fallback} fail={fail}\n"));
+    std::fs::write(out.join("report.txt"), &report).map_err(|e| e.to_string())?;
+    std::fs::write(out.join("review.txt"), &review_log).map_err(|e| e.to_string())?;
+    let acceptance = serde_json::json!({"schema":"drafton.batch-acceptance.v1","sheets":review_items.len(),"review_counts":{"incomplete":r_incomplete,"decision":r_decision,"readability":r_readability,"advisory":r_advisory},"items":review_items});
+    std::fs::write(out.join("report.json"), serde_json::to_vec_pretty(&acceptance).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    println!("{report}");
+    Ok(())
+}
+
 fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),String>{
     use std::collections::BTreeSet;
     let data:serde_json::Value=serde_json::from_slice(&std::fs::read(manifest).map_err(|e|e.to_string())?)
@@ -509,6 +612,13 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
                 vec!["Original Haecceity STEP reader; independently verified source IDs".into()])?;
             let mut export=upstream_evaluation_export(&recognition,gid);
             export["native_recognition_reference"]=legacy_quiddity::native_recognition_reference(&mapped.part,&recognition);
+            match legacy_quiddity::step_feature_inventory(&mapped, gid, &recognition) {
+                Ok(inventory) => export["step_feature_inventory"] = inventory,
+                Err(reason) => {
+                    export["step_feature_inventory_error"] = serde_json::json!(reason);
+                    export["complete"] = serde_json::json!(false);
+                }
+            }
             export["case_id"]=serde_json::json!(id);
             export["source_native_face_bijection"]=serde_json::json!(true);
             export["source_native_edge_bijection"]=serde_json::json!(true);
@@ -577,8 +687,59 @@ fn evaluate_batch(manifest:&std::path::Path,output:&std::path::Path)->Result<(),
     if all_complete{Ok(())}else{Err("one or more samples incomplete; see batch-report.json".into())}
 }
 
+/// Headless timing probe for the STEP -> CAD-IR -> viewport staging pipeline.
+/// Mirrors the work `open_step` performs (minus GPU upload) so open-time
+/// regressions can be attributed to a phase without launching the window.
+fn run_step_ir_bench(path: &std::path::Path) -> Result<(), String> {
+    let started = Instant::now();
+    let document = step_ir_import::import_step(path)?;
+    let import_elapsed = started.elapsed();
+    for diagnostic in &document.diagnostics {
+        if diagnostic.code == "step.import.performance" {
+            println!("{}", diagnostic.message);
+        }
+    }
+    let consume_started = Instant::now();
+    let scene = consume_ir_document(&document).map_err(|errors| format!("consume failed: {errors:#?}"))?;
+    let consume_elapsed = consume_started.elapsed();
+    let triangles: usize = scene.models.iter().map(|model| model.mesh.indices.len() / 3).sum();
+    println!(
+        "IR bench: models={} geometries={} triangles={triangles} import={:.3}s consume={:.3}s",
+        scene.models.len(),
+        document.geometries.len(),
+        import_elapsed.as_secs_f64(),
+        consume_elapsed.as_secs_f64()
+    );
+    let staging_started = Instant::now();
+    let empty = std::collections::HashSet::new();
+    let mut vertex_bytes = 0usize;
+    let mut staged_triangles = 0usize;
+    for (index, model) in scene.models.iter().enumerate() {
+        let (triangles, lines) = MyCadApp::build_model_vertices(
+            &model.mesh, index, Some(0), None, &empty, None, &[], None, None, false,
+        );
+        staged_triangles += triangles.len() / 3;
+        vertex_bytes += (triangles.len() + lines.len()) * std::mem::size_of::<GpuVertex>();
+    }
+    println!(
+        "IR bench: viewport staging={:.3}s staged_triangles={staged_triangles} gpu_vertex_bytes={}MB",
+        staging_started.elapsed().as_secs_f64(),
+        vertex_bytes / (1024 * 1024)
+    );
+    Ok(())
+}
+
 fn main() -> eframe::Result<()> {
     let args:Vec<_>=std::env::args_os().collect();
+    if args.get(1).is_some_and(|v| v == "--step-ir-bench") {
+        let result = if args.len() == 3 {
+            run_step_ir_bench(std::path::Path::new(&args[2]))
+        } else {
+            Err("usage: drafton --step-ir-bench model.step".into())
+        };
+        if let Err(error) = result { eprintln!("{error}"); std::process::exit(1); }
+        return Ok(());
+    }
     if args.get(1).is_some_and(|v| v=="--audit-aag" || v=="--audit-hlr") {
         let result=if args.len()==4 {
             aag_audit::run(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]), args[1]=="--audit-hlr")
@@ -586,11 +747,42 @@ fn main() -> eframe::Result<()> {
         if let Err(error)=result { eprintln!("{error}"); std::process::exit(1); }
         return Ok(());
     }
+    if args.get(1).is_some_and(|v|v=="--batch-draw-check"){
+        let result=if args.len()==4{
+            batch_draw_check(std::path::Path::new(&args[2]),std::path::Path::new(&args[3]))
+        }else{Err("usage: drafton --batch-draw-check model.step output-directory".into())};
+        if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
+        return Ok(());
+    }
     if args.get(1).is_some_and(|v|v=="--evaluate-batch"){
         let result=if args.len()==4{
             evaluate_batch(std::path::Path::new(&args[2]),std::path::Path::new(&args[3]))
         }else{Err("usage: drafton --evaluate-batch manifest.json output-directory".into())};
         if let Err(error)=result{eprintln!("{error}");std::process::exit(1);}
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|v| v == "--aag-recognize") {
+        let result = if args.len() == 3 || args.len() == 4 {
+            aag_recognition::run_cli(
+                std::path::Path::new(&args[2]),
+                args.get(3).map(|value| std::path::Path::new(value)),
+            )
+        } else {
+            Err("usage: drafton --aag-recognize model.step [output.json]".into())
+        };
+        if let Err(error) = result { eprintln!("{error}"); std::process::exit(1); }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|v| v == "--dfm-report") {
+        // Headless DFM acceptance run: STEP/XDE -> cad-IR -> consumer -> DFM-rs -> JSON report.
+        let result = dfm::run_cli(&args);
+        if let Err(error) = result { eprintln!("{error}"); std::process::exit(1); }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|v| v == "--ai-report") {
+        // Headless AI acceptance run: STEP -> cad-IR -> consumer -> process-gnn -> JSON report.
+        let result = ai::run_cli(&args);
+        if let Err(error) = result { eprintln!("{error}"); std::process::exit(1); }
         return Ok(());
     }
     std::panic::set_hook(Box::new(|panic| {
@@ -749,6 +941,7 @@ fn draw_model_tree_node(
     filter: &str,
     actions: &mut Vec<ModelTreeAction>,
 ) {
+    const TREE_ROW_H: f32 = 16.0;
     for child in &node.children {
         if !filter.is_empty() && !tree_node_matches(child, models, filter) {
             continue;
@@ -759,18 +952,35 @@ fn draw_model_tree_node(
         let all_visible = !controllable_indices.is_empty()
             && controllable_indices.iter().all(|&index| models.get(index).is_some_and(|model| model.visible));
         let mut visible = all_visible;
-        // A scope constrains horizontal sizing without fixing row height. This is
-        // important: expanded CollapsingHeaders must still reserve their full
-        // vertical content, while long RVM names cannot widen the tree.
         let row_width = ui.available_width().max(1.0);
+        // Dense, fixed-height rows keep large assemblies from pushing the
+        // viewport away: 16 px rows, 8 px indent and a 14 px arrow column.
+        // Big groups (e.g. a 181-solid COMPOUND) start collapsed.
+        let default_open = child.identity_path.len() <= 1 && child.model_indices.len() <= 40;
+        let id = ui.make_persistent_id(("model_tree_node", child.identity_path.clone()));
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+        if !filter.is_empty() && !state.is_open() {
+            state.set_open(true);
+        }
+        let mut header_response = None;
         ui.scope(|row_ui| {
             row_ui.set_width(row_width);
             row_ui.set_max_width(row_width);
             row_ui.set_min_width(0.0);
-            row_ui.spacing_mut().item_spacing = Vec2::new(3.0, 1.0);
-            row_ui.spacing_mut().indent = 10.0;
-            row_ui.horizontal(|row_ui| {
+            row_ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+            row_ui.spacing_mut().interact_size.y = TREE_ROW_H;
+            let response = row_ui.horizontal(|row_ui| {
                 row_ui.set_max_width(row_width);
+                let (arrow_rect, arrow_response) = row_ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+                let arrow = if state.is_open() { "▾" } else { "▸" };
+                row_ui.painter().text(
+                    arrow_rect.center(), egui::Align2::CENTER_CENTER, arrow,
+                    egui::FontId::proportional(10.0), row_ui.visuals().weak_text_color(),
+                );
+                let arrow_response = arrow_response.on_hover_text("展开/折叠");
+                if arrow_response.clicked() {
+                    state.toggle(row_ui);
+                }
                 let visibility = row_ui.add_enabled(
                     !controllable_indices.is_empty(),
                     egui::Checkbox::new(&mut visible, ""),
@@ -779,27 +989,29 @@ fn draw_model_tree_node(
                     actions.push(ModelTreeAction::SetVisibility(controllable_indices.clone(), visible));
                 }
                 let available = row_ui.available_width().max(1.0);
-                let max_chars = ((available - 28.0) / 8.0).floor().clamp(4.0, 24.0) as usize;
-                let display_name: String = child.name.chars().take(max_chars).collect();
-                let display_name = if child.name.chars().count() > max_chars {
-                    format!("{display_name}…")
-                } else {
-                    display_name
-                };
-                let header = egui::CollapsingHeader::new(display_name)
-                    .id_salt(child.identity_path.clone())
-                    .default_open(child.identity_path.len() <= 1)
-                    .show(row_ui, |ui| {
-                        ui.set_max_width(row_width);
-                        ui.set_min_width(0.0);
-                        draw_model_tree_node(ui, child, models, selected_model, filter, actions)
-                    });
-                if header.header_response.clicked() {
+                let label = egui::RichText::new(child.name.clone()).size(11.0);
+                let header = row_ui.add_sized(
+                    [available, TREE_ROW_H],
+                    egui::Label::new(label).truncate().sense(Sense::click()),
+                ).on_hover_text(format!("{}\n{} 个构件；单击选择并展开/折叠", child.name, child.model_indices.len()));
+                if header.clicked() {
                     actions.push(ModelTreeAction::SelectGroup(controllable_indices.clone()));
+                    state.toggle(row_ui);
                 }
-                header.header_response.on_hover_text(format!("{}\n单击选择可见子构件并展开/折叠", child.name));
+                header
             });
+            header_response = Some(response.response);
         });
+        if state.is_open() {
+            if let Some(header_response) = header_response {
+                state.show_body_indented(&header_response, ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                    ui.spacing_mut().interact_size.y = TREE_ROW_H;
+                    ui.spacing_mut().indent = 8.0;
+                    draw_model_tree_node(ui, child, models, selected_model, filter, actions);
+                });
+            }
+        }
     }
     for &index in &node.direct_model_indices {
         let Some(model) = models.get(index) else { continue };
@@ -815,8 +1027,11 @@ fn draw_model_tree_node(
             row_ui.set_width(row_width);
             row_ui.set_max_width(row_width);
             row_ui.set_min_width(0.0);
+            row_ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+            row_ui.spacing_mut().interact_size.y = TREE_ROW_H;
             row_ui.horizontal(|row_ui| {
                 row_ui.set_max_width(row_width);
+                row_ui.add_space(14.0);
                 let visibility = row_ui.add_enabled(
                     !model.suppressed,
                     egui::Checkbox::new(&mut visible, ""),
@@ -833,9 +1048,9 @@ fn draw_model_tree_node(
                         row_ui.visuals().text_color()
                     });
                 let response = row_ui.add_sized(
-                    [label_width, 18.0],
+                    [label_width, TREE_ROW_H],
                     egui::Label::new(label).truncate().sense(egui::Sense::click()),
-                ).on_hover_text(format!("{}\n单击选择；双击定位到此构件", model.name));
+                ).on_hover_text(format!("{}\n层级：{}\n单击选择；双击定位到此构件", model.name, model.hierarchy.join(" / ")));
                 if response.clicked() {
                     actions.push(ModelTreeAction::Select(index));
                 }
@@ -947,6 +1162,7 @@ struct ModelGeometryTopology {
     aag: Option<Arc<brep_aag::BrepAag>>,
     topo_features: Vec<topology_features::TopoGeomFeature>,
     supporting_evidence: Arc<Vec<legacy_quiddity::SupportingEvidenceRecord>>,
+    step_feature_inventory: Option<Arc<serde_json::Value>>,
     projection_views: Arc<Vec<ModelProjectionView>>,
     candidate_count: usize,
     rejected_candidate_count: usize,
@@ -957,6 +1173,12 @@ struct ModelGeometryTopology {
 }
 
 enum FeatureRecognitionMessage {
+    Progress {
+        done: usize,
+        total: usize,
+        label: String,
+        elapsed: Duration,
+    },
     Completed {
         results: Vec<ModelRecognizedFeature>,
         topology_results: Vec<ModelGeometryTopology>,
@@ -965,7 +1187,47 @@ enum FeatureRecognitionMessage {
     },
 }
 
+/// One AAG-rs AI feature prediction bound to a placed viewport model.
+#[derive(Clone, Debug)]
+struct ModelAagFeature {
+    model_index: usize,
+    geometry_id: Option<cad_ir::GeometryId>,
+    feature: aag_recognition::AagFeature,
+}
+
+struct AagPreparedJob {
+    index: usize,
+    geometry_id: cad_ir::GeometryId,
+    model_indices: Vec<usize>,
+    /// `None` when the consumer could not restore an exact solid; the worker
+    /// resolves it via XDE re-read or CAD-IR kernel-neutral recovery.
+    solid: Option<Solid>,
+    occt_face_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
+    occt_edge_ids: std::collections::HashMap<cad_ir::topology::TopologyId, u64>,
+}
+
+enum AagRecognitionMessage {
+    Progress {
+        done: usize,
+        total: usize,
+        label: String,
+        elapsed: Duration,
+    },
+    Completed {
+        features: Vec<ModelAagFeature>,
+        geometries: Vec<aag_recognition::AagGeometryResult>,
+        diagnostics: Vec<String>,
+        elapsed: Duration,
+    },
+}
+
 enum StepLoadMessage {
+    Progress {
+        phase: String,
+        done: usize,
+        total: usize,
+        elapsed: Duration,
+    },
     Metadata {
         metrics: Vec<ModelMetrics>,
         step_parse: Duration,
@@ -1937,6 +2199,23 @@ impl CallbackTrait for ViewportCallback {
     }
 }
 
+/// Progress events from the background definition-sheet batch job.
+enum BatchSheetEvent {
+    Page {
+        done: usize,
+        total: usize,
+        title: String,
+        geometry: cad_ir::GeometryId,
+        page: drawing_workspace::Page,
+        warning: Option<String>,
+    },
+    Finished {
+        total: usize,
+        pages: usize,
+        errors: Vec<String>,
+    },
+}
+
 struct MyCadApp {
     models: Vec<ModelItem>,
     model_tree_cache: Option<ModelTreeNode>,
@@ -1968,6 +2247,16 @@ struct MyCadApp {
     feature_status: String,
     feature_running: bool,
     feature_receiver: Option<mpsc::Receiver<FeatureRecognitionMessage>>,
+    /// AAG-rs AI recognition results (third engine; independent of Quiddity results).
+    aag_features: Vec<ModelAagFeature>,
+    aag_geometry_results: Vec<aag_recognition::AagGeometryResult>,
+    aag_diagnostics: Vec<String>,
+    aag_status: String,
+    aag_running: bool,
+    aag_receiver: Option<mpsc::Receiver<AagRecognitionMessage>>,
+    aag_ai_document: Option<Arc<Document>>,
+    selected_aag_feature: Option<usize>,
+    show_aag_window: bool,
     tree_highlight_models: std::collections::HashSet<usize>,
     feature_highlight_models: std::collections::HashSet<usize>,
     /// Exact viewport triangle ordinals, scoped to each placed model.
@@ -2008,6 +2297,10 @@ struct MyCadApp {
     pending_load: Option<mpsc::Receiver<StepLoadMessage>>,
     loading_path: Option<PathBuf>,
     loading_started: Option<Instant>,
+    /// Last time the loader thread delivered a message; timeout is inactivity-based.
+    loading_last_activity: Option<Instant>,
+    /// Human-readable phase from the loader (e.g. "解析 STEP/XDE" or "转换 B-Rep 与网格 12/1726").
+    loading_progress: Option<String>,
     show_console: bool,
     /// 帮助弹窗（帮助页 → 帮助）.
     show_help_dialog: bool,
@@ -2016,12 +2309,25 @@ struct MyCadApp {
     ribbon_tab: usize,
     drawing_options: SheetOptions,
     drawing_workspace: drawing_workspace::Workspace,
+    /// True while the central area showed a drawing sheet instead of the 3D viewport.
+    was_in_drawing: bool,
     sheet_receiver: Option<mpsc::Receiver<Result<(String,cad_ir::GeometryId,drawing_workspace::Page),String>>>,
-    batch_sheet_receiver: Option<mpsc::Receiver<(Vec<(String,cad_ir::GeometryId,drawing_workspace::Page)>,Vec<String>,usize)>>,
+    batch_sheet_receiver: Option<mpsc::Receiver<BatchSheetEvent>>,
     section_axis: usize,
     section_offset_mm: f64,
     drawing_job_receiver: Option<mpsc::Receiver<Result<String,String>>>,
+    projection_receiver: Option<mpsc::Receiver<Result<(u64,usize,drawing_workspace::ProjectionSide,ProjectionView,Option<([f64;3],[f64;3])>,String,drawing_workspace::Page),String>>>,
     theme: usize,
+    /// Center-viewport popup with the full B-Rep recognition result details.
+    show_recognition_window: bool,
+    /// Center-viewport popup with all drawing-style settings (replaces the old tab).
+    show_drawing_style: bool,
+    /// Format used by "导出当前" (svg / pdf / dxf / png).
+    export_format: String,
+    /// Phase 7: DFM-rs analysis state, rule manager and 3D overlay colours.
+    dfm: dfm::DfmState,
+    /// AI 评估预测（多模型注册表/运行时、面级工艺结果与着色）。
+    ai: ai::AiState,
 }
 
 impl MyCadApp {
@@ -2062,6 +2368,15 @@ impl MyCadApp {
             feature_status: "尚未执行 B-Rep 特征识别".into(),
             feature_running: false,
             feature_receiver: None,
+            aag_features: Vec::new(),
+            aag_geometry_results: Vec::new(),
+            aag_diagnostics: Vec::new(),
+            aag_status: "尚未执行 AAG-rs AI 识别".into(),
+            aag_running: false,
+            aag_receiver: None,
+            aag_ai_document: None,
+            selected_aag_feature: None,
+            show_aag_window: false,
             tree_highlight_models: std::collections::HashSet::new(),
             feature_highlight_models: std::collections::HashSet::new(),
             feature_highlight_triangles: std::collections::HashMap::new(),
@@ -2099,20 +2414,33 @@ impl MyCadApp {
             pending_load: None,
             loading_path: None,
             loading_started: None,
+            loading_last_activity: None,
+            loading_progress: None,
             show_console: false,
             show_help_dialog: false,
             show_about_dialog: false,
             ribbon_tab: 0,
-            drawing_options: SheetOptions::default(),
+            dfm: dfm::DfmState::default(),
+            ai: ai::AiState::default(),
+            drawing_options: SheetOptions::drawing_defaults(),
             drawing_workspace: drawing_workspace::Workspace::default(),
+            was_in_drawing: false,
             sheet_receiver: None,
             batch_sheet_receiver: None,
             section_axis: 1,
             section_offset_mm: 0.0,
             drawing_job_receiver: None,
+            projection_receiver: None,
             theme: 0,
+            show_recognition_window: false,
+            show_drawing_style: false,
+            export_format: "svg".into(),
         };
         startup_log("GPU pipelines initialized; empty CAD workspace is ready.");
+        // Optional: start on a specific ribbon page (0..=5) for UI verification.
+        if let Ok(tab) = std::env::var("DRAFTON_RIBBON_TAB") {
+            if let Ok(index) = tab.trim().parse::<usize>() { app.ribbon_tab = index.min(7); }
+        }
         app.status = "就绪：请打开模型文件".into();
         app
     }
@@ -2193,10 +2521,10 @@ impl MyCadApp {
         })
     }
 
-    fn create_projection_sheet(&mut self,ctx:&egui::Context){
-        if self.pending_load.is_some()||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some(){self.status="模型或图纸任务正在执行".into();return;}
-        if self.drawing_options.annotations||self.drawing_options.feature_reference_notes||self.drawing_options.centerlines{
-            self.create_native_sheet(ctx);return;
+    fn create_projection_sheet(&mut self,ctx:&egui::Context,options:SheetOptions){
+        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some()||self.drawing_job_receiver.is_some()||self.projection_receiver.is_some(){self.status="模型、识别或图纸任务正在执行".into();return;}
+        if options.has_native_annotations(){
+            self.create_native_sheet(ctx,options);return;
         }
         let result=(||->Result<_,String>{
             let topology=self.selected_drawing_topology()?;
@@ -2206,57 +2534,45 @@ impl MyCadApp {
                     msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
                 SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend,section:None}
             }).collect();
-            let mut options=self.drawing_options.clone();
-            // This first viewport slice is projection-only. Do not imply
-            // that unchecked PMI or centerlines were generated.
-            options.annotations=false;options.feature_reference_notes=false;options.centerlines=false;
             let page=drawing_sheet::preview_projection_sheet(&inputs,&options,&title)?;
             Ok((title,topology.geometry_id,page))
         })();
         match result{
             Ok((title,geometry,page))=>{
-                self.drawing_workspace.add(title,geometry,page);
+                let sheet_options=options.clone();
+                self.drawing_workspace.add_with_options(title,geometry,page,&sheet_options);
                 self.status="已建立二维投影图纸（尚未附加自动标注）".into();
             },
             Err(error)=>self.status=error,
         }
     }
 
-    fn create_native_sheet(&mut self,ctx:&egui::Context){
+    fn create_native_sheet(&mut self,ctx:&egui::Context,options:SheetOptions){
         let prepared=(||->Result<_,String>{
             let topology=self.selected_drawing_topology()?;
             if topology.recognizer_failure_count!=0{return Err("原版识别不完整，不能生成自动标注图纸".into());}
             let geometry=topology.geometry_id.ok_or("几何身份缺失")?;
-            let mut cached=Vec::new();
             for p in topology.projection_views.iter(){
                 let backend=p.drawing.diagnostics.messages.iter().find_map(|msg|
                     msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
                 if backend!="Haecceity"{return Err("备用投影不能绑定原版尺寸".into());}
-                for curve in &p.drawing.curves{cached.push(drawing_requirements::projection_row(curve)?);}
             }
-            Ok((geometry,topology.model_index,topology.projection_views.clone(),cached))
+            Ok((geometry,topology.model_index,topology.projection_views.clone()))
         })();
-        let (geometry,model_index,views,cached)=match prepared{Ok(v)=>v,Err(e)=>{self.status=e;return;}};
+        let (geometry,model_index,views)=match prepared{Ok(v)=>v,Err(e)=>{self.status=e;return;}};
         let document=self.ir_document.clone();
         let solid=self.models.get(model_index).and_then(|m|m.solid.clone());
         let title=self.models.get(model_index).map_or_else(||"构件".into(),|m|m.name.clone());
         let source=self.current_file.clone();
-        let options=self.drawing_options.clone();
         let (tx,rx)=mpsc::channel();
         self.sheet_receiver=Some(rx);
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-native-sheet".into()).spawn(move||{
             let result=(||->Result<_,String>{
-                let (mut inventory,_,_)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source.as_deref(),geometry,
+                let (inventory,_,_)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source.as_deref(),geometry,
                     |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry))?;
-                drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
-                let mut native=if options.annotations{drawing_sheet::native_dimensions(&inventory)?}else{Vec::new()};
-                if options.feature_reference_notes{native.extend(drawing_sheet::native_reference_dimensions(&inventory)?);}
-                let marks=if options.centerlines{drawing_sheet::native_centerlines(&inventory)?}else{Vec::new()};
-                if options.centerlines{inventory["native_centerline_report"]=drawing_sheet::centerline_report(&marks);}
                 let inputs:Vec<_>=views.iter().map(|p|SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend:"Haecceity",section:None}).collect();
-                let mut page=drawing_sheet::preview_native_sheet(&inputs,&options,&title,&native,&marks)?;
-                page.svg=drawing_sheet::attach_native_dimension_plan(page.svg,&inventory,geometry.0)?;
+                let page=drawing_sheet::preview_planned_sheet(&inputs,&options,&title,None,geometry.0,inventory)?;
                 Ok((title,geometry,page))
             })();
             let _=tx.send(result);ctx.request_repaint();
@@ -2265,25 +2581,29 @@ impl MyCadApp {
     }
 
     /// Batch only the existing analysed definition geometry, not occurrences.
-    /// All annotated pages use the same native evidence contract as a single page.
+    /// Every definition with projected HLR curves gets its own sheet. Native
+    /// annotations are used when Quiddity evidence is complete; otherwise the
+    /// sheet falls back to HLR-only projection instead of failing the batch.
     fn create_batch_sheets(&mut self,ctx:&egui::Context){
-        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some(){
+        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some()||self.drawing_job_receiver.is_some()||self.projection_receiver.is_some(){
             self.status="模型、识别或图纸任务正在执行".into();return;
         }
         let mut seen=std::collections::BTreeSet::new();
         let mut jobs=Vec::new();
         let mut errors=Vec::new();
         let options=self.drawing_options.clone();
-        let include_plan=options.annotations||options.feature_reference_notes||options.centerlines;
+        let include_plan=options.has_native_annotations();
         for topology in &self.geometry_topology_results{
             let Some(id)=topology.geometry_id else{errors.push(format!("构件 {} 缺少定义几何身份",topology.model_index));continue;};
             if !seen.insert(id.0){continue;}
             let title=self.models.get(topology.model_index).map_or_else(||format!("Geometry {}",id.0),|m|m.name.clone());
-            if include_plan&&topology.recognizer_failure_count!=0{
-                errors.push(format!("{title}：原版识别不完整"));continue;
+            let has_curves=topology.projection_views.iter().any(|view|!view.drawing.curves.is_empty());
+            if !has_curves{
+                errors.push(format!("{title}：没有可用投影视图"));
+                continue;
             }
             let solid=self.models.get(topology.model_index).and_then(|m|m.solid.clone());
-            jobs.push((title,id,topology.projection_views.clone(),solid));
+            jobs.push((title,id,topology.projection_views.clone(),solid,topology.recognizer_failure_count==0));
         }
         if jobs.is_empty(){self.status=format!("没有可出图的已识别定义；{}",errors.join("；"));return;}
         let total=jobs.len()+errors.len();
@@ -2293,49 +2613,76 @@ impl MyCadApp {
         self.batch_sheet_receiver=Some(rx);
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-batch-sheets".into()).spawn(move||{
-            let mut pages=Vec::new();
-            for (title,id,views,solid) in jobs{
-                let result=(||->Result<drawing_workspace::Page,String>{
+            let mut session=drawing_requirements::PartSession::new();
+            let mut plain_options=options.clone();
+            plain_options.annotations=false;
+            plain_options.feature_reference_notes=false;
+            plain_options.centerlines=false;
+            let mut pages=0usize;
+            let mut done=errors.len();
+            for (title,id,views,solid,recognition_complete) in jobs{
+                done+=1;
+                let result=(||->Result<(drawing_workspace::Page,Option<String>),String>{
                     let inputs:Vec<_>=views.iter().map(|p|{
                         let backend=p.drawing.diagnostics.messages.iter().find_map(|msg|
                             msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
                         SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend,section:None}
                     }).collect();
-                    if !include_plan{return drawing_sheet::preview_projection_sheet(&inputs,&options,&title);}
-                    let mut cached=Vec::new();
-                    for input in &inputs{
-                        if input.backend!="Haecceity"{return Err("备用投影不能绑定原版尺寸".into());}
-                        for curve in &input.drawing.curves{cached.push(drawing_requirements::projection_row(curve)?);}
+                    if !include_plan{return drawing_sheet::preview_projection_sheet(&inputs,&options,&title).map(|page|(page,None));}
+                    if !recognition_complete{
+                        return drawing_sheet::preview_projection_sheet(&inputs,&plain_options,&title)
+                            .map(|page|(page,Some("原版识别不完整，已仅生成投影视图".into())));
                     }
-                    let (mut inventory,_,_)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source.as_deref(),id,
-                        |brep,part|drawing_requirements::requirement_inventory(brep,part,id))?;
-                    drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
-                    let mut native=if options.annotations{drawing_sheet::native_dimensions(&inventory)?}else{Vec::new()};
-                    if options.feature_reference_notes{native.extend(drawing_sheet::native_reference_dimensions(&inventory)?);}
-                    let marks=if options.centerlines{drawing_sheet::native_centerlines(&inventory)?}else{Vec::new()};
-                    if options.centerlines{inventory["native_centerline_report"]=drawing_sheet::centerline_report(&marks);}
-                    let mut page=drawing_sheet::preview_native_sheet(&inputs,&options,&title,&native,&marks)?;
-                    page.svg=drawing_sheet::attach_native_dimension_plan(page.svg,&inventory,id.0)?;
-                    Ok(page)
+                    let planned=(||->Result<drawing_workspace::Page,String>{
+                        let (inventory,_,_)=session.with_part(document.as_deref(),solid.as_ref(),source.as_deref(),id,
+                            |brep,part|drawing_requirements::requirement_inventory(brep,part,id))?;
+                        drawing_sheet::preview_planned_sheet(&inputs,&options,&title,None,id.0,inventory)
+                    })();
+                    match planned{
+                        Ok(page)=>Ok((page,None)),
+                        Err(reason)=>{
+                            drawing_sheet::preview_projection_sheet(&inputs,&plain_options,&title)
+                                .map(|page|(page,Some(format!("原版标注不可用（{reason}），已仅生成投影视图"))))
+                        }
+                    }
                 })();
-                match result{Ok(page)=>pages.push((title,id,page)),Err(e)=>errors.push(format!("{title} ({}): {e}",id.0))}
+                match result{
+                    Ok((page,warning))=>{
+                        pages+=1;
+                        let _=tx.send(BatchSheetEvent::Page{done,total,title,geometry:id,page,warning});
+                    }
+                    Err(e)=>errors.push(format!("{title} ({}): {e}",id.0)),
+                }
+                ctx.request_repaint();
             }
-            let _=tx.send((pages,errors,total));ctx.request_repaint();
+            let _=tx.send(BatchSheetEvent::Finished{total,pages,errors});
+            ctx.request_repaint();
         });
-        match worker{Ok(_)=>self.status=format!("正在批量生成 {total} 项定义图纸"),Err(e)=>{self.batch_sheet_receiver=None;self.status=format!("无法启动批量出图：{e}");}}
+        match worker{Ok(_)=>self.status=format!("正在批量生成 {total} 项定义图纸（后台执行）"),Err(e)=>{self.batch_sheet_receiver=None;self.status=format!("无法启动批量出图：{e}");}}
     }
 
     fn poll_batch_sheets(&mut self,ctx:&egui::Context){
-        let Some(rx)=self.batch_sheet_receiver.as_ref()else{return;};
-        match rx.try_recv(){
-            Ok((pages,errors,total))=>{
-                self.batch_sheet_receiver=None;
-                let count=pages.len();
-                for (title,id,page) in pages{self.drawing_workspace.add(title,Some(id),page);}
-                self.status=format!("批量出图 {count}/{total}；失败 {} 项。{}",errors.len(),errors.join("；"));
-            },
-            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
-            Err(mpsc::TryRecvError::Disconnected)=>{self.batch_sheet_receiver=None;self.status="批量出图任务异常结束".into();}
+        loop{
+            let Some(rx)=self.batch_sheet_receiver.as_ref()else{return;};
+            match rx.try_recv(){
+                Ok(BatchSheetEvent::Page{done,total,title,geometry,page,warning})=>{
+                    let options=self.drawing_options.clone();
+                    self.drawing_workspace.add_with_options(title.clone(),Some(geometry),page,&options);
+                    self.status=match warning{
+                        Some(reason)=>format!("批量出图 {done}/{total}：{title}（{reason}）"),
+                        None=>format!("批量出图 {done}/{total}：{title}"),
+                    };
+                },
+                Ok(BatchSheetEvent::Finished{total,pages,errors})=>{
+                    self.batch_sheet_receiver=None;
+                    self.status=format!("批量出图完成：成功 {pages}/{total}；失败 {} 项。{}",errors.len(),errors.join("；"));
+                    self.log(self.status.clone());
+                    ctx.request_repaint();
+                    return;
+                },
+                Err(mpsc::TryRecvError::Empty)=>{ctx.request_repaint_after(Duration::from_millis(100));return;},
+                Err(mpsc::TryRecvError::Disconnected)=>{self.batch_sheet_receiver=None;self.status="批量出图任务异常结束".into();return;}
+            }
         }
     }
 
@@ -2345,7 +2692,7 @@ impl MyCadApp {
             Ok(result)=>{
                 self.sheet_receiver=None;
                 match result{
-                    Ok((title,geometry,page))=>{self.drawing_workspace.add(title,Some(geometry),page);self.status="原版尺寸规划图纸已建立；仅显示已验证并放置的标注".into();},
+                    Ok((title,geometry,page))=>{self.status=if page.annotation_summary.is_empty(){"工程图已建立".into()}else{format!("工程图已建立 · {}",page.annotation_summary)};let options=self.drawing_options.clone();self.drawing_workspace.add_with_options(title,Some(geometry),page,&options);},
                     Err(e)=>self.status=e,
                 }
             },
@@ -2354,10 +2701,156 @@ impl MyCadApp {
         }
     }
 
+    fn poll_projection_view(&mut self,ctx:&egui::Context){
+        let Some(rx)=self.projection_receiver.as_ref() else {return;};
+        match rx.try_recv(){
+            Ok(result)=>{
+                self.projection_receiver=None;
+                match result{
+                    Ok((sheet_id,base,side,kind,camera,label,page))=>{
+                        match self.drawing_workspace.append_projection_view(sheet_id,base,side,kind,camera,label.clone(),page){
+                            Ok(index)=>{self.status=format!("已生成关联投影视图 · {label}（视图 {}）",index+1);self.log(self.status.clone());}
+                            Err(error)=>self.status=error,
+                        }
+                    }
+                    Err(error)=>self.status=error,
+                }
+            }
+            Err(mpsc::TryRecvError::Empty)=>ctx.request_repaint_after(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Disconnected)=>{self.projection_receiver=None;self.status="关联投影任务异常结束".into();}
+        }
+    }
+
+    /// Create a single-view sheet for one basic view (six orthographic
+    /// directions, isometric, or the current 3D viewport camera direction).
+    fn create_basic_view(&mut self,ctx:&egui::Context,kind:ProjectionView,custom:Option<([f64;3],[f64;3])>){
+        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some()||self.drawing_job_receiver.is_some()||self.projection_receiver.is_some(){self.status="模型、识别或图纸任务正在执行".into();return;}
+        let (model_index,geometry_id,projection_views)=match self.selected_drawing_topology(){
+            Ok(topology)=>{
+                let Some(geometry_id)=topology.geometry_id else {self.status="几何身份缺失".into();return;};
+                (topology.model_index,geometry_id,topology.projection_views.clone())
+            }
+            Err(error)=>{self.status=error;return;}
+        };
+        let title=self.models.get(model_index).map_or_else(||"构件".into(),|model|model.name.clone());
+        let label=if kind==ProjectionView::Custom{"当前视图".to_owned()}else{kind.label().to_owned()};
+        let mut options=self.drawing_options.clone();
+        options.annotations=false;options.feature_reference_notes=false;options.centerlines=false;
+        options.isometric=kind==ProjectionView::Isometric;
+        if kind!=ProjectionView::Custom{
+            if let Some(projection)=projection_views.iter().find(|projection|projection.view==kind&&!projection.drawing.curves.is_empty()){
+                let backend=projection.drawing.diagnostics.messages.iter().find_map(|msg|
+                    msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
+                let input=drawing_sheet::ViewSheetInput{kind,label:label.clone(),drawing:&projection.drawing,backend};
+                match drawing_sheet::preview_views_sheet(&[input],&options,&title){
+                    Ok(page)=>{
+                        let options_for_sheet=options.clone();
+                        self.drawing_workspace.add_with_options(title,Some(geometry_id),page,&options_for_sheet);
+                        self.status=format!("已建立单视图图纸 · {label}");
+                    }
+                    Err(error)=>self.status=error,
+                }
+                return;
+            }
+        }
+        let document=self.ir_document.clone();
+        let solid=self.models.get(model_index).and_then(|model|model.solid.clone());
+        let source_path=self.current_file.clone();
+        let pending_status=format!("正在生成基本视图 · {label}");
+        let (tx,rx)=mpsc::channel();
+        self.sheet_receiver=Some(rx);
+        let ctx=ctx.clone();
+        let worker=thread::Builder::new().name("drafton-basic-view".into()).spawn(move||{
+            let result=(||->Result<(String,cad_ir::GeometryId,drawing_workspace::Page),String>{
+                let drawing=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,|brep,part|{
+                    let curves=match custom{
+                        Some((toward,up))=>upstream_hlr::project_part_custom_view(brep,part,toward,up)?,
+                        None=>upstream_hlr::project_part_views(brep,part,&[kind],&[])?.into_iter().next().map(|(_,curves)|curves).ok_or("投影未返回曲线")?,
+                    };
+                    let (curves,mut diagnostics)=drawing_engine::preserve_native_curves(&curves,kind)?;
+                    diagnostics.messages.push(format!("HLR backend: Haecceity; basic view {label}"));
+                    Ok(DrawingView{view:Some(kind),curves,diagnostics,..Default::default()})
+                })?;
+                let input=drawing_sheet::ViewSheetInput{kind,label:label.clone(),drawing:&drawing,backend:"Haecceity"};
+                let page=drawing_sheet::preview_views_sheet(&[input],&options,&title)?;
+                Ok((format!("{title} · {label}"),geometry_id,page))
+            })();
+            let _=tx.send(result);
+            ctx.request_repaint();
+        });
+        match worker{
+            Ok(_)=>self.status=pending_status,
+            Err(error)=>{self.sheet_receiver=None;self.status=format!("无法启动视图任务：{error}");}
+        }
+    }
+
+    /// Create an associated projection view on the active sheet from an
+    /// existing base view and a paper-space side, using the original Haecceity
+    /// projection in the derived 3D direction.
+    fn create_associated_projection(&mut self,ctx:&egui::Context,sheet_id:u64,base:usize,side:drawing_workspace::ProjectionSide){
+        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some()||self.drawing_job_receiver.is_some()||self.projection_receiver.is_some(){self.status="模型、识别或图纸任务正在执行".into();return;}
+        let Some((geometry,base_view,title,mut options))=self.drawing_workspace.projection_base(sheet_id,base) else {self.status="基础视图已不存在".into();return;};
+        let Some(geometry_id)=geometry else {self.status="当前图纸缺少三维几何来源，无法生成关联投影".into();return;};
+        let first_angle=options.first_angle;
+        let (kind,camera)=associated_projection_kind(&base_view,side,first_angle);
+        let label=if kind==ProjectionView::Custom{"关联投影".to_owned()}else{kind.label().to_owned()};
+        options.annotations=false;options.feature_reference_notes=false;options.centerlines=false;
+        options.isometric=kind==ProjectionView::Isometric;
+        let topology=self.geometry_topology_results.iter().find(|topology|topology.geometry_id==Some(geometry_id)).cloned();
+        if let Some(topology)=&topology{
+            if kind!=ProjectionView::Custom{
+                if let Some(projection)=topology.projection_views.iter().find(|projection|projection.view==kind&&!projection.drawing.curves.is_empty()){
+                    let backend=projection.drawing.diagnostics.messages.iter().find_map(|msg|
+                        msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
+                    let input=drawing_sheet::ViewSheetInput{kind,label:label.clone(),drawing:&projection.drawing,backend};
+                    match drawing_sheet::preview_views_sheet(&[input],&options,&title){
+                        Ok(page)=>{
+                            match self.drawing_workspace.append_projection_view(sheet_id,base,side,kind,camera,label.clone(),page){
+                                Ok(index)=>self.status=format!("已生成关联投影视图 · {label}（视图 {}）",index+1),
+                                Err(error)=>self.status=error,
+                            }
+                        }
+                        Err(error)=>self.status=error,
+                    }
+                    return;
+                }
+            }
+        }
+        let document=self.ir_document.clone();
+        let solid=topology.as_ref().and_then(|topology|self.models.get(topology.model_index)).and_then(|model|model.solid.clone());
+        let source_path=self.current_file.clone();
+        let pending_status=format!("正在生成关联投影视图 · {label}");
+        let (tx,rx)=mpsc::channel();
+        self.projection_receiver=Some(rx);
+        let ctx=ctx.clone();
+        let worker=thread::Builder::new().name("drafton-associated-projection".into()).spawn(move||{
+            let result=(||->Result<(u64,usize,drawing_workspace::ProjectionSide,ProjectionView,Option<([f64;3],[f64;3])>,String,drawing_workspace::Page),String>{
+                let drawing=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,|brep,part|{
+                    let curves=match camera{
+                        Some((toward,up))=>upstream_hlr::project_part_custom_view(brep,part,toward,up)?,
+                        None=>upstream_hlr::project_part_views(brep,part,&[kind],&[])?.into_iter().next().map(|(_,curves)|curves).ok_or("投影未返回曲线")?,
+                    };
+                    let (curves,mut diagnostics)=drawing_engine::preserve_native_curves(&curves,kind)?;
+                    diagnostics.messages.push(format!("HLR backend: Haecceity; associated view {label}"));
+                    Ok(DrawingView{view:Some(kind),curves,diagnostics,..Default::default()})
+                })?;
+                let input=drawing_sheet::ViewSheetInput{kind,label:label.clone(),drawing:&drawing,backend:"Haecceity"};
+                let page=drawing_sheet::preview_views_sheet(&[input],&options,&title)?;
+                Ok((sheet_id,base,side,kind,camera,label,page))
+            })();
+            let _=tx.send(result);
+            ctx.request_repaint();
+        });
+        match worker{
+            Ok(_)=>self.status=pending_status,
+            Err(error)=>{self.projection_receiver=None;self.status=format!("无法启动关联投影任务：{error}");}
+        }
+    }
+
     fn export_selected_drawing(&mut self, ctx:&egui::Context) {
-        if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
-        let include_plan=self.drawing_options.annotations||self.drawing_options.feature_reference_notes||self.drawing_options.centerlines;
-        let result=(||->Result<(String,usize,Option<cad_ir::GeometryId>,Vec<serde_json::Value>,Arc<Vec<ModelProjectionView>>),String>{
+        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some()||self.drawing_job_receiver.is_some()||self.projection_receiver.is_some(){self.status="已有模型、识别或出图任务正在执行".into();return;}
+        let include_plan=self.drawing_options.has_native_annotations();
+        let result=(||->Result<(Option<String>,usize,Option<cad_ir::GeometryId>,Arc<Vec<ModelProjectionView>>),String>{
             let topology=self.selected_drawing_topology()?;
             if include_plan&&(topology.recognizer_failure_count!=0||topology.geometry_id.is_none()){
                 return Err("原版识别不完整或几何身份缺失；不能附加尺寸规划。可选择仅导出投影。".into());
@@ -2368,21 +2861,17 @@ impl MyCadApp {
                     msg.strip_prefix("HLR backend: ").and_then(|s|s.split(';').next())).unwrap_or("未验证");
                 SheetInput{view:projection.view,drawing:&projection.drawing,annotations:&[],backend,section:None}
             }).collect();
-            let svg=drawing_sheet::export_svg(&inputs,&self.drawing_options,title,None)?;
-            let mut cached=Vec::new();
-            if include_plan {
-                for input in &inputs {
-                    if input.backend!="Haecceity" {return Err("备用 OCCT 投影不能绑定原版尺寸规划".into());}
-                    for curve in &input.drawing.curves {cached.push(drawing_requirements::projection_row(curve)?);}
-                }
-            }
-            Ok((svg,topology.model_index,topology.geometry_id,cached,topology.projection_views.clone()))
+            let svg=if include_plan {
+                if inputs.iter().any(|input|input.backend!="Haecceity") {return Err("备用 OCCT 投影不能绑定原版尺寸规划".into());}
+                None
+            }else{Some(drawing_sheet::export_svg(&inputs,&self.drawing_options,title,None)?)};
+            Ok((svg,topology.model_index,topology.geometry_id,topology.projection_views.clone()))
         })();
-        let (svg,model_index,geometry_id,cached,projection_views)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
+        let (svg,model_index,geometry_id,projection_views)=match result{Ok(result)=>result,Err(error)=>{self.status=error;return;}};
         let label=geometry_id.map_or_else(||"selected".into(),|id|id.0.to_string());
         let Some(path)=rfd::FileDialog::new().add_filter("SVG 工程图",&["svg"])
             .set_file_name(&format!("geometry_{label}.svg")).save_file()else{return;};
-        if !include_plan {
+        if let Some(svg)=svg {
             self.status=match std::fs::write(&path,svg){
                 Ok(())=>format!("工程图投影已导出（未放置自动尺寸）：{}",path.display()),
                 Err(error)=>format!("写入 SVG 失败：{error}"),
@@ -2400,21 +2889,12 @@ impl MyCadApp {
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-native-drawing-plan".into()).spawn(move||{
             let result=(||->Result<String,String>{
-                let (mut inventory,required,conveyed)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
+                let (inventory,_,_)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
                     |brep,part|drawing_requirements::requirement_inventory(brep,part,geometry_id))?;
-                drawing_requirements::verify_projection_snapshot(&cached,&inventory)?;
-                let mut native=if options.annotations{drawing_sheet::native_dimensions(&inventory)?}else{Vec::new()};
-                let required_placed=native.len();
-                if options.feature_reference_notes{native.extend(drawing_sheet::native_reference_dimensions(&inventory)?);}
-                let reference_placed=native.len()-required_placed;
                 let inputs:Vec<_>=projection_views.iter().map(|p|SheetInput{view:p.view,drawing:&p.drawing,annotations:&[],backend:"Haecceity",section:None}).collect();
-                let centerlines=if options.centerlines{drawing_sheet::native_centerlines(&inventory)?}else{Vec::new()};
-                let centerline_count=centerlines.len();
-                if options.centerlines{inventory["native_centerline_report"]=drawing_sheet::centerline_report(&centerlines);}
-                let svg=drawing_sheet::export_svg_with_native_centerlines(&inputs,&options,&title,None,&native,&centerlines)?;
-                let svg=drawing_sheet::attach_native_dimension_plan(svg,&inventory,geometry_id.0)?;
-                std::fs::write(&path,svg).map_err(|e|format!("写入 SVG 失败：{e}"))?;
-                Ok(format!("原版尺寸要求 {required} 项；已绘制 {required_placed} 项尺寸、{reference_placed} 项参考标注、{centerline_count} 项中心标记/分布圆；未绘制尺寸 {} 项；已表达或延后 {conveyed} 项：{}",required.saturating_sub(required_placed),path.display()))
+                let page=drawing_sheet::preview_planned_sheet(&inputs,&options,&title,None,geometry_id.0,inventory)?;
+                std::fs::write(&path,&page.svg).map_err(|e|format!("写入 SVG 失败：{e}"))?;
+                Ok(format!("{} · {}",page.annotation_summary,path.display()))
             })();
             let _=sender.send(result);
             ctx.request_repaint();
@@ -2426,7 +2906,7 @@ impl MyCadApp {
     }
 
     fn start_section_export(&mut self,ctx:&egui::Context,create_sheet:bool) {
-        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some()||self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
+        if self.pending_load.is_some()||self.feature_running||self.sheet_receiver.is_some()||self.batch_sheet_receiver.is_some()||self.drawing_job_receiver.is_some()||self.projection_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
         let (model_index,geometry_id)=match self.selected_drawing_topology(){
             Ok(t) if (self.drawing_options.annotations||self.drawing_options.centerlines)&&t.recognizer_failure_count!=0=>{self.status="原版识别不完整；取消自动尺寸和中心线后可单独导出剖视图".into();return;},
             Ok(t)=>match t.geometry_id{Some(id)=>(t.model_index,id),None=>{self.status="几何身份不可用".into();return;}},
@@ -2456,7 +2936,7 @@ impl MyCadApp {
         let ctx=ctx.clone();
         let worker=thread::Builder::new().name("drafton-haecceity-section".into()).spawn(move||{
             let result=(||->Result<(String,drawing_workspace::Page),String>{
-                let (curves,contours,mut inventory)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
+                let (curves,contours,inventory)=drawing_requirements::with_part(document.as_deref(),solid.as_ref(),source_path.as_deref(),geometry_id,
                     |brep,part|{
                         let origin=axis.map(|v|v*offset);
                         let (curves,contours)=upstream_hlr::project_part_section(brep,part,1.0,view,origin,normal)?;
@@ -2474,22 +2954,12 @@ impl MyCadApp {
                 let drawing=DrawingView{view:Some(view),curves,diagnostics,..Default::default()};
                 let input=[SheetInput{view,drawing:&drawing,annotations:&[],backend:"Haecceity",section:Some(&section)}];
                 let label=format!("剖视 A-A · 局部 {} = {:.3} mm",match view{ProjectionView::Right=>"X",ProjectionView::Front=>"Y",_=>"Z"},offset);
-                let native=if let Some(report)=&inventory{
-                    let cached=drawing.curves.iter().map(drawing_requirements::projection_row).collect::<Result<Vec<_>,_>>()?;
-                    drawing_requirements::verify_projection_snapshot(&cached,report)?;
-                    if options.annotations{drawing_sheet::native_dimensions(report)?}else{Vec::new()}
-                }else{Vec::new()};
-                let centerlines=if options.centerlines{
-                    let report=inventory.as_mut().ok_or("剖视原版中心线关联缺失")?;
-                    let marks=drawing_sheet::native_centerlines(report)?;
-                    report["native_centerline_report"]=drawing_sheet::centerline_report(&marks);
-                    marks
-                }else{Vec::new()};
-                let mut page=drawing_sheet::preview_sheet(&input,&options,&title,Some(&label),&native,&centerlines)?;
-                if let Some(report)=&inventory{page.svg=drawing_sheet::attach_native_dimension_plan(page.svg,report,geometry_id.0)?;}
+                let page=if let Some(report)=inventory{
+                    drawing_sheet::preview_planned_sheet(&input,&options,&title,Some(&label),geometry_id.0,report)?
+                }else{drawing_sheet::preview_sheet(&input,&options,&title,Some(&label),&[],&[])?};
                 if let Some(path)=&path{std::fs::write(path,&page.svg).map_err(|e|format!("写入剖视图失败：{e}"))?;}
                 let hatch=if !options.hatch{"未启用剖面线".into()}else if let Some(reason)=&section.hatch_refusal{format!("只绘制轮廓，未填充：{reason}")}else{format!("{} 个闭环已按奇偶规则填充",section.closed_loops.len())};
-                Ok((format!("Haecceity 剖视图（{} 条原版剖切轮廓；{}；{} 项原版剖切尺寸；{} 项中心线）",contours.len(),hatch,native.len(),centerlines.len()),page))
+                Ok((format!("Haecceity 剖视图（{} 条原版剖切轮廓；{}）{}",contours.len(),hatch,page.annotation_summary),page))
             })();
             if create_sheet{
                 let _=sheet_tx.send(result.map(|(_,page)|(format!("{title} · 剖视 A-A"),geometry_id,page)));
@@ -2505,7 +2975,7 @@ impl MyCadApp {
     }
 
     fn start_dimension_requirement_export(&mut self,ctx:&egui::Context){
-        if self.drawing_job_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
+        if self.drawing_job_receiver.is_some()||self.projection_receiver.is_some(){self.status="已有出图任务正在执行".into();return;}
         let (model_index,geometry_id)=match self.selected_drawing_topology(){
             Ok(t) if t.recognizer_failure_count==0=>match t.geometry_id{
                 Some(id)=>(t.model_index,id),None=>{self.status="几何身份不可用".into();return;}
@@ -2753,7 +3223,7 @@ impl MyCadApp {
                     for (index, solid) in solids.iter().enumerate() {
                         let mesh = Solid::mesh(std::iter::once(solid), cadrum::Tessellation { deflection_linear: 0.20, deflection_angular: 0.35, relative_linear: true })
                             .map_err(|e| format!("实体 {} 网格生成失败：{e:?}", index + 1))?;
-                        let vertices = Self::build_model_vertices(&mesh, index, Some(0), None, &std::collections::HashSet::new(), None, &[], None, false);
+                        let vertices = Self::build_model_vertices(&mesh, index, Some(0), None, &std::collections::HashSet::new(), None, &[], None, None, false);
                         batch_meshes.push(mesh);
                         batch_vertices.push(vertices);
                         if batch_meshes.len() >= BATCH_SIZE {
@@ -2817,6 +3287,8 @@ impl MyCadApp {
         self.pending_load = Some(receiver);
         self.loading_path = Some(path.clone());
         self.loading_started = Some(Instant::now());
+        self.loading_last_activity = Some(Instant::now());
+        self.loading_progress = None;
         self.status = format!("正在后台读取 STEP 并生成网格：{}", path.display());
         self.log(self.status.clone());
     }
@@ -2835,7 +3307,21 @@ impl MyCadApp {
                     let is_step = worker_path.extension().and_then(|value| value.to_str())
                         .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "step" | "stp"));
                     let document = if is_step {
-                        step_ir_import::import_step(&worker_path)
+                        let progress_sender = sender.clone();
+                        let progress_started = started;
+                        step_ir_import::import_step_with_progress(&worker_path, move |phase, done, total| {
+                            // Throttle: one progress message per few solids is enough for
+                            // the status line; 1726 individual messages would just flood
+                            // the UI channel.
+                            if total == 0 || done == 0 || done == total || done % 8 == 0 {
+                                let _ = progress_sender.send(StepLoadMessage::Progress {
+                                    phase: phase.to_string(),
+                                    done,
+                                    total,
+                                    elapsed: progress_started.elapsed(),
+                                });
+                            }
+                        })
                     } else {
                         cad_ir::formats::import_document(&worker_path)
                             .map_err(|error| format!("导入失败：{error}"))
@@ -2864,6 +3350,8 @@ impl MyCadApp {
         self.pending_load = Some(receiver);
         self.loading_path = Some(path.clone());
         self.loading_started = Some(Instant::now());
+        self.loading_last_activity = Some(Instant::now());
+        self.loading_progress = None;
         self.status = format!("正在后台解析并统一为 cad-IR Document：{}", path.display());
         self.log(self.status.clone());
     }
@@ -3078,10 +3566,21 @@ impl MyCadApp {
         self.selected_feature_result = None;
         self.selected_topology_entity = None;
         self.feature_status = "尚未执行 B-Rep 特征识别".into();
+        self.aag_ai_document = None;
+        self.aag_receiver = None;
+        self.aag_running = false;
+        self.aag_features.clear();
+        self.aag_geometry_results.clear();
+        self.aag_diagnostics.clear();
+        self.aag_status = "尚未执行 AAG-rs AI 识别".into();
+        self.selected_aag_feature = None;
+        self.show_aag_window = false;
+        self.dfm_reset_document_state();
+        self.ai_reset_document_state();
     }
 
     fn start_feature_recognition(&mut self) {
-        if self.feature_running {
+        if self.feature_running || self.aag_running {
             return;
         }
         let Some(document) = self.ir_document.clone() else {
@@ -3101,6 +3600,29 @@ impl MyCadApp {
             self.feature_status = "当前文档没有可映射的 CAD-IR 构件实例。".into();
             self.status = self.feature_status.clone();
             return;
+        }
+
+        // Recognition is deterministic for an unchanged document. When every
+        // geometry already has a complete result, reuse it instead of paying
+        // for the STEP re-read / HLR / recogniser pipeline a second time.
+        if self.aag_ai_document.as_ref().is_some_and(|old| Arc::ptr_eq(old, &document)) {
+            let complete = models_by_geometry.keys().all(|geometry_id| {
+                self.geometry_topology_results.iter().any(|item| {
+                    item.geometry_id == Some(*geometry_id)
+                        && item.recognizer_failure_count == 0
+                        && !item.projection_views.is_empty()
+                })
+            });
+            if complete && !self.geometry_topology_results.is_empty() {
+                self.feature_status = format!(
+                    "识别结果已是最新：{} 个构件、拓扑几何 {} 项、加工特征 {} 项（未重复识别；打开新模型后自动重新识别）。",
+                    self.geometry_topology_results.len(),
+                    self.geometry_topology_results.iter().map(|item| item.topo_features.len()).sum::<usize>(),
+                    self.feature_results.len(),
+                );
+                self.status = self.feature_status.clone();
+                return;
+            }
         }
 
         let unit_scales: std::collections::HashMap<_, _> = self.ir_exact_geometries.iter()
@@ -3124,10 +3646,10 @@ impl MyCadApp {
             (geometry_id, models, scale)
         }).collect();
         jobs.sort_by_key(|(geometry_id, _, _)| geometry_id.0);
-        let cached_aags:std::collections::HashMap<_,_>=if self.aag_document.as_ref().is_some_and(|old|Arc::ptr_eq(old,&document)){
-            self.geometry_topology_results.iter().filter_map(|r|Some((r.geometry_id?,r.aag.clone()?))).collect()
-        }else{std::collections::HashMap::new()};
-        self.aag_document=Some(document.clone());
+        let cached_aags: std::collections::HashMap<_, _> = if self.aag_document.as_ref().is_some_and(|old| Arc::ptr_eq(old, &document)) {
+            self.geometry_topology_results.iter().filter_map(|r| Some((r.geometry_id?, r.aag.clone()?))).collect()
+        } else { std::collections::HashMap::new() };
+        self.aag_document = Some(document.clone());
 
         self.feature_results.clear();
         self.geometry_topology_results.clear();
@@ -3143,7 +3665,7 @@ impl MyCadApp {
         self.geometry_dirty = true;
         self.render_dirty = true;
         self.feature_running = true;
-        self.feature_status = format!("正在检查 {} 个唯一几何定义（仅对 B-Rep 执行识别）…", jobs.len());
+        self.feature_status = format!("正在准备 {} 个唯一几何定义（仅对 B-Rep 执行识别）…", jobs.len());
         self.status = self.feature_status.clone();
         self.log(self.feature_status.clone());
 
@@ -3153,20 +3675,36 @@ impl MyCadApp {
             .name("drafton-brep-feature-recognition".into())
             .spawn(move || {
                 let started = Instant::now();
-                let mut results = Vec::new();
-                let mut topology_results = Vec::new();
                 let mut diagnostics: Vec<String> = document.diagnostics.iter()
                     .filter(|diagnostic| diagnostic.code == "step.definition_brep_unavailable"
                         || diagnostic.code == "step.definition_geometry_unavailable")
                     .map(|diagnostic| format!("CAD-IR STEP 导入：{}", diagnostic.message))
                     .collect();
-                // STEP/XDE stores geometry-local witness records at import. Open
-                // the actual source once; do not reconstruct its UV/trim geometry.
-                let is_step=document.source.source_version.as_deref()==Some("STEP/XDE");
-                let mut step_engine=if is_step{
+                // Phase 1 (sequential): AAG build/reuse, parameter frames and
+                // STEP identity mapping. StepEngine is stateful, so mapping
+                // stays on this thread; the heavy HLR + recognition work is
+                // moved to the parallel phase below.
+                let is_step = document.source.source_version.as_deref() == Some("STEP/XDE");
+                let engine_started = Instant::now();
+                let mut step_engine = if is_step {
                     Some(document.source.source_path.as_deref().ok_or("STEP source path missing".to_string())
-                        .and_then(|p|step_upstream::StepEngine::open(std::path::Path::new(p),true)))
-                }else{None};
+                        .and_then(|p| step_upstream::StepEngine::open(std::path::Path::new(p), true)))
+                } else { None };
+                let engine_elapsed = engine_started.elapsed();
+                let prepare_started = Instant::now();
+                let mut topology_results: Vec<ModelGeometryTopology> = Vec::new();
+                struct PreparedJob<'a> {
+                    index: usize,
+                    geometry_id: cad_ir::GeometryId,
+                    model_indices: Vec<usize>,
+                    unit_scale: f64,
+                    brep: &'a cad_ir::topology::BRepTopology,
+                    graph: Arc<brep_aag::BrepAag>,
+                    frames: cad_ir::topology::BRepParameterFrames,
+                    mapped: Option<step_upstream::MappedStep>,
+                    native_hlr: Option<NativeHlrInput>,
+                }
+                let mut prepared: Vec<PreparedJob> = Vec::new();
                 for (geometry_id, model_indices, unit_scale) in jobs {
                     let Some(geometry) = document.geometries.get(&geometry_id) else {
                         diagnostics.push(format!("Geometry {}：CAD-IR 文档中不存在该几何定义。", geometry_id.0));
@@ -3183,41 +3721,41 @@ impl MyCadApp {
                             continue;
                         }
                     };
-                    let (mut graph, isolation_diagnostics, topology_incomplete)=if let Some(cached)=cached_aags.get(&geometry_id).filter(|cached|
-                        brep.validate_incidence().is_ok() && cached.nodes().len()==brep.faces.len()
-                        && brep.faces.iter().all(|face|cached.nodes().contains_key(&face.id))
-                        && cached.edges().len()==brep.edges.len()
-                        && brep.edges.iter().all(|edge|cached.edges().contains_key(&edge.id))){
-                        (cached.clone(),Vec::new(),false)
-                    }else{
-                        match brep_aag::BrepAag::build_isolated_components(brep){
-                            Ok((graph,report))=>{
-                                let incomplete=!report.is_empty();
-                                (Arc::new(graph),report,incomplete)
+                    let (mut graph, isolation_diagnostics, topology_incomplete) = if let Some(cached) = cached_aags.get(&geometry_id).filter(|cached|
+                        brep.validate_incidence().is_ok() && cached.nodes().len() == brep.faces.len()
+                        && brep.faces.iter().all(|face| cached.nodes().contains_key(&face.id))
+                        && cached.edges().len() == brep.edges.len()
+                        && brep.edges.iter().all(|edge| cached.edges().contains_key(&edge.id))) {
+                        (cached.clone(), Vec::new(), false)
+                    } else {
+                        match brep_aag::BrepAag::build_isolated_components(brep) {
+                            Ok((graph, report)) => {
+                                let incomplete = !report.is_empty();
+                                (Arc::new(graph), report, incomplete)
                             }
-                            Err(error)=>{
-                                diagnostics.push(format!("Geometry {}：AAG 无法安全隔离拓扑错误：{error}",geometry_id.0));
+                            Err(error) => {
+                                diagnostics.push(format!("Geometry {}：AAG 无法安全隔离拓扑错误：{error}", geometry_id.0));
                                 continue;
                             }
                         }
                     };
-                    for detail in isolation_diagnostics{
-                        diagnostics.push(format!("Geometry {}：{}",geometry_id.0,detail));
+                    for detail in isolation_diagnostics {
+                        diagnostics.push(format!("Geometry {}：{}", geometry_id.0, detail));
                     }
-                    if topology_incomplete{
-                        let topo_features=Vec::new();
-                        let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
+                    if topology_incomplete {
+                        let topo_features = Vec::new();
+                        let summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
                         diagnostics.push(format!(
                             "Geometry {}：部分 B-Rep 拓扑分析完成；有效 Face={}，有效 Edge={}，几何拓扑特征={}；加工特征识别=跳过（源拓扑不完整，禁止不完整输入进入加工识别）。",
-                            geometry_id.0,graph.nodes().len(),graph.edges().values().filter(|edge|!edge.faces.is_empty()).count(),topo_features.len()
+                            geometry_id.0, graph.nodes().len(), graph.edges().values().filter(|edge| !edge.faces.is_empty()).count(), topo_features.len()
                         ));
-                        for model_index in model_indices{
-                            topology_results.push(ModelGeometryTopology{
-                                model_index,geometry_id:Some(geometry_id),aag:Some(graph.clone()),
-                                summary:summary.clone(),topo_features:topo_features.clone(),
-                                supporting_evidence:Arc::new(Vec::new()),candidate_count:0,
-                                rejected_candidate_count:0,projection_views:Arc::new(Vec::new()),
-                                recognizer_failure_count:1,
+                        for model_index in model_indices {
+                            topology_results.push(ModelGeometryTopology {
+                                model_index, geometry_id: Some(geometry_id), aag: Some(graph.clone()),
+                                summary: summary.clone(), topo_features: topo_features.clone(),
+                                supporting_evidence: Arc::new(Vec::new()), step_feature_inventory: None, candidate_count: 0,
+                                rejected_candidate_count: 0, projection_views: Arc::new(Vec::new()),
+                                recognizer_failure_count: 1,
                                 native_face_ids: Default::default(), native_edge_ids: Default::default(),
                             });
                         }
@@ -3235,19 +3773,20 @@ impl MyCadApp {
                         geometry_id.0, graph.nodes().len(), graph.edges().len(), manifold, questionable, components,
                         uv.coedge_uses, uv.missing, uv.unavailable, uv.faces_without_explicit_loops));
                     let Some(unit_scale) = unit_scale else {
-                        if graph.source()!=brep_aag::DihedralSource::Unclassified{
-                            Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
+                        if graph.source() != brep_aag::DihedralSource::Unclassified {
+                            Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(), brep_aag::DihedralSource::Unclassified);
                         }
-                        let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
-                        let topo_features=Vec::new();
+                        let summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
+                        let topo_features = Vec::new();
                         for model_index in model_indices {
                             topology_results.push(ModelGeometryTopology {
                                 model_index,
                                 geometry_id: Some(geometry_id),
-                                    aag: Some(graph.clone()),
+                                aag: Some(graph.clone()),
                                 summary: summary.clone(),
                                 topo_features: topo_features.clone(),
                                 supporting_evidence: Arc::new(Vec::new()),
+                                step_feature_inventory: None,
                                 candidate_count: 0,
                                 rejected_candidate_count: 0,
                                 projection_views: Arc::new(Vec::new()),
@@ -3264,7 +3803,12 @@ impl MyCadApp {
                     };
                     let native_hlr = native_hlr_inputs.get(&geometry_id).and_then(|native| {
                         match verify_recovered_native_identity(brep, native) {
-                            Ok(()) => Some(native),
+                            Ok(()) => Some(NativeHlrInput {
+                                solids: native.solids.iter().map(Solid::shallow).collect(),
+                                shells: native.shells.clone(),
+                                occt_edge_ids: native.occt_edge_ids.clone(),
+                                occt_face_ids: native.occt_face_ids.clone(),
+                            }),
                             Err(error) => {
                                 diagnostics.push(format!("Geometry {}：OCCT 原始 Face/Edge 身份核验失败：{error}；停用 OCCT 备用投影，继续 Haecceity 投影及识别", geometry_id.0));
                                 None
@@ -3273,134 +3817,187 @@ impl MyCadApp {
                     });
                     if native_hlr.is_none() {
                         if graph.source() == brep_aag::DihedralSource::Occt {
-                            Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
+                            Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(), brep_aag::DihedralSource::Unclassified);
                         }
                         diagnostics.push(format!("Geometry {}：无完整核验的 OCCT Face/Edge 映射；OCCT 备用投影与原生 ID 高亮不可用；继续尝试 Haecceity 投影及识别", geometry_id.0));
                     }
-                    let frames=match cad_ir::topology::BRepParameterFrames::from_document(&document,geometry_id) {
-                        Ok(frames)=>frames,
-                        // Original STEP Part owns its UV frames; neutral
-                        // adapter metadata is not a prerequisite in this route.
-                        Err(error) if is_step=>{
-                            diagnostics.push(format!("Geometry {}: neutral parameter metadata unavailable ({error}); original STEP Part owns its parameters",geometry_id.0));
+                    let frames = match cad_ir::topology::BRepParameterFrames::from_document(&document, geometry_id) {
+                        Ok(frames) => frames,
+                        Err(error) if is_step => {
+                            diagnostics.push(format!("Geometry {}: neutral parameter metadata unavailable ({error}); original STEP Part owns its parameters", geometry_id.0));
                             cad_ir::topology::BRepParameterFrames::default()
                         }
-                        Err(error)=>{diagnostics.push(format!("Geometry {}: invalid source parameter metadata: {error}",geometry_id.0));continue;}
+                        Err(error) => { diagnostics.push(format!("Geometry {}: invalid source parameter metadata: {error}", geometry_id.0)); continue; }
                     };
-                    let mapped=if let Some(engine)=&mut step_engine{
-                        let result=match engine{
-                            Ok(engine)=>step_upstream::document_reference(&document,geometry_id)
-                                .and_then(|reference|engine.map(brep,&reference)),
-                            Err(error)=>Err(error.clone()),
+                    let mapped = if let Some(engine) = &mut step_engine {
+                        let result = match engine {
+                            Ok(engine) => step_upstream::document_reference(&document, geometry_id)
+                                .and_then(|reference| engine.map(brep, &reference)),
+                            Err(error) => Err(error.clone()),
                         };
-                        match result{
-                            Ok(mapped)=>Some(mapped),
-                            Err(error)=>{
-                                diagnostics.push(format!("Geometry {}：原版 STEP 身份核验失败：{error}",geometry_id.0));
+                        match result {
+                            Ok(mapped) => Some(mapped),
+                            Err(error) => {
+                                diagnostics.push(format!("Geometry {}：原版 STEP 身份核验失败：{error}", geometry_id.0));
                                 // A refused mapping is a failed recognition job, not
                                 // a zero-feature success or an omitted occurrence.
-                                if graph.source()!=brep_aag::DihedralSource::Unclassified{
-                                    Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
+                                if graph.source() != brep_aag::DihedralSource::Unclassified {
+                                    Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(), brep_aag::DihedralSource::Unclassified);
                                 }
-                                let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
-                                for model_index in model_indices{
-                                    topology_results.push(ModelGeometryTopology{
-                                        model_index,geometry_id:Some(geometry_id),aag:Some(graph.clone()),
-                                        summary:summary.clone(),topo_features:Vec::new(),
-                                        supporting_evidence:Arc::new(Vec::new()),candidate_count:0,
-                                        rejected_candidate_count:0,projection_views:Arc::new(Vec::new()),
-                                        recognizer_failure_count:1,
-                                native_face_ids: Default::default(), native_edge_ids: Default::default(),
+                                let summary = legacy_quiddity::summarize_aag_topology(brep, &graph);
+                                for model_index in model_indices {
+                                    topology_results.push(ModelGeometryTopology {
+                                        model_index, geometry_id: Some(geometry_id), aag: Some(graph.clone()),
+                                        summary: summary.clone(), topo_features: Vec::new(),
+                                        supporting_evidence: Arc::new(Vec::new()), step_feature_inventory: None, candidate_count: 0,
+                                        rejected_candidate_count: 0, projection_views: Arc::new(Vec::new()),
+                                        recognizer_failure_count: 1,
+                                        native_face_ids: Default::default(), native_edge_ids: Default::default(),
                                     });
                                 }
                                 continue;
                             }
                         }
-                    }else{None};
-                    let projection_views = project_geometry_views(
-                        brep, unit_scale, geometry_id, native_hlr, &mut diagnostics,&frames,mapped.as_ref(),
-                    );
-                    // Haecceity consumes the source B-Rep independently of OCCT recovery.
-                    // OCCT is retained only for exact projection and picking.
-                    Arc::make_mut(&mut graph).set_dihedrals(&std::collections::BTreeMap::new(),brep_aag::DihedralSource::Unclassified);
-                    let recognition=match &mapped{
-                        Some(mapped)=>legacy_quiddity::recognize_mapped_part(&mapped.brep,&mapped.graph,&mapped.part,1.0,
-                            vec!["Original Haecceity STEP reader; independently verified source IDs".into()]),
-                        None=>legacy_quiddity::recognize_brep_with_frames(brep,&graph,unit_scale,None,&frames),
-                    };
-                    match recognition {
-                        Ok(recognition) => {
-                            // Original HLR geometry only; dimensions are planned on demand.
-                            let projection_views = Arc::new(projection_views);
-                            Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies,brep_aag::DihedralSource::Legacy);
-                            let topo_features=recognition.topo_features;
-                            let geometry_topology_feature_count=topo_features.len();
-                            diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
-                                format!("Geometry {}：{message}", geometry_id.0)
-                            }));
-                            diagnostics.push(format!(
-                                "Geometry {}：识别统计分流——几何拓扑特征={} 项；加工特征={} 项；候选={}，拒绝={}，识别器失败={}。两类结果独立计数，不合并计算准确率。",
-                                geometry_id.0,geometry_topology_feature_count,recognition.features.len(),
-                                recognition.candidate_count,recognition.rejected_candidate_count,recognition.recognizer_failure_count
-                            ));
-                            let summary=recognition.topology;
-                            let supporting_evidence=Arc::new(recognition.supporting_evidence.clone());
-                            for model_index in model_indices {
-                                topology_results.push(ModelGeometryTopology {
-                                    model_index,
-                                    geometry_id: Some(geometry_id),
-                                    aag: Some(graph.clone()),
-                                    summary: summary.clone(),
-                                    topo_features: topo_features.clone(),
-                                    supporting_evidence: supporting_evidence.clone(),
-                                    projection_views: projection_views.clone(),
-                                    candidate_count: recognition.candidate_count,
-                                    rejected_candidate_count: recognition.rejected_candidate_count,
-                                    recognizer_failure_count: recognition.recognizer_failure_count,
-                                    native_face_ids: Default::default(),
-                                    native_edge_ids: Default::default(),
-                                });
-                                let feature_base = results.len();
-                                for feature in &recognition.features {
-                                    let mut feature = feature.clone();
-                                    rebase_feature_relations(&mut feature, feature_base, recognition.features.len());
-                                    results.push(ModelRecognizedFeature {
-                                        model_index,
-                                        geometry_id: Some(geometry_id),
-                                        feature,
-                                    });
+                    } else { None };
+                    let index = prepared.len();
+                    prepared.push(PreparedJob {
+                        index, geometry_id, model_indices, unit_scale, brep, graph, frames, mapped, native_hlr,
+                    });
+                }
+                let prepare_elapsed = prepare_started.elapsed();
+                let total = prepared.len();
+                let worker_count = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+                    .clamp(1, 8).min(total.max(1));
+                // Phase 2 (parallel): HLR projection + feature recognition per
+                // geometry, bounded by the machine's CPU count.
+                let queue = Mutex::new(prepared.into_iter().collect::<std::collections::VecDeque<_>>());
+                let outcomes: Mutex<Vec<Option<(Vec<ModelRecognizedFeature>, Vec<ModelGeometryTopology>, Vec<String>)>>> =
+                    Mutex::new((0..total).map(|_| None).collect());
+                let completed = std::sync::atomic::AtomicUsize::new(0);
+                let parallel_started = Instant::now();
+                thread::scope(|scope| {
+                    for _ in 0..worker_count {
+                        scope.spawn(|| {
+                            loop {
+                                let Some(job) = queue.lock().expect("recognition queue poisoned").pop_front() else { break; };
+                                let mut local_diagnostics: Vec<String> = Vec::new();
+                                let projection_views = Arc::new(project_geometry_views(
+                                    job.brep, job.unit_scale, job.geometry_id, job.native_hlr.as_ref(),
+                                    &mut local_diagnostics, &job.frames, job.mapped.as_ref(),
+                                ));
+                                let mut graph = job.graph;
+                                let mut local_results: Vec<ModelRecognizedFeature> = Vec::new();
+                                let recognition = match &job.mapped {
+                                    Some(mapped) => legacy_quiddity::recognize_mapped_part(&mapped.brep, &mapped.graph, &mapped.part, 1.0,
+                                        vec!["Original Haecceity STEP reader; independently verified source IDs".into()]),
+                                    None => legacy_quiddity::recognize_brep_with_frames(job.brep, &graph, job.unit_scale, None, &job.frames),
+                                };
+                                let mut job_topologies: Vec<ModelGeometryTopology> = Vec::new();
+                                match recognition {
+                                    Ok(recognition) => {
+                                        let step_feature_inventory = job.mapped.as_ref().and_then(|step| {
+                                            match legacy_quiddity::step_feature_inventory(step, job.geometry_id, &recognition) {
+                                                Ok(inventory) => Some(Arc::new(inventory)),
+                                                Err(reason) => {
+                                                    local_diagnostics.push(format!("Geometry {} STEP 原版特征清单：{reason}", job.geometry_id.0));
+                                                    None
+                                                }
+                                            }
+                                        });
+                                        Arc::make_mut(&mut graph).set_dihedrals(&recognition.edge_adjacencies, brep_aag::DihedralSource::Legacy);
+                                        let topo_features = recognition.topo_features;
+                                        let geometry_topology_feature_count = topo_features.len();
+                                        local_diagnostics.extend(recognition.diagnostics.iter().cloned().map(|message| {
+                                            format!("Geometry {}：{message}", job.geometry_id.0)
+                                        }));
+                                        local_diagnostics.push(format!(
+                                            "Geometry {}：识别统计分流——几何拓扑特征={} 项；加工特征={} 项；候选={}，拒绝={}，识别器失败={}。两类结果独立计数，不合并计算准确率。",
+                                            job.geometry_id.0, geometry_topology_feature_count, recognition.features.len(),
+                                            recognition.candidate_count, recognition.rejected_candidate_count, recognition.recognizer_failure_count
+                                        ));
+                                        let summary = recognition.topology;
+                                        let supporting_evidence = Arc::new(recognition.supporting_evidence.clone());
+                                        let feature_count = recognition.features.len();
+                                        for &model_index in &job.model_indices {
+                                            job_topologies.push(ModelGeometryTopology {
+                                                model_index,
+                                                geometry_id: Some(job.geometry_id),
+                                                aag: Some(graph.clone()),
+                                                summary: summary.clone(),
+                                                topo_features: topo_features.clone(),
+                                                supporting_evidence: supporting_evidence.clone(),
+                                                step_feature_inventory: step_feature_inventory.clone(),
+                                                projection_views: projection_views.clone(),
+                                                candidate_count: recognition.candidate_count,
+                                                rejected_candidate_count: recognition.rejected_candidate_count,
+                                                recognizer_failure_count: recognition.recognizer_failure_count,
+                                                native_face_ids: Default::default(),
+                                                native_edge_ids: Default::default(),
+                                            });
+                                            let feature_base = local_results.len();
+                                            for feature in &recognition.features {
+                                                let mut feature = feature.clone();
+                                                rebase_feature_relations(&mut feature, feature_base, feature_count);
+                                                local_results.push(ModelRecognizedFeature {
+                                                    model_index,
+                                                    geometry_id: Some(job.geometry_id),
+                                                    feature,
+                                                });
+                                            }
+                                        }
+                                    }
+                                    Err(error) => {
+                                        local_diagnostics.push(format!("Geometry {}：{error}", job.geometry_id.0));
+                                        let summary = legacy_quiddity::summarize_aag_topology(job.brep, &graph);
+                                        for &model_index in &job.model_indices {
+                                            job_topologies.push(ModelGeometryTopology {
+                                                model_index,
+                                                geometry_id: Some(job.geometry_id),
+                                                aag: Some(graph.clone()),
+                                                summary: summary.clone(),
+                                                topo_features: Vec::new(),
+                                                supporting_evidence: Arc::new(Vec::new()),
+                                                step_feature_inventory: None,
+                                                projection_views: projection_views.clone(),
+                                                candidate_count: 0,
+                                                rejected_candidate_count: 0,
+                                                recognizer_failure_count: 1,
+                                                native_face_ids: Default::default(),
+                                                native_edge_ids: Default::default(),
+                                            });
+                                        }
+                                    }
                                 }
-                            }
-                        }
-                        Err(error) => {
-                            let projection_views = Arc::new(projection_views);
-                            diagnostics.push(format!("Geometry {}：{error}", geometry_id.0));
-                            let topo_features = Vec::new();
-                            let summary=legacy_quiddity::summarize_aag_topology(brep,&graph);
-                            for model_index in model_indices {
-                                topology_results.push(ModelGeometryTopology {
-                                    model_index,
-                                    geometry_id: Some(geometry_id),
-                                    aag: Some(graph.clone()),
-                                    summary: summary.clone(),
-                                    topo_features: topo_features.clone(),
-                                    supporting_evidence: Arc::new(Vec::new()),
-                                    projection_views: projection_views.clone(),
-                                    candidate_count: 0,
-                                    rejected_candidate_count: 0,
-                                    recognizer_failure_count: 1,
-                                    native_face_ids: Default::default(),
-                                    native_edge_ids: Default::default(),
+                                outcomes.lock().expect("recognition outcomes poisoned")[job.index] =
+                                    Some((local_results, job_topologies, local_diagnostics));
+                                let done = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                let _ = sender.send(FeatureRecognitionMessage::Progress {
+                                    done, total, label: format!("Geometry {}", job.geometry_id.0), elapsed: started.elapsed(),
                                 });
                             }
-                        }
+                        });
+                    }
+                });
+                let parallel_elapsed = parallel_started.elapsed();
+                let mut results: Vec<ModelRecognizedFeature> = Vec::new();
+                for slot in outcomes.into_inner().expect("recognition outcomes poisoned") {
+                    if let Some((mut job_results, job_topologies, job_diagnostics)) = slot {
+                        results.append(&mut job_results);
+                        topology_results.extend(job_topologies);
+                        diagnostics.extend(job_diagnostics);
                     }
                 }
+                let elapsed = started.elapsed();
+                diagnostics.push(format!(
+                    "识别耗时：STEP/Haecceity 重读 {:.2}s；准备（AAG/参数/映射）{:.2}s；并行识别与投影 {:.2}s（{} 线程，{} 个几何）；合计 {:.2}s。",
+                    engine_elapsed.as_secs_f64(), prepare_elapsed.as_secs_f64(), parallel_elapsed.as_secs_f64(),
+                    worker_count, total, elapsed.as_secs_f64()
+                ));
                 let _ = sender.send(FeatureRecognitionMessage::Completed {
                     results,
                     topology_results,
                     diagnostics,
-                    elapsed: started.elapsed(),
+                    elapsed,
                 });
             });
 
@@ -3412,7 +4009,6 @@ impl MyCadApp {
             self.log(self.feature_status.clone());
         }
     }
-
 
     fn start_step_feature_recognition(&mut self) {
         if self.pending_load.is_some() {
@@ -3508,9 +4104,14 @@ impl MyCadApp {
                         vec!["Original Haecceity STEP reader; independently verified source IDs".into()],
                     );
                     let projection_views = Arc::new(projection_views);
+                    let mut step_feature_inventory = None;
                     let (supporting_evidence, candidate_count, rejected_count, failure_count) =
                         match recognition {
                             Ok(mut recognition) => {
+                                match legacy_quiddity::step_feature_inventory(&mapped, geometry_id, &recognition) {
+                                    Ok(inventory) => step_feature_inventory = Some(Arc::new(inventory)),
+                                    Err(reason) => diagnostics.push(format!("STEP 原版特征清单：{reason}")),
+                                }
                                 topo_features = recognition.topo_features;
                                 summary = recognition.topology;
                                 graph.set_dihedrals(&recognition.edge_adjacencies, brep_aag::DihedralSource::Legacy);
@@ -3546,6 +4147,7 @@ impl MyCadApp {
                         summary,
                         topo_features,
                         supporting_evidence,
+                        step_feature_inventory,
                         projection_views,
                         candidate_count,
                         rejected_candidate_count: rejected_count,
@@ -3587,6 +4189,14 @@ impl MyCadApp {
             None => return,
         };
         match received {
+            Ok(FeatureRecognitionMessage::Progress { done, total, label, elapsed }) => {
+                self.feature_status = format!(
+                    "正在并行识别 {done}/{total}（{label}，已用 {:.1}s）…",
+                    elapsed.as_secs_f32()
+                );
+                self.status = self.feature_status.clone();
+                ctx.request_repaint_after(Duration::from_millis(40));
+            }
             Ok(FeatureRecognitionMessage::Completed { results, topology_results, diagnostics, elapsed }) => {
                 self.feature_receiver = None;
                 self.feature_running = false;
@@ -3651,6 +4261,9 @@ impl MyCadApp {
                 if self.feature_diagnostics.len() > 20 {
                     self.log(format!("另有 {} 条特征识别诊断未展开。", self.feature_diagnostics.len() - 20));
                 }
+                if let Some(timing) = self.feature_diagnostics.iter().rev().find(|line| line.starts_with("识别耗时：")) {
+                    self.log(timing.clone());
+                }
                 self.mark_all_models_dirty();
                 self.geometry_dirty = true;
                 self.render_dirty = true;
@@ -3668,6 +4281,457 @@ impl MyCadApp {
                 ctx.request_repaint();
             }
         }
+    }
+
+    /// Run AAG-rs (AAGNet MFInstSeg) as Drafton's independent third recognition
+    /// engine. Input is the upstream gAAG graph extracted from the exact OCCT
+    /// solid; every predicted face maps back to the CAD-IR TopologyId (original
+    /// Face ID) and its native OCCT face ID. Quiddity results are untouched.
+    fn start_aag_recognition(&mut self) {
+        if self.aag_running || self.feature_running {
+            return;
+        }
+        let Some(document) = self.ir_document.clone() else {
+            self.aag_status = "AAG-rs 需要 CAD-IR B-Rep 文档；请先打开 STEP 或导入含精确 B-Rep 的模型。".into();
+            self.status = self.aag_status.clone();
+            return;
+        };
+        let mut models_by_geometry = std::collections::HashMap::<cad_ir::GeometryId, Vec<usize>>::new();
+        for (model_index, identity) in self.ir_model_refs.iter().enumerate() {
+            let geometry_id = match identity {
+                ConsumedModelRef::Node { geometry_id, .. }
+                | ConsumedModelRef::Occurrence { geometry_id, .. } => *geometry_id,
+            };
+            models_by_geometry.entry(geometry_id).or_default().push(model_index);
+        }
+        if models_by_geometry.is_empty() {
+            self.aag_status = "当前文档没有可映射的 CAD-IR 构件实例。".into();
+            self.status = self.aag_status.clone();
+            return;
+        }
+        if self.aag_ai_document.as_ref().is_some_and(|old| Arc::ptr_eq(old, &document))
+            && !self.aag_geometry_results.is_empty()
+            && models_by_geometry.keys().all(|geometry_id| {
+                self.aag_geometry_results.iter().any(|item| item.geometry_id == *geometry_id)
+            })
+        {
+            self.aag_status = format!(
+                "AAG-rs 结果已是最新：{} 个几何定义、{} 项 AI 特征（未重复推理）。",
+                self.aag_geometry_results.len(), self.aag_features.len(),
+            );
+            self.status = self.aag_status.clone();
+            return;
+        }
+
+        let mut diagnostics = Vec::<String>::new();
+        let mut jobs = Vec::<AagPreparedJob>::new();
+        let mut geometry_ids = models_by_geometry.into_iter().collect::<Vec<_>>();
+        geometry_ids.sort_by_key(|(geometry_id, _)| geometry_id.0);
+        for (geometry_id, model_indices) in geometry_ids {
+            let Some(geometry) = document.geometries.get(&geometry_id) else {
+                diagnostics.push(format!("Geometry {}：CAD-IR 文档中不存在该几何定义。", geometry_id.0));
+                continue;
+            };
+            if !matches!(&geometry.data, cad_ir::GeometryData::BRep(_) | cad_ir::GeometryData::Hybrid { .. }) {
+                let reason = document.diagnostics.iter().find_map(|diagnostic| {
+                    let related = match (diagnostic.source_id.as_ref(), geometry.source_id.as_ref()) {
+                        (Some(a), Some(b)) => a.value == b.value
+                            && (a.namespace == b.namespace
+                                || (a.namespace.starts_with("step.xde.")
+                                    && b.namespace.starts_with("step.xde."))),
+                        (None, _) => true,
+                        _ => false,
+                    };
+                    (related && (diagnostic.code == "step.definition_brep_unavailable"
+                        || diagnostic.code == "step.definition_geometry_unavailable"))
+                        .then(|| diagnostic.message.clone())
+                });
+                diagnostics.push(format!(
+                    "Geometry {}：不是解析 B-Rep，AAG-rs 跳过（无法映射原始 Face ID）。{}",
+                    geometry_id.0,
+                    reason.map(|message| format!("导入诊断：{message}")).unwrap_or_default()
+                ));
+                continue;
+            }
+            let exact = self.ir_exact_geometries.iter().find(|item|
+                item.geometry_id == geometry_id && !item.occt_solids.is_empty());
+            let (solid, occt_face_ids, occt_edge_ids) = match exact {
+                Some(exact) if exact.occt_solids.len() == 1 => (
+                    Some(Solid::shallow(&exact.occt_solids[0])),
+                    exact.occt_face_ids.clone(),
+                    exact.occt_edge_ids.clone(),
+                ),
+                Some(exact) => {
+                    diagnostics.push(format!(
+                        "Geometry {}：包含 {} 个 OCCT 实体；AAG-rs 单实体模型按几何定义跳过（未拆分，未猜测）。",
+                        geometry_id.0, exact.occt_solids.len()
+                    ));
+                    continue;
+                }
+                None => (None, Default::default(), Default::default()),
+            };
+            let index = jobs.len();
+            jobs.push(AagPreparedJob {
+                index,
+                geometry_id,
+                model_indices,
+                solid,
+                occt_face_ids,
+                occt_edge_ids,
+            });
+        }
+        if jobs.is_empty() {
+            self.aag_features.clear();
+            self.aag_geometry_results.clear();
+            self.aag_diagnostics = diagnostics;
+            self.aag_ai_document = Some(document);
+            self.aag_status = format!(
+                "AAG-rs 未执行推理：没有可用的单实体精确 B-Rep 几何。{}",
+                self.aag_diagnostics.first().map(String::as_str).unwrap_or("")
+            );
+            self.status = self.aag_status.clone();
+            self.log(self.aag_status.clone());
+            return;
+        }
+
+        self.aag_features.clear();
+        self.aag_geometry_results.clear();
+        self.aag_diagnostics.clear();
+        self.selected_aag_feature = None;
+        self.aag_ai_document = Some(document.clone());
+        self.aag_running = true;
+        self.aag_status = format!("正在准备 AAG-rs 推理：{} 个唯一几何定义（AAGNet MFInstSeg）…", jobs.len());
+        self.status = self.aag_status.clone();
+        self.log(self.aag_status.clone());
+        let total = jobs.len();
+        let (sender, receiver) = mpsc::channel();
+        self.aag_receiver = Some(receiver);
+        let worker = thread::Builder::new()
+            .name("drafton-aag-recognition".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut diagnostics = diagnostics;
+                let engine = match aag_recognition::AagEngine::load() {
+                    Ok(engine) => engine,
+                    Err(error) => {
+                        let _ = sender.send(AagRecognitionMessage::Completed {
+                            features: Vec::new(),
+                            geometries: Vec::new(),
+                            diagnostics: vec![error],
+                            elapsed: started.elapsed(),
+                        });
+                        return;
+                    }
+                };
+                let worker_count = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+                    .clamp(1, 8).min(total.max(1));
+                // Resolve jobs whose exact solid was not restored by the consumer.
+                let needs_fallback = jobs.iter().any(|job| job.solid.is_none());
+                let xde_solids = if needs_fallback {
+                    match aag_recognition::load_step_xde_solids(&document) {
+                        Ok(map) => map,
+                        Err(error) => {
+                            diagnostics.push(format!("XDE 重读精确实体不可用：{error}"));
+                            Default::default()
+                        }
+                    }
+                } else {
+                    Default::default()
+                };
+                let mut resolved_jobs = Vec::with_capacity(jobs.len());
+                for mut job in jobs {
+                    if job.solid.is_some() {
+                        resolved_jobs.push(job);
+                        continue;
+                    }
+                    let Some(geometry) = document.geometries.get(&job.geometry_id) else {
+                        resolved_jobs.push(job);
+                        continue;
+                    };
+                    let brep = match &geometry.data {
+                        cad_ir::GeometryData::BRep(brep)
+                        | cad_ir::GeometryData::Hybrid { brep, .. } => brep,
+                        _ => { resolved_jobs.push(job); continue; }
+                    };
+                    let witness = crate::step_upstream::document_reference(&document, job.geometry_id).ok();
+                    if let Some(solid) = xde_solids.get(&job.geometry_id) {
+                        let solid = Solid::shallow(solid);
+                        match aag_recognition::xde_solid_identity_map(brep, &solid, witness.as_ref()) {
+                            Ok((face_ids, edge_ids)) => {
+                                diagnostics.push(format!(
+                                    "Geometry {}：consume 未恢复 OCCT 实体，已通过 XDE 重读并按 STEP 身份见证恢复 Face/Edge 映射。",
+                                    job.geometry_id.0
+                                ));
+                                job.solid = Some(solid);
+                                job.occt_face_ids = face_ids;
+                                job.occt_edge_ids = edge_ids;
+                                resolved_jobs.push(job);
+                                continue;
+                            }
+                            Err(error) => diagnostics.push(format!(
+                                "Geometry {}：XDE 重读实体身份映射被拒绝：{error}",
+                                job.geometry_id.0
+                            )),
+                        }
+                    }
+                    match aag_recognition::recover_kernel_neutral_solid(&document, job.geometry_id, brep) {
+                        Ok(recovered) => {
+                            diagnostics.push(format!(
+                                "Geometry {}：consume 未恢复 OCCT 实体，已通过 CAD-IR 中性 B-Rep 恢复。",
+                                job.geometry_id.0
+                            ));
+                            job.solid = Some(recovered.solid);
+                            job.occt_face_ids = recovered.occt_face_ids;
+                            job.occt_edge_ids = recovered.occt_edge_ids;
+                        }
+                        Err(error) => diagnostics.push(format!(
+                            "Geometry {}：无可用精确 OCCT 实体（XDE 重读与 CAD-IR 中性恢复均失败）：{error}",
+                            job.geometry_id.0
+                        )),
+                    }
+                    resolved_jobs.push(job);
+                }
+                let jobs = resolved_jobs;
+                let queue = Mutex::new(jobs.into_iter().collect::<std::collections::VecDeque<_>>());
+                let outcomes: Mutex<Vec<Option<(Vec<ModelAagFeature>, Option<aag_recognition::AagGeometryResult>, Vec<String>)>>> =
+                    Mutex::new((0..total).map(|_| None).collect());
+                let completed = std::sync::atomic::AtomicUsize::new(0);
+                thread::scope(|scope| {
+                    for _ in 0..worker_count {
+                        scope.spawn(|| {
+                            loop {
+                                let Some(job) = queue.lock().unwrap().pop_front() else { break };
+                                let mut local_diagnostics = Vec::new();
+                                let mut local_features = Vec::new();
+                                let mut local_result = None;
+                                let outcome = (|| -> Result<(), String> {
+                                    let geometry = document.geometries.get(&job.geometry_id)
+                                        .ok_or_else(|| format!("Geometry {}：CAD-IR 文档中不存在该几何定义", job.geometry_id.0))?;
+                                    let brep = match &geometry.data {
+                                        cad_ir::GeometryData::BRep(brep)
+                                        | cad_ir::GeometryData::Hybrid { brep, .. } => brep,
+                                        _ => return Err(format!("Geometry {}：不是解析 B-Rep", job.geometry_id.0)),
+                                    };
+                                    let job_solid = job.solid.as_ref().ok_or_else(||
+                                        format!("Geometry {}：没有可用的精确 OCCT 实体，AAG-rs 未推理", job.geometry_id.0))?;
+                                    let native = NativeHlrInput {
+                                        solids: vec![Solid::shallow(job_solid)],
+                                        shells: Vec::new(),
+                                        occt_face_ids: job.occt_face_ids.clone(),
+                                        occt_edge_ids: job.occt_edge_ids.clone(),
+                                    };
+                                    let face_ids = match verify_recovered_native_identity(brep, &native) {
+                                        Ok(()) => job.occt_face_ids.clone(),
+                                        Err(error) => {
+                                            local_diagnostics.push(format!(
+                                                "Geometry {}：OCCT Face 身份核验失败（{error}）；AAG 输出仍以 CAD-IR TopologyId 无损映射，仅不附带 OCCT 原生面号",
+                                                job.geometry_id.0
+                                            ));
+                                            Default::default()
+                                        }
+                                    };
+                                    let witness = crate::step_upstream::document_reference(&document, job.geometry_id).ok();
+                                    let result = engine.recognize(job.geometry_id, brep, job_solid, &face_ids, witness.as_ref())?;
+                                    for model_index in &job.model_indices {
+                                        for feature in &result.features {
+                                            local_features.push(ModelAagFeature {
+                                                model_index: *model_index,
+                                                geometry_id: Some(job.geometry_id),
+                                                feature: feature.clone(),
+                                            });
+                                        }
+                                    }
+                                    local_result = Some(result);
+                                    Ok(())
+                                })();
+                                if let Err(error) = outcome {
+                                    local_diagnostics.push(format!("Geometry {}：{error}", job.geometry_id.0));
+                                }
+                                let done = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                let _ = sender.send(AagRecognitionMessage::Progress {
+                                    done, total,
+                                    label: format!("Geometry {}", job.geometry_id.0),
+                                    elapsed: started.elapsed(),
+                                });
+                                outcomes.lock().unwrap()[job.index] = Some((local_features, local_result, local_diagnostics));
+                            }
+                        });
+                    }
+                });
+                let mut features = Vec::new();
+                let mut geometries = Vec::new();
+                for slot in outcomes.into_inner().unwrap().into_iter().flatten() {
+                    let (local_features, local_result, local_diagnostics) = slot;
+                    features.extend(local_features);
+                    if let Some(result) = local_result { geometries.push(result); }
+                    diagnostics.extend(local_diagnostics);
+                }
+                let _ = sender.send(AagRecognitionMessage::Completed {
+                    features, geometries, diagnostics, elapsed: started.elapsed(),
+                });
+            });
+        if let Err(error) = worker {
+            self.aag_receiver = None;
+            self.aag_running = false;
+            self.aag_status = format!("无法启动 AAG-rs 识别线程：{error}");
+            self.status = self.aag_status.clone();
+            self.log(self.aag_status.clone());
+        }
+    }
+
+    fn poll_aag_recognition(&mut self, ctx: &egui::Context) {
+        let received = match self.aag_receiver.as_ref() {
+            Some(receiver) => receiver.try_recv(),
+            None => return,
+        };
+        match received {
+            Ok(AagRecognitionMessage::Progress { done, total, label, elapsed }) => {
+                self.aag_status = format!(
+                    "AAG-rs 正在推理 {done}/{total}（{label}，已用 {:.1}s）…",
+                    elapsed.as_secs_f32()
+                );
+                self.status = self.aag_status.clone();
+                ctx.request_repaint_after(Duration::from_millis(40));
+            }
+            Ok(AagRecognitionMessage::Completed { features, geometries, diagnostics, elapsed }) => {
+                self.aag_receiver = None;
+                self.aag_running = false;
+                self.aag_features = features;
+                self.aag_geometry_results = geometries;
+                self.aag_diagnostics = diagnostics;
+                self.selected_aag_feature = None;
+                let feature_count = self.aag_features.len();
+                let geometry_count = self.aag_geometry_results.len();
+                let face_total: usize = self.aag_geometry_results.iter().map(|item| item.face_count).sum();
+                let edge_total: usize = self.aag_geometry_results.iter().map(|item| item.directed_edge_count).sum();
+                let class_total = self.aag_geometry_results.iter()
+                    .map(|item| item.class_counts.iter().filter(|&&count| count > 0).count()).max().unwrap_or(0);
+                self.aag_status = if geometry_count == 0 {
+                    format!(
+                        "AAG-rs 推理未产生结果（{:.2}s）。首条诊断：{}",
+                        elapsed.as_secs_f32(),
+                        self.aag_diagnostics.first().map(String::as_str).unwrap_or("无诊断信息")
+                    )
+                } else {
+                    format!(
+                        "AAG-rs 完成：{} 个几何定义、{} 项 AI 特征（每件最多 {} 类命中）；gAAG 输入 {} 面 / {} 条有向边，已全部映射回原始 Face ID / TopologyId（{:.2}s）。",
+                        geometry_count, feature_count, class_total, face_total, edge_total, elapsed.as_secs_f32()
+                    )
+                };
+                self.status = self.aag_status.clone();
+                self.log(self.aag_status.clone());
+                let aag_diagnostics_to_log: Vec<String> = self.aag_diagnostics.iter().take(20).cloned().collect();
+                for diagnostic in aag_diagnostics_to_log {
+                    self.log(format!("AAG-rs 诊断：{diagnostic}"));
+                }
+                self.mark_all_models_dirty();
+                self.geometry_dirty = true;
+                self.render_dirty = true;
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.aag_receiver = None;
+                self.aag_running = false;
+                self.aag_status = "AAG-rs 识别线程异常退出；没有应用不完整结果。".into();
+                self.status = self.aag_status.clone();
+                self.log(self.aag_status.clone());
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Highlight one AAG-rs feature and show its original Face IDs in the status bar.
+    fn select_aag_feature(&mut self, index: usize) {
+        let Some(item) = self.aag_features.get(index).cloned() else { return };
+        let model_index = item.model_index;
+        let model_name = self.models.get(model_index)
+            .map(|model| model.name.clone())
+            .unwrap_or_else(|| format!("构件 {}", model_index + 1));
+        let face_ids = self.resolve_highlight_triangles(model_index, item.geometry_id, item.feature.faces.iter().copied());
+        let bottom_ids = self.resolve_highlight_triangles(model_index, item.geometry_id, item.feature.bottom_faces.iter().copied());
+        self.selected_model = Some(model_index);
+        self.selected_face = None;
+        self.selected_edge = None;
+        self.selected_feature_result = None;
+        self.selected_aag_feature = Some(index);
+        self.selected_topology_entity = None;
+        self.tree_highlight_models.clear();
+        self.feature_highlight_models.clear();
+        self.feature_highlight_triangles.clear();
+        self.feature_highlight_edge_ids.clear();
+        if face_ids.is_empty() && bottom_ids.is_empty() {
+            self.feature_highlight_models.insert(model_index);
+        } else {
+            let mut combined = face_ids.clone();
+            combined.extend(bottom_ids.iter().copied());
+            self.feature_highlight_triangles.insert(model_index, combined);
+        }
+        self.feature_highlight_models.retain(|index| !self.feature_highlight_triangles.contains_key(index));
+        self.ensure_highlight_display_mode();
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        let face_list = item.feature.faces.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(", ");
+        self.status = format!(
+            "AAG-rs 已定位 {} 的 AI 特征 {}（{}，{} 个面，{} 个底面）：TopologyId [{}]；高亮 {} 个三角面",
+            model_name,
+            item.feature.label_zh(),
+            item.feature.class_name,
+            item.feature.faces.len(),
+            item.feature.bottom_faces.len(),
+            face_list,
+            self.feature_highlight_triangles.get(&model_index).map_or(0, |ids| ids.len()),
+        );
+    }
+
+    /// Highlight every AAG-rs feature of one MFInstSeg class across all models.
+    fn highlight_aag_class(&mut self, class_id: usize) {
+        let matches: Vec<(usize, Option<cad_ir::GeometryId>, Vec<cad_ir::topology::TopologyId>)> = self.aag_features.iter()
+            .filter(|item| item.feature.class_id == class_id)
+            .map(|item| (item.model_index, item.geometry_id, item.feature.faces.clone()))
+            .collect();
+        self.selected_face = None;
+        self.selected_edge = None;
+        self.selected_feature_result = None;
+        self.selected_aag_feature = None;
+        self.selected_topology_entity = None;
+        self.tree_highlight_models.clear();
+        self.feature_highlight_models.clear();
+        self.feature_highlight_triangles.clear();
+        self.feature_highlight_edge_ids.clear();
+        if matches.is_empty() {
+            self.mark_all_models_dirty();
+            self.geometry_dirty = true;
+            self.render_dirty = true;
+            self.status = format!("AAG-rs {}（{}）：当前没有对应 AI 特征。", aag_recognition::class_label_zh(class_id), aag_recognition::CLASS_NAMES[class_id]);
+            return;
+        }
+        let mut total_triangles = 0usize;
+        for (model_index, geometry_id, faces) in &matches {
+            let triangles = self.resolve_highlight_triangles(*model_index, *geometry_id, faces.iter().copied());
+            if triangles.is_empty() {
+                self.feature_highlight_models.insert(*model_index);
+            } else {
+                total_triangles += triangles.len();
+                self.feature_highlight_triangles.entry(*model_index).or_default().extend(triangles);
+            }
+        }
+        self.feature_highlight_models.retain(|index| !self.feature_highlight_triangles.contains_key(index));
+        self.selected_model = matches.first().map(|item| item.0);
+        self.ensure_highlight_display_mode();
+        self.mark_all_models_dirty();
+        self.geometry_dirty = true;
+        self.render_dirty = true;
+        self.status = format!(
+            "AAG-rs 已高亮 {} 类（{}）：{} 项 AI 特征，{} 个三角面",
+            aag_recognition::class_label_zh(class_id),
+            aag_recognition::CLASS_NAMES[class_id],
+            matches.len(),
+            total_triangles,
+        );
     }
 
     #[allow(dead_code)] // Retained compatibility or diagnostic interface.
@@ -3930,6 +4994,7 @@ impl MyCadApp {
         self.feature_highlight_edge_ids.clear();
         self.active_feature_category = None;
         self.selected_feature_result = None;
+        self.selected_aag_feature = None;
         self.selected_topology_entity = None;
         for index in changed { self.mark_model_dirty(index); }
         self.geometry_dirty = true;
@@ -4381,12 +5446,392 @@ impl MyCadApp {
         );
     }
 
+    /// Compact right-sidebar summary for recognition; the full evidence tree is
+    /// shown in the centred "识别结果" window so it no longer floods the sidebar.
     fn draw_feature_recognition_results(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("B-Rep 特征识别")
+            .default_open(true)
+            .show(ui, |ui| {
+                if self.feature_running {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new(&self.feature_status).small());
+                    });
+                } else if !self.feature_results.is_empty() || !self.geometry_topology_results.is_empty() {
+                    let global_count = self.feature_results.len();
+                    let global_models = self.feature_results.iter()
+                        .map(|item| item.model_index).collect::<std::collections::HashSet<_>>().len();
+                    ui.label(format!("加工特征：{global_count} 项 / {global_models} 个构件；几何拓扑：{} 个 B-Rep 构件", self.geometry_topology_results.len()));
+                } else if !self.feature_status.is_empty() {
+                    ui.label(egui::RichText::new(&self.feature_status).weak().small());
+                } else {
+                    ui.label(egui::RichText::new("尚无识别结果。请在“拓扑识别 / 加工识别”工具栏中启动识别。").weak().small());
+                }
+                if ui.button("打开识别结果窗口").on_hover_text("在中心视口弹窗中查看拓扑、HLR 投影与加工特征证据").clicked() {
+                    self.show_recognition_window = true;
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("AAG-rs AI 识别（第三套引擎）").strong().small());
+                if self.aag_running {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new(&self.aag_status).small());
+                    });
+                } else if !self.aag_features.is_empty() {
+                    let models = self.aag_features.iter().map(|item| item.model_index)
+                        .collect::<std::collections::HashSet<_>>().len();
+                    ui.label(format!("AI 特征：{} 项 / {} 个构件；几何定义 {}", self.aag_features.len(), models, self.aag_geometry_results.len()));
+                } else if !self.aag_status.is_empty() {
+                    ui.label(egui::RichText::new(&self.aag_status).weak().small());
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("打开 AAG 结果窗口").clicked() { self.show_aag_window = true; }
+                    if ui.button(if self.aag_running { "推理中…" } else { "运行 AAG 识别" }).clicked() {
+                        self.start_aag_recognition();
+                    }
+                });
+            });
+    }
+
+    /// Centred window hosting the full recognition evidence tree.
+    fn draw_recognition_window(&mut self, ctx: &egui::Context) {
+        if !self.show_recognition_window { return; }
+        let mut open = self.show_recognition_window;
+        let screen = ctx.content_rect();
+        let width = (screen.width() * 0.72).clamp(720.0, 1180.0);
+        let height = (screen.height() * 0.72).clamp(460.0, 840.0);
+        egui::Window::new("识别结果")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(screen.center())
+            .default_size([width, height])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    self.draw_feature_recognition_details(ui);
+                });
+            });
+        self.show_recognition_window = open;
+    }
+
+    /// Centred window for the AAG-rs AI recognition engine (independent of Quiddity results).
+    fn draw_aag_window(&mut self, ctx: &egui::Context) {
+        if !self.show_aag_window { return; }
+        let mut open = self.show_aag_window;
+        let screen = ctx.content_rect();
+        let width = (screen.width() * 0.70).clamp(700.0, 1120.0);
+        let height = (screen.height() * 0.70).clamp(440.0, 820.0);
+        let mut selected: Option<usize> = None;
+        let mut clear = false;
+        let mut export_status: Option<String> = None;
+        egui::Window::new("AAG-rs AI 识别结果")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(screen.center())
+            .default_size([width, height])
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(
+                    "第三套识别引擎：AAG-rs / AAGNet MFInstSeg。输入为从精确 OCCT 实体复现的上游 gAAG 特征图（单位盒缩放、10 面属性、12 边属性、7×5×5 UV 网格、有向面邻接）；输出面集合全部映射回 CAD-IR 原始 Face ID（TopologyId）与 OCCT 原生面号；不修改已恢复的 B-Rep，也不覆盖 Quiddity / Haecceity 结果。"
+                ).weak().small());
+                ui.horizontal(|ui| {
+                    if self.aag_running { ui.spinner(); }
+                    ui.label(&self.aag_status);
+                    if ui.small_button("清除高亮").clicked() { clear = true; }
+                    if ui.small_button("重新推理").clicked() { self.start_aag_recognition(); }
+                });
+                if !self.aag_diagnostics.is_empty() {
+                    egui::CollapsingHeader::new(format!("AAG-rs 诊断（{} 条）", self.aag_diagnostics.len()))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for diagnostic in &self.aag_diagnostics {
+                                ui.label(egui::RichText::new(diagnostic).small());
+                            }
+                        });
+                }
+                ui.separator();
+                if self.aag_features.is_empty() && !self.aag_running {
+                    ui.label(egui::RichText::new("尚无 AAG-rs 推理结果。请在“加工识别”页点击“AAG 识别”。").weak().small());
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for result in &self.aag_geometry_results {
+                        egui::CollapsingHeader::new(format!(
+                            "Geometry {} · {} 面 / {} 条有向边 · {} 项 AI 特征（{:.2}s）",
+                            result.geometry_id.0, result.face_count, result.directed_edge_count,
+                            result.features.len(), result.elapsed_seconds
+                        )).default_open(true).show(ui, |ui| {
+                            ui.label(egui::RichText::new(format!("权重：{}", result.checkpoint)).weak().small());
+                            ui.horizontal_wrapped(|ui| {
+                                let mut any = false;
+                                for class_id in 0..aag_recognition::CLASS_NAMES.len() {
+                                    let count = result.class_counts[class_id];
+                                    if count > 0 {
+                                        any = true;
+                                        ui.label(egui::RichText::new(format!(
+                                            "{}（{}）×{}",
+                                            aag_recognition::class_label_zh(class_id),
+                                            aag_recognition::CLASS_NAMES[class_id],
+                                            count
+                                        )).small());
+                                    }
+                                }
+                                if !any {
+                                    ui.label(egui::RichText::new("AAGNet 未预测出任何加工特征（仅毛坯/背景）。").weak().small());
+                                }
+                            });
+                            ui.label(egui::RichText::new(format!(
+                                "Face 身份表 {} 行：与 gAAG 输入行顺序一致（TopologyId ↔ OCCT 原生面号）。",
+                                result.face_identity.len()
+                            )).weak().small());
+                            if ui.small_button("导出该几何 AAG 记录 JSON（含原始 Face ID 与 gAAG 输入）").clicked() {
+                                let name = format!("AAG-geometry-{}.json", result.geometry_id.0);
+                                if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name(name).save_file() {
+                                    let bytes = serde_json::to_vec_pretty(&result.export_json()).map_err(|error| error.to_string());
+                                    export_status = Some(match bytes.and_then(|bytes| std::fs::write(&path, bytes).map_err(|error| error.to_string())) {
+                                        Ok(()) => format!("AAG 记录已导出：{}", path.display()),
+                                        Err(error) => format!("AAG 记录导出失败：{error}"),
+                                    });
+                                }
+                            }
+                            for (feature_index, item) in self.aag_features.iter().enumerate() {
+                                if item.geometry_id != Some(result.geometry_id) { continue; }
+                                let face_ids = item.feature.faces.iter().map(|id| id.0.to_string()).collect::<Vec<_>>();
+                                let preview = if face_ids.len() > 8 {
+                                    format!("{}, … +{}", face_ids[..8].join(", "), face_ids.len() - 8)
+                                } else {
+                                    face_ids.join(", ")
+                                };
+                                let native_preview = item.feature.native_face_ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+                                let hover = format!(
+                                    "TopologyId（原始 Face ID）：[{}]\nOCCT 原生面号：[{}]\n底面 TopologyId：[{}]",
+                                    face_ids.join(", "),
+                                    native_preview,
+                                    item.feature.bottom_faces.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(", "),
+                                );
+                                let label = format!(
+                                    "{} · {} · {} 面 / {} 底面 · Face ID: {}",
+                                    item.feature.label_zh(), item.feature.class_name,
+                                    item.feature.faces.len(), item.feature.bottom_faces.len(), preview
+                                );
+                                let selected_now = self.selected_aag_feature == Some(feature_index);
+                                if ui.selectable_label(selected_now, label).on_hover_text(hover).clicked() {
+                                    selected = Some(feature_index);
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        self.show_aag_window = open;
+        if clear { self.clear_feature_highlights(); }
+        if let Some(index) = selected { self.select_aag_feature(index); }
+        if let Some(status) = export_status {
+            self.status = status.clone();
+            self.log(status);
+        }
+    }
+
+    /// Centred "出图样式" window: frame, page, title block, view display,
+    /// annotation style, dimension scheme, line types and drafting presets.
+    fn drawing_style_window(&mut self, ctx: &egui::Context) {
+        if !self.show_drawing_style { return; }
+        let mut open = self.show_drawing_style;
+        let screen = ctx.content_rect();
+        let width = (screen.width() * 0.62).clamp(680.0, 980.0);
+        let height = (screen.height() * 0.74).clamp(480.0, 860.0);
+        egui::Window::new("出图样式")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(screen.center())
+            .default_size([width, height])
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("图框、页面、标题栏、视图显示、标注样式、尺寸方案、线型与制图预设；设置后执行 工程图 → 自动出图 / 批量出图 生效，样式随图纸保存。").weak().small());
+                ui.separator();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.columns(2, |cols| {
+                        let left = &mut cols[0];
+                        left.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                        egui::CollapsingHeader::new("图框与页面").default_open(true).show(left, |ui| {
+                            ui.label(egui::RichText::new("图框模板（新建图纸时生效）").strong().size(11.5));
+                            for name in ["Drafton default", "GB/T 企业图框", "ISO 图框", "ASME 图框"] {
+                                ui.radio_value(&mut self.drawing_options.template, name.to_string(), name);
+                            }
+                            ui.checkbox(&mut self.drawing_options.frame, "显示图框");
+                            ui.checkbox(&mut self.drawing_options.title_block, "显示标题栏");
+                            if ui.button("应用到当前图纸").clicked() {
+                                let template = self.drawing_options.template.clone();
+                                let frame = self.drawing_options.frame;
+                                let title_block = self.drawing_options.title_block;
+                                if let Some(sheet) = self.drawing_workspace.active_sheet_mut() {
+                                    sheet.template_name = template;
+                                    sheet.template_frame = frame;
+                                    sheet.template_title_block = title_block;
+                                }
+                            }
+                            ui.separator();
+                            ui.label(egui::RichText::new("页面设置").strong().size(11.5));
+                            ui.horizontal(|ui| {
+                                ui.label("图幅");
+                                egui::ComboBox::from_id_salt("drawing_paper").selected_text(self.drawing_options.paper.label()).width(110.0).show_ui(ui, |ui| {
+                                    for paper in Paper::ALL { ui.selectable_value(&mut self.drawing_options.paper, paper, paper.label()); }
+                                });
+                                ui.checkbox(&mut self.drawing_options.landscape, "横向");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("比例");
+                                egui::ComboBox::from_id_salt("drawing_scale").selected_text(self.drawing_options.scale.label()).width(110.0).show_ui(ui, |ui| {
+                                    for scale in SheetScale::ALL { ui.selectable_value(&mut self.drawing_options.scale, scale, scale.label()); }
+                                });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("投影法");
+                                ui.radio_value(&mut self.drawing_options.first_angle, true, "第一角法");
+                                ui.radio_value(&mut self.drawing_options.first_angle, false, "第三角法");
+                            });
+                            ui.checkbox(&mut self.drawing_options.frame, "显示图框及标题栏");
+                            ui.add(egui::Slider::new(&mut self.drawing_options.binding_margin_mm, 5.0..=40.0).text("装订边 mm"));
+                            ui.add(egui::Slider::new(&mut self.drawing_options.frame_margin_mm, 5.0..=30.0).text("其余留边 mm"));
+                            ui.add(egui::Slider::new(&mut self.drawing_options.frame_line_mm, 0.18..=1.0).text("图框线宽 mm"));
+                        });
+                        egui::CollapsingHeader::new("标题栏字段").default_open(false).show(left, |ui| {
+                            ui.label(egui::RichText::new("新建图纸时写入标题栏").weak().small());
+                            ui.horizontal(|ui| { ui.label("图号"); ui.text_edit_singleline(&mut self.drawing_options.drawing_number); });
+                            ui.horizontal(|ui| { ui.label("制图人"); ui.text_edit_singleline(&mut self.drawing_options.author); });
+                            ui.horizontal(|ui| { ui.label("审核人"); ui.text_edit_singleline(&mut self.drawing_options.checker); });
+                            ui.horizontal(|ui| { ui.label("材料"); ui.text_edit_singleline(&mut self.drawing_options.material); });
+                            ui.horizontal(|ui| { ui.label("版本"); ui.text_edit_singleline(&mut self.drawing_options.revision); });
+                        });
+                        egui::CollapsingHeader::new("视图显示").default_open(false).show(left, |ui| {
+                            ui.checkbox(&mut self.drawing_options.hidden, "隐藏线");
+                            ui.checkbox(&mut self.drawing_options.smooth, "光顺边");
+                            ui.checkbox(&mut self.drawing_options.centerlines, "中心线/中心标记");
+                            ui.separator();
+                            ui.label(egui::RichText::new("视图省略（views.iso/side/omit）").weak().small());
+                            ui.checkbox(&mut self.drawing_options.isometric, "包含等轴测视图");
+                            for (label, text) in [("右视图", "省略右视图（侧视图）"), ("俯视图", "省略俯视图")] {
+                                let omit = &mut self.drawing_options.omit_views;
+                                let mut on = omit.iter().any(|item| item == label);
+                                if ui.checkbox(&mut on, text).changed() {
+                                    if on {
+                                        if !omit.iter().any(|item| item == label) { omit.push(label.to_string()); }
+                                    } else {
+                                        omit.retain(|item| item != label);
+                                    }
+                                }
+                            }
+                        });
+                        egui::CollapsingHeader::new("线型设置").default_open(false).show(left, |ui| {
+                            ui.add(egui::Slider::new(&mut self.drawing_options.hidden_dash_mm, 1.0..=10.0).text("隐藏线划长 mm"));
+                            ui.add(egui::Slider::new(&mut self.drawing_options.hidden_gap_mm, 0.5..=5.0).text("隐藏线间隔 mm"));
+                            ui.add(egui::Slider::new(&mut self.drawing_options.hatch_spacing_mm, 1.0..=10.0).text("剖面线间距 mm"));
+                            ui.add(egui::Slider::new(&mut self.drawing_options.hatch_angle_deg, 0.0..=180.0).text("剖面线角度 °"));
+                        });
+
+                        let right = &mut cols[1];
+                        right.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                        egui::CollapsingHeader::new("标注样式").default_open(true).show(right, |ui| {
+                            let options = &mut self.drawing_options;
+                            let style = &mut options.style;
+                            ui.label(egui::RichText::new("【尺寸】").strong().size(11.5));
+                            ui.checkbox(&mut options.annotations, "启用自动尺寸标注");
+                            ui.add(egui::Slider::new(&mut options.annotation_text_mm, 1.5..=10.0).text("字高 mm"));
+                            ui.add(egui::Slider::new(&mut style.dimension_decimals, 0..=4).text("小数位"));
+                            ui.checkbox(&mut style.dimension_trim_zeros, "去掉末尾多余的 0");
+                            ui.checkbox(&mut style.reference_parens, "参考尺寸加括号（代替 REF）");
+                            ui.add(egui::Slider::new(&mut options.annotation_stroke_mm, 0.09..=0.5).text("标注线宽 mm"));
+                            ui.add(egui::Slider::new(&mut options.outline_mm, 0.18..=1.0).text("轮廓线宽 mm"));
+                            ui.add(egui::Slider::new(&mut options.thin_mm, 0.09..=0.5).text("细线宽 mm"));
+                            ui.separator();
+                            ui.label(egui::RichText::new("【引出序号】按 BOM 行编号，引线指向首个视图").weak().small());
+                            ui.checkbox(&mut style.balloon_enabled, "启用引出序号");
+                            ui.add(egui::Slider::new(&mut style.balloon_diameter_mm, 5.0..=16.0).text("圆环直径 mm"));
+                            ui.add(egui::Slider::new(&mut style.balloon_text_mm, 2.0..=6.0).text("序号字高 mm"));
+                            ui.add(egui::Slider::new(&mut style.balloon_leader_mm, 3.0..=30.0).text("引线长度 mm"));
+                            ui.separator();
+                            ui.label(egui::RichText::new("【BOM 表】").weak().small());
+                            ui.checkbox(&mut style.bom_enabled, "启用 BOM 明细表");
+                            egui::ComboBox::from_id_salt("bom_corner").selected_text(format!("{}角", style.bom_corner.label())).show_ui(ui, |ui| {
+                                for corner in drawing_sheet::BomCorner::ALL { ui.selectable_value(&mut style.bom_corner, corner, format!("{}角", corner.label())); }
+                            });
+                            ui.add(egui::Slider::new(&mut style.bom_row_height_mm, 5.0..=12.0).text("行高 mm"));
+                            ui.add(egui::Slider::new(&mut style.bom_text_mm, 2.0..=5.0).text("表字高 mm"));
+                            ui.label(egui::RichText::new("明细行（每行：名称,数量,材料,备注；留空自动一行）").weak().small());
+                            ui.add(egui::TextEdit::multiline(&mut style.bom_rows).desired_rows(3).desired_width(f32::INFINITY).hint_text("法兰,1,45 钢,锻件"));
+                            ui.separator();
+                            ui.label(egui::RichText::new("【公差】一般公差注记（如 GB/T 1804-m）").weak().small());
+                            ui.text_edit_singleline(&mut style.general_tolerance);
+                            ui.label(egui::RichText::new("【配合】配合注记（如 GB/T 1800.2）").weak().small());
+                            ui.text_edit_singleline(&mut style.fit_note);
+                            ui.separator();
+                            ui.label(egui::RichText::new("【粗糙度】其余表面（标题栏上方标注）").weak().small());
+                            ui.checkbox(&mut style.roughness_enabled, "启用其余表面粗糙度");
+                            ui.add(egui::Slider::new(&mut style.roughness_ra, 0.05..=50.0).logarithmic(true).text("Ra µm"));
+                            ui.checkbox(&mut style.roughness_remove_material, "去除材料（否则为不去除材料）");
+                        });
+                        egui::CollapsingHeader::new("尺寸方案").default_open(false).show(right, |ui| {
+                            ui.label(egui::RichText::new("附加线性尺寸方案（基于已验证的孔中心与视图范围）").weak().small());
+                            for (value, label) in [("auto", "自动：仅原版 PMI"), ("baseline", "基线尺寸：自最小边起算"), ("chain", "链式尺寸：相邻连续")] {
+                                ui.radio_value(&mut self.drawing_options.dimension_scheme, value.to_string(), label);
+                            }
+                            ui.separator();
+                            ui.label(egui::RichText::new("孔表（列出已验证孔的 X / Y / 直径）").weak().small());
+                            for (value, label) in [("auto", "自动（孔数 > 12 时生成）"), ("always", "始终生成"), ("off", "关闭")] {
+                                ui.radio_value(&mut self.drawing_options.hole_table, value.to_string(), label);
+                            }
+                        });
+                        egui::CollapsingHeader::new("制图预设与 Spec").default_open(false).show(right, |ui| {
+                            ui.label(egui::RichText::new("仅预置线宽、字高与投影法；标准符合性需另行核验").weak().small());
+                            ui.horizontal(|ui| {
+                                if ui.button("GB/T 风格").clicked() { apply_drawing_preset(&mut self.drawing_options, 0); }
+                                if ui.button("ISO 风格").clicked() { apply_drawing_preset(&mut self.drawing_options, 1); }
+                                if ui.button("ASME 风格").clicked() { apply_drawing_preset(&mut self.drawing_options, 2); }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut self.drawing_options.first_angle, true, "第一角法");
+                                ui.radio_value(&mut self.drawing_options.first_angle, false, "第三角法");
+                            });
+                            ui.checkbox(&mut self.drawing_options.allow_reference_backend, "允许 OCCT 备用结果导出");
+                            ui.separator();
+                            ui.label(egui::RichText::new("Spec 配置（JSON：图幅/比例/标题栏/公差/视图省略/尺寸方案/标注样式）").weak().small());
+                            ui.horizontal(|ui| {
+                                if ui.button("载入 Spec JSON…").clicked() {
+                                    if let Some(path) = rfd::FileDialog::new().add_filter("Drafton Spec", &["json"]).pick_file() {
+                                        self.status = match drawing_spec::DrawingSpec::load(&path) {
+                                            Ok(spec) => {
+                                                spec.apply(&mut self.drawing_options);
+                                                format!("已载入 Spec：{}（{}）", path.display(), if spec.name.is_empty() { "未命名" } else { spec.name.as_str() })
+                                            }
+                                            Err(error) => error,
+                                        };
+                                    }
+                                }
+                                if ui.button("导出当前设置为 Spec…").clicked() {
+                                    if let Some(path) = rfd::FileDialog::new().add_filter("Drafton Spec", &["json"]).set_file_name("drafton.spec.json").save_file() {
+                                        self.status = match drawing_spec::DrawingSpec::default().save(&self.drawing_options, &path) {
+                                            Ok(()) => format!("已导出 Spec：{}", path.display()),
+                                            Err(error) => error,
+                                        };
+                                    }
+                                }
+                            });
+                        });
+                    });
+                });
+            });
+        self.show_drawing_style = open;
+    }
+
+    fn draw_feature_recognition_details(&mut self, ui: &mut egui::Ui) {
         let mut selected_result = None;
         let mut selected_related_result = None;
         let mut selected_topology_feature = None;
         let mut selected_projection_source = None;
         let mut clear_highlights = false;
+        let mut inventory_export_status = None;
         egui::CollapsingHeader::new("B-Rep 特征识别")
             .default_open(true)
             .show(ui, |ui| {
@@ -4454,6 +5899,28 @@ impl MyCadApp {
                                     ui.label(format!("共享 AAG：{} 个节点 / {} 条面间连接；二面角来源：{}",graph.nodes().len(),graph.pairs().len(),source));
                                 }
                                 ui.label("识别来源：Haecceity / Quiddity 原版；未由原版报告的关系不推断。");
+                                if let Some(inventory) = &topology.step_feature_inventory {
+                                    ui.collapsing("STEP 原版特征清单", |ui| {
+                                        let count = |key: &str| inventory.get(key).and_then(serde_json::Value::as_array).map_or(0, |rows| rows.len());
+                                        ui.label(format!("原版记录 {} 项 · 面归属 {} 项 · 同规格孔集合 {} 组", count("features"), count("face_accounting"), count("hole_sets")));
+                                        if let Some(families) = inventory["family_counts"].as_object() {
+                                            for (family, counts) in families {
+                                                ui.label(format!("{}：已验证 {} / 未证实 {} / 拒绝 {}", legacy_quiddity::family_label(family), counts["verified"], counts["unproved"], counts["refused"]));
+                                            }
+                                        }
+                                        if ui.button("导出 STEP 特征清单 JSON").clicked() {
+                                            let name = format!("STEP-geometry-{}.json", topology.geometry_id.map_or(0, |id| id.0));
+                                            if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name(name).save_file() {
+                                                let result = serde_json::to_vec_pretty(inventory.as_ref()).map_err(|error| error.to_string())
+                                                    .and_then(|bytes| std::fs::write(&path, bytes).map_err(|error| error.to_string()));
+                                                inventory_export_status = Some(match result {
+                                                    Ok(()) => format!("STEP 原版特征清单已导出：{}", path.display()),
+                                                    Err(error) => format!("STEP 特征清单导出失败：{error}"),
+                                                });
+                                            }
+                                        }
+                                    });
+                                }
                                 if !topology.projection_views.is_empty() {
                                     ui.separator();
                                     ui.collapsing(format!("HLR · Drawing Engine · {} 个视图", topology.projection_views.len()), |ui| {
@@ -4787,6 +6254,9 @@ impl MyCadApp {
                         });
                 }
             });
+        if let Some(status) = inventory_export_status {
+            self.status = status;
+        }
         if clear_highlights {
             self.clear_feature_highlights();
         }
@@ -4808,174 +6278,221 @@ impl MyCadApp {
         }
     }
 
-    fn poll_step_load(&mut self, ctx: &egui::Context) {
-        let Some(receiver) = self.pending_load.as_ref() else { return };
-        match receiver.try_recv() {
-            Ok(message) => {
-                match message {
-                    StepLoadMessage::Metadata { metrics, step_parse } => {
-                        self.reset_feature_recognition();
-                        let count = metrics.len();
-                        self.section_box = None;
-                        self.explode = 0.0;
-                        self.models = metrics.into_iter().map(|metrics| ModelItem {
-                            hierarchy: metrics.hierarchy,
-                            hierarchy_keys: metrics.hierarchy_keys,
-                            name: metrics.name,
-                            solid: None,
-                            visible: true,
-                            suppressed: false,
-                            bounds: metrics.bounds,
-                            volume: metrics.volume,
-                            area: metrics.area,
-                        }).collect();
-                        self.model_tree_cache = None;
-                        self.meshes.clear();
-                        self.model_vertex_cache.clear();
-                        self.face_details_by_model = Vec::new();
-                        self.source_brep = None;
-                        self.ir_document = None;
-                        self.ir_model_refs.clear();
-                        self.ir_model_solids.clear();
-                        self.ir_solids_by_geometry.clear();
-                        self.ir_exact_geometries.clear();
-                        self.dirty_models.clear();
-                        self.gpu_dirty_models.clear();
-                        self.total_triangles = 0;
-                        self.visible_triangles = 0;
-                        self.visible_model_count = count;
-                        self.selected_model = Some(0);
-                        self.selected_face = None;
-                        self.selected_edge = None;
-                        self.current_file = self.loading_path.clone();
-                        self.fit_all();
-                        self.status = format!("STEP 已解析，正在逐批生成网格：0 / {count}");
-                        self.log(format!("STEP 解析完成：{count} 个实体，用时 {:.2}s；开始渐进式显示", step_parse.as_secs_f32()));
-                    }
-                    StepLoadMessage::MeshBatch { meshes, model_vertices } => {
-                        let first_batch = self.meshes.is_empty();
-                        let first_batch_elapsed = first_batch.then(|| {
-                            self.loading_started.map(|started| started.elapsed())
-                                .unwrap_or_default()
-                        });
-                        let batch_count = meshes.len();
-                        let triangles: usize = meshes.iter().map(|mesh| mesh.indices.len() / 3).sum();
-                        self.meshes.extend(meshes);
-                        self.model_vertex_cache.extend(model_vertices);
-                        let first_index = self.meshes.len() - batch_count;
-                        self.dirty_models.extend((first_index..first_index + batch_count).map(|index| self.explode > 0.0 || self.display_mode == DisplayMode::FreeShaded || self.tree_highlight_models.contains(&index)));
-                        self.gpu_dirty_models.extend(std::iter::repeat_n(true, batch_count));
-                        self.total_triangles += triangles;
-                        self.visible_triangles += triangles;
-                        self.geometry_dirty = true;
-                        self.render_dirty = true;
-                        self.status = format!(
-                            "渐进式加载：已显示 {} / {} 个实体（{} 个三角形）",
-                            self.meshes.len(), self.models.len(), self.total_triangles
-                        );
-                        if let Some(elapsed) = first_batch_elapsed {
-                            self.log(format!(
-                                "首批几何已就绪：{} 个实体、{} 个三角形，等待 {:.2}s",
-                                batch_count, triangles, elapsed.as_secs_f32()
-                            ));
-                        }
-                        ctx.request_repaint();
-                    }
-                    StepLoadMessage::FaceDetails { details, volume_area } => {
-                        self.face_details_by_model = details;
-                        for (model, (volume, area)) in self.models.iter_mut().zip(volume_area) {
-                            model.volume = volume;
-                            model.area = area;
-                        }
-                    }
-                    StepLoadMessage::Completed { solids, brep, brep_serialize, mesh_and_staging, elapsed } => {
-                        for (model, solid) in self.models.iter_mut().zip(solids) { model.solid = Some(solid); }
-                        self.source_brep = Some(Arc::new(brep));
-                        let path = self.loading_path.take();
-                        self.loading_started = None;
-                        self.pending_load = None;
-                        self.status = format!("模型载入完成：{} 个实体", self.models.len());
-                        self.log(format!(
-                            "STEP 渐进加载完成：{} 个实体 | 网格+顶点 {:.2}s | BREP 序列化 {:.2}s（首屏后执行） | 后台总计 {:.2}s | {}",
-                            self.models.len(),
-                            mesh_and_staging.as_secs_f32(),
-                            brep_serialize.as_secs_f32(),
-                            elapsed.as_secs_f32(),
-                            path.as_ref().map_or_else(|| "未知文件".into(), |p| p.display().to_string())
-                        ));
-                    }
-                    StepLoadMessage::Imported { document, scene, elapsed } => {
-                        // One malformed payload must not take the whole window
-                        // down: run the scene application under catch_unwind,
-                        // report the failure and keep the previous model state.
-                        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            self.apply_interchange_import(document, scene, elapsed, ctx);
-                        }));
-                        if applied.is_err() {
-                            self.pending_load = None;
-                            self.loading_path = None;
-                            self.loading_started = None;
-                            self.status = "导入处理时发生内部错误（panic），已保留当前模型；详情见运行日志与 drafton-panic.log".into();
-                            self.log(self.status.clone());
-                            ctx.request_repaint();
-                        }
-                    }
-                    StepLoadMessage::Failed(error) => {
-                        self.loading_path = None;
-                        self.loading_started = None;
-                        self.pending_load = None;
-                        self.status = error.clone();
-                        self.log(error);
-                    }
-                }
-                if self.pending_load.is_some() {
-                    ctx.request_repaint_after(Duration::from_millis(16));
-                }
+    /// Apply one loader message; returns true when the load is finished
+    /// (completed, failed, or consumed as an IR scene).
+    fn apply_step_load_message(&mut self, message: StepLoadMessage, ctx: &egui::Context) -> bool {
+        match message {
+            StepLoadMessage::Progress { phase, done, total, elapsed } => {
+                let label = if total == 0 {
+                    phase
+                } else {
+                    format!("{phase} {done}/{total}")
+                };
+                self.status = format!("{label}（已用 {:.1}s）", elapsed.as_secs_f32());
+                self.loading_progress = Some(label);
+                false
             }
-            Err(mpsc::TryRecvError::Empty) => {
-                if let Some(started) = self.loading_started {
-                    let elapsed = started.elapsed();
-                    // A loader thread that produces no message for this long is
-                    // wedged (hung parser or OCCT call). Without this bail-out
-                    // pending_load stays Some forever and every further open is
-                    // rejected. Interchange parsers emit exactly one message only
-                    // after parse+consume finish, and large RVM files can take
-                    // many minutes; applying the old 180 s STEP timeout there
-                    // discarded bbh(2).rvm while its worker was still running.
-                    // The orphaned thread, if it ever finishes, sends into the
-                    // dropped receiver and exits harmlessly.
-                    let is_interchange = self.loading_path.as_ref()
-                        .is_some_and(|path| Self::is_interchange_path(path));
-                    let timeout = if is_interchange {
-                        Duration::from_secs(3600)
-                    } else {
-                        Duration::from_secs(180)
-                    };
-                    if elapsed > timeout {
-                        self.pending_load = None;
-                        self.loading_path = None;
-                        self.loading_started = None;
-                        self.status = format!(
-                            "后台加载超过 {} 秒无任何消息，已释放加载状态；可重新打开模型",
-                            timeout.as_secs()
-                        );
-                        self.log(self.status.clone());
-                    } else {
-                        self.status = format!("后台渐进加载中… {:.1}s", elapsed.as_secs_f32());
-                    }
-                }
-                ctx.request_repaint_after(Duration::from_millis(50));
+            StepLoadMessage::Metadata { metrics, step_parse } => {
+                self.reset_feature_recognition();
+                let count = metrics.len();
+                self.section_box = None;
+                self.explode = 0.0;
+                self.models = metrics.into_iter().map(|metrics| ModelItem {
+                    hierarchy: metrics.hierarchy,
+                    hierarchy_keys: metrics.hierarchy_keys,
+                    name: metrics.name,
+                    solid: None,
+                    visible: true,
+                    suppressed: false,
+                    bounds: metrics.bounds,
+                    volume: metrics.volume,
+                    area: metrics.area,
+                }).collect();
+                self.model_tree_cache = None;
+                self.meshes.clear();
+                self.model_vertex_cache.clear();
+                self.face_details_by_model = Vec::new();
+                self.source_brep = None;
+                self.ir_document = None;
+                self.ir_model_refs.clear();
+                self.ir_model_solids.clear();
+                self.ir_solids_by_geometry.clear();
+                self.ir_exact_geometries.clear();
+                self.dirty_models.clear();
+                self.gpu_dirty_models.clear();
+                self.total_triangles = 0;
+                self.visible_triangles = 0;
+                self.visible_model_count = count;
+                self.selected_model = Some(0);
+                self.selected_face = None;
+                self.selected_edge = None;
+                self.current_file = self.loading_path.clone();
+                self.fit_all();
+                self.status = format!("STEP 已解析，正在逐批生成网格：0 / {count}");
+                self.log(format!("STEP 解析完成：{count} 个实体，用时 {:.2}s；开始渐进式显示", step_parse.as_secs_f32()));
+                false
             }
-            Err(mpsc::TryRecvError::Disconnected) => {
+            StepLoadMessage::MeshBatch { meshes, model_vertices } => {
+                let first_batch = self.meshes.is_empty();
+                let first_batch_elapsed = first_batch.then(|| {
+                    self.loading_started.map(|started| started.elapsed())
+                        .unwrap_or_default()
+                });
+                let batch_count = meshes.len();
+                let triangles: usize = meshes.iter().map(|mesh| mesh.indices.len() / 3).sum();
+                self.meshes.extend(meshes);
+                self.model_vertex_cache.extend(model_vertices);
+                let first_index = self.meshes.len() - batch_count;
+                self.dirty_models.extend((first_index..first_index + batch_count).map(|index| self.explode > 0.0 || self.display_mode == DisplayMode::FreeShaded || self.tree_highlight_models.contains(&index)));
+                self.gpu_dirty_models.extend(std::iter::repeat_n(true, batch_count));
+                self.total_triangles += triangles;
+                self.visible_triangles += triangles;
+                self.geometry_dirty = true;
+                self.render_dirty = true;
+                self.status = format!(
+                    "渐进式加载：已显示 {} / {} 个实体（{} 个三角形）",
+                    self.meshes.len(), self.models.len(), self.total_triangles
+                );
+                if let Some(elapsed) = first_batch_elapsed {
+                    self.log(format!(
+                        "首批几何已就绪：{} 个实体、{} 个三角形，等待 {:.2}s",
+                        batch_count, triangles, elapsed.as_secs_f32()
+                    ));
+                }
+                ctx.request_repaint();
+                false
+            }
+            StepLoadMessage::FaceDetails { details, volume_area } => {
+                self.face_details_by_model = details;
+                for (model, (volume, area)) in self.models.iter_mut().zip(volume_area) {
+                    model.volume = volume;
+                    model.area = area;
+                }
+                false
+            }
+            StepLoadMessage::Completed { solids, brep, brep_serialize, mesh_and_staging, elapsed } => {
+                for (model, solid) in self.models.iter_mut().zip(solids) { model.solid = Some(solid); }
+                self.source_brep = Some(Arc::new(brep));
+                let path = self.loading_path.take();
+                self.loading_started = None;
+                self.loading_last_activity = None;
+                self.loading_progress = None;
                 self.pending_load = None;
+                self.status = format!("模型载入完成：{} 个实体", self.models.len());
+                self.log(format!(
+                    "STEP 渐进加载完成：{} 个实体 | 网格+顶点 {:.2}s | BREP 序列化 {:.2}s（首屏后执行） | 后台总计 {:.2}s | {}",
+                    self.models.len(),
+                    mesh_and_staging.as_secs_f32(),
+                    brep_serialize.as_secs_f32(),
+                    elapsed.as_secs_f32(),
+                    path.as_ref().map_or_else(|| "未知文件".into(), |p| p.display().to_string())
+                ));
+                true
+            }
+            StepLoadMessage::Imported { document, scene, elapsed } => {
+                // One malformed payload must not take the whole window
+                // down: run the scene application under catch_unwind,
+                // report the failure and keep the previous model state.
+                let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.apply_interchange_import(document, scene, elapsed, ctx);
+                }));
+                self.loading_last_activity = None;
+                self.loading_progress = None;
+                if applied.is_err() {
+                    self.pending_load = None;
+                    self.loading_path = None;
+                    self.loading_started = None;
+                    self.status = "导入处理时发生内部错误（panic），已保留当前模型；详情见运行日志与 drafton-panic.log".into();
+                    self.log(self.status.clone());
+                    ctx.request_repaint();
+                }
+                true
+            }
+            StepLoadMessage::Failed(error) => {
                 self.loading_path = None;
                 self.loading_started = None;
-                self.status = "模型加载线程异常退出".into();
-                self.log(self.status.clone());
+                self.loading_last_activity = None;
+                self.loading_progress = None;
+                self.pending_load = None;
+                self.status = error.clone();
+                self.log(error);
+                true
             }
         }
     }
 
+    fn poll_step_load(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = self.pending_load.take() else { return };
+        let mut finished = false;
+        let mut processed = 0usize;
+        let frame_started = Instant::now();
+        loop {
+            match receiver.try_recv() {
+                Ok(message) => {
+                    self.loading_last_activity = Some(Instant::now());
+                    processed += 1;
+                    if self.apply_step_load_message(message, ctx) {
+                        finished = true;
+                        break;
+                    }
+                    // Bound work per frame so a burst of batches/progress
+                    // messages cannot stall painting.
+                    if processed >= 64 || frame_started.elapsed() > Duration::from_millis(10) {
+                        break;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending_load = None;
+                    self.loading_path = None;
+                    self.loading_started = None;
+                    self.loading_last_activity = None;
+                    self.loading_progress = None;
+                    self.status = "模型加载线程异常退出".into();
+                    self.log(self.status.clone());
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        if finished {
+            return;
+        }
+        self.pending_load = Some(receiver);
+        if let Some(started) = self.loading_started {
+            let elapsed = started.elapsed();
+            // Timeout is measured from the last message, not from the start:
+            // a large STEP/XDE parse or a long tessellation wave may take
+            // minutes while the worker is still making progress.
+            let is_interchange = self.loading_path.as_ref()
+                .is_some_and(|path| Self::is_interchange_path(path));
+            let timeout = if is_interchange {
+                Duration::from_secs(3600)
+            } else {
+                Duration::from_secs(600)
+            };
+            let idle = self.loading_last_activity.map(|at| at.elapsed()).unwrap_or(elapsed);
+            if idle > timeout {
+                self.pending_load = None;
+                self.loading_path = None;
+                self.loading_started = None;
+                self.loading_last_activity = None;
+                self.loading_progress = None;
+                self.status = format!(
+                    "后台加载超过 {} 秒无任何进度消息，已释放加载状态；可重新打开模型",
+                    timeout.as_secs()
+                );
+                self.log(self.status.clone());
+            } else if processed == 0 {
+                self.status = match &self.loading_progress {
+                    Some(label) => format!("{label}（已用 {:.1}s）", elapsed.as_secs_f32()),
+                    None => format!("后台渐进加载中… {:.1}s", elapsed.as_secs_f32()),
+                };
+            }
+        }
+        let delay = if processed > 0 { Duration::from_millis(16) } else { Duration::from_millis(50) };
+        ctx.request_repaint_after(delay);
+    }
 
     /// Run a bounded, on-demand clash pass on a background thread using the
     /// selected NwcIO-compatible test type (Hard / Clearance / Duplicates /
@@ -5254,6 +6771,7 @@ impl MyCadApp {
         selected_edge: Option<usize>,
         clash_triangles: &[usize],
         color_override: Option<[f32; 3]>,
+        overlay_colors: Option<&std::collections::HashMap<usize, [f32; 3]>>,
         highlight_model: bool,
     ) -> (Vec<GpuVertex>, Vec<GpuVertex>) {
         let mut triangles = Vec::<GpuVertex>::with_capacity(mesh.indices.len());
@@ -5321,6 +6839,13 @@ impl MyCadApp {
             // Appearance Profiler override (muted: preserves shading, applies to all faces of the model).
             if let Some(tint) = color_override {
                 color = tint.map(Self::srgb_to_linear);
+            }
+            // DFM overlay cloud map (thickness / draft / severity / undercut / tool access):
+            // per-triangle sRGB colour computed by the DFM module from the analysis result.
+            if let Some(overlay) = overlay_colors {
+                if let Some(overlay_color) = overlay.get(&triangle) {
+                    color = overlay_color.map(Self::srgb_to_linear);
+                }
             }
             let highlighted = highlight_model || (selected_model == Some(model_index) && selected_face == Some(face_id))
                 || highlighted_triangles.contains(&triangle);
@@ -5446,13 +6971,29 @@ impl MyCadApp {
     }
 
     fn automatic_part_color(index: usize) -> [f32; 3] {
-        // Golden-angle hue spacing, with bounded saturation and brightness.
-        let h = ((index as f64 * 0.6180339887498949 + 0.57).fract() * 6.0) as f32;
-        let v = [0.88_f32, 0.76, 0.94][index % 3];
-        let c = v * 0.55;
-        let x = c * (1.0 - (h % 2.0 - 1.0).abs());
-        let rgb = match h as u32 { 0 => [c,x,0.0], 1 => [x,c,0.0], 2 => [0.0,c,x], 3 => [0.0,x,c], 4 => [x,0.0,c], _ => [c,0.0,x] };
-        rgb.map(|channel| channel + v - c)
+        // Clear seven-hue palette (red, orange, yellow, green, cyan, blue,
+        // violet) in sRGB. Successive passes through the palette shift the
+        // lightness so neighbouring parts remain easy to tell apart without
+        // washing the base colours out into pastel tones.
+        const PALETTE: [[f32; 3]; 7] = [
+            [0.90, 0.20, 0.18], // 红
+            [0.98, 0.55, 0.10], // 橙
+            [0.98, 0.84, 0.16], // 黄
+            [0.20, 0.72, 0.32], // 绿
+            [0.10, 0.78, 0.82], // 青
+            [0.20, 0.45, 0.92], // 蓝
+            [0.62, 0.30, 0.88], // 紫
+        ];
+        const LIGHTNESS_SHIFT: [f32; 4] = [0.0, 0.18, 0.34, -0.18];
+        let base = PALETTE[index % PALETTE.len()];
+        let shift = LIGHTNESS_SHIFT[(index / PALETTE.len()) % LIGHTNESS_SHIFT.len()];
+        base.map(|channel| {
+            if shift >= 0.0 {
+                channel + (1.0 - channel) * shift
+            } else {
+                channel * (1.0 + shift)
+            }
+        })
     }
 
     fn append_feature_edge_highlights(
@@ -5598,6 +7139,11 @@ impl MyCadApp {
                     } else {
                         (self.display_mode == DisplayMode::FreeShaded)
                             .then(|| Self::automatic_part_color(model_index))
+                    },
+                    if self.ai.color_overlay {
+                        self.ai.triangle_colors.get(&model_index).or_else(|| self.dfm.triangle_colors.get(&model_index))
+                    } else {
+                        self.dfm.triangle_colors.get(&model_index)
                     },
                     self.tree_highlight_models.contains(&model_index) || self.feature_highlight_models.contains(&model_index),
                 )
@@ -6377,8 +7923,14 @@ fn apply_cad_theme(ctx: &egui::Context, theme: usize) {
 /// Every ribbon page must be composed from these groups. Mixing bare sliders or
 /// checkboxes directly into the page-level `ui.horizontal` lets their intrinsic
 /// width push the following buttons far to the right in the ribbon.
-const RIBBON_GROUP_H: f32 = 76.0;
-const RIBBON_BUTTON_SIZE: [f32; 2] = [72.0, 49.0];
+const RIBBON_GROUP_H: f32 = 78.0;
+const RIBBON_BUTTON_H: f32 = 60.0;
+
+/// Width of one ribbon button: sized to its caption (2–8 CJK glyphs) with tight
+/// padding so a whole page fits on screen without horizontal scrolling.
+fn ribbon_button_width(caption: &str) -> f32 {
+    (caption.chars().count() as f32 * 11.5 + 18.0).clamp(54.0, 104.0)
+}
 
 /// Which part of a ribbon group is being rendered: the always-visible button
 /// row, or the overflow dropdown that opens from the group caption.
@@ -6409,7 +7961,7 @@ fn ribbon_group_impl(
     ui.allocate_ui(egui::Vec2::new(0.0, RIBBON_GROUP_H), |ui| {
         ui.set_min_height(RIBBON_GROUP_H);
         ui.set_min_width(0.0);
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
         ui.vertical(|ui| {
             add(ui, RibbonSection::Main);
             // Caption row: pinned to the bottom. Groups with overflow commands
@@ -6431,150 +7983,649 @@ fn ribbon_group_impl(
     });
 }
 
-/// A compact feature-ribbon group. The item count determines the column count;
-/// the grid is row-major and can never exceed three rows.
-fn ribbon_compact_group(
-    ui: &mut egui::Ui,
-    title: &str,
-    items: &[(String, String)],
-    mut on_click: impl FnMut(usize),
-) {
-    if items.is_empty() { return; }
-    let columns = items.len().div_ceil(3).max(1);
-    ui.vertical(|ui| {
-        ui.label(egui::RichText::new(title).size(10.5).weak());
-        egui::Grid::new(("feature_ribbon_grid", title))
-            .num_columns(columns)
-            .spacing(Vec2::new(4.0, 3.0))
-            .show(ui, |ui| {
-                for (index, (label, tip)) in items.iter().enumerate() {
-                    let response = ui.add_sized(
-                        [108.0, 25.0],
-                        egui::Button::new(egui::RichText::new(label).size(11.0)),
-                    ).on_hover_text(tip);
-                    if response.clicked() { on_click(index); }
-                    if (index + 1) % columns == 0 { ui.end_row(); }
-                }
-            });
-    });
-}
-
-/// A compact ribbon entry: one icon and a short group caption stay visible;
-/// the complete command list is opened on demand in a bounded popup.
+/// A ribbon group entry rendered as a large button (same style as the 文件/视图
+/// pages) whose command list opens in a bounded popup.
 fn ribbon_popup_group(
     ui: &mut egui::Ui,
     title: &str,
     icon: &str,
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    ui.menu_button(
-        egui::RichText::new(format!("{icon}\n{title}")).size(11.0),
-        |ui| {
-            ui.set_min_width(224.0);
-            ui.set_max_width(280.0);
-            egui::ScrollArea::vertical()
-                .max_height(420.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| add(ui));
-        },
-    );
+    ribbon_popup_button(ui, icon, title, title, add);
 }
 
 /// A flat ribbon button: transparent background, subtle hover/press feedback,
 /// and a large icon line above a small caption line (icon\ntext). Single-line
-/// labels render as one centred text. The size is uniform (SolidCraft metric).
+/// labels render as one centred text.
 fn ribbon_button(ui: &mut egui::Ui, label: &str, tip: &str) -> bool {
-    let size = RIBBON_BUTTON_SIZE;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size[0], size[1]), egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact(&response);
-        if response.is_pointer_button_down_on() {
-            ui.painter().rect_filled(rect, 4.0, visuals.bg_fill);
-        } else if response.hovered() {
-            ui.painter().rect_filled(rect, 4.0, visuals.weak_bg_fill);
-        }
-        let (icon, text) = match label.split_once('\n') {
-            Some((icon, text)) => (icon, text),
-            None => ("", label),
+    ribbon_button_state(ui, label, tip, true)
+}
+
+/// Paint the shared ribbon face: one monochrome vector icon per caption (fixed
+/// 22 px box, 1.7 px stroke — identical on every page: 文件/视图/拓扑识别/
+/// 加工识别/工程图/帮助), plus the caption below. `icon` is only used to carry
+/// the leading `✓` active marker; the glyph itself is chosen by caption so no
+/// page falls back to differently-sized emoji glyphs.
+fn paint_ribbon_face(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, label: &str, enabled: bool) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let visuals = ui.style().interact(&response);
+    if response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(rect, 4.0, visuals.bg_fill);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 4.0, visuals.weak_bg_fill);
+    }
+    let (icon, text) = match label.split_once('\n') {
+        Some((icon, text)) => (icon, text),
+        None => ("", label),
+    };
+    let text_color = if enabled { visuals.text_color() } else { ui.visuals().weak_text_color() };
+    if !icon.is_empty() {
+        let center = egui::pos2(rect.center().x, rect.top() + 22.0);
+        let p = ui.painter();
+        let active = icon.starts_with('✓');
+        let ink = if active { ui.visuals().selection.stroke.color } else { text_color };
+        let s = 1.1_f32;
+        let stroke = egui::Stroke::new(1.7, ink);
+        if active { p.rect_filled(rect, 4.0, ui.visuals().selection.bg_fill.gamma_multiply(0.35)); }
+        let q = |x: f32, y: f32| center + Vec2::new(x * s, y * s);
+        let line = |a: (f32, f32), b: (f32, f32)| { p.line_segment([q(a.0, a.1), q(b.0, b.1)], stroke); };
+        let poly = |pts: &[(f32, f32)]| {
+            for w in pts.windows(2) { p.line_segment([q(w[0].0, w[0].1), q(w[1].0, w[1].1)], stroke); }
         };
-        let text_color = visuals.text_color();
-        if !icon.is_empty() {
-            let center = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.36);
-            let p = ui.painter();
-            let active = icon.starts_with('✓');
-            let ink = if active { ui.visuals().selection.stroke.color } else { text_color };
-            let stroke = egui::Stroke::new(1.5, ink);
-            let q = |x: f32, y: f32| center + Vec2::new(x, y);
-            if active { p.rect_filled(rect, 4.0, ui.visuals().selection.bg_fill.gamma_multiply(0.35)); }
-            match text {
-                "平滑着色" | "自由着色" => {
-                    p.circle_filled(center, 9.0, ink.gamma_multiply(0.65));
-                    p.circle_stroke(center, 9.0, stroke);
-                    if text == "自由着色" { p.circle_filled(q(-3.0,-3.0), 3.0, Color32::from_rgb(91, 185, 221)); }
-                }
-                "带边着色" | "线框" | "等轴测" | "正交" | "透视" => {
-                    let points = [q(0.,-10.),q(9.,-5.),q(9.,5.),q(0.,10.),q(-9.,5.),q(-9.,-5.)];
-                    if text == "带边着色" { p.add(egui::Shape::convex_polygon(points.to_vec(), ink.gamma_multiply(0.25), stroke)); }
-                    for i in 0..6 { p.line_segment([points[i], points[(i+1)%6]], stroke); }
-                    for i in [1,3,5] { p.line_segment([center,points[i]], stroke); }
-                }
-                "网格" => {
-                    for offset in [-6.0_f32, 0.0, 6.0] {
-                        p.line_segment([q(-10.0, offset * 0.5 - 4.0), q(10.0, offset * 0.5 + 5.0)], stroke);
-                        p.line_segment([q(offset, -9.0), q(offset, 9.0)], stroke);
-                    }
-                }
-                "剖切" => {
-                    let corners = [q(-9.,-8.), q(6.,-8.), q(9.,-5.), q(9.,8.), q(-6.,8.), q(-9.,5.)];
-                    for i in 0..6 { p.line_segment([corners[i], corners[(i+1)%6]], stroke); }
-                    p.line_segment([q(-11.,2.), q(10.,-3.)], egui::Stroke::new(2.0, ink));
-                    p.circle_filled(q(-11.,2.), 2.0, ink);
-                    p.circle_filled(q(10.,-3.), 2.0, ink);
-                }
-                "爆炸" => {
-                    for (x,y) in [(-7.,-5.), (4.,-7.), (-4.,5.)] {
-                        let r = egui::Rect::from_min_size(q(x,y), Vec2::splat(6.0));
-                        p.rect_stroke(r, 1.0, stroke, egui::StrokeKind::Middle);
-                    }
-                    p.line_segment([q(1.,1.),q(9.,7.)], stroke);
-                    p.line_segment([q(9.,7.),q(5.,6.)], stroke);
-                    p.line_segment([q(9.,7.),q(7.,3.)], stroke);
-                }
-                "打开" | "导入" => {
-                    p.line_segment([q(-10.,-6.),q(-3.,-6.)],stroke);
-                    p.line_segment([q(-3.,-6.),q(0.,-3.)],stroke);
-                    for (a,b) in [(q(0.,-3.),q(10.,-3.)),(q(10.,-3.),q(8.,8.)),(q(8.,8.),q(-10.,8.)),(q(-10.,8.),q(-10.,-6.))] { p.line_segment([a,b],stroke); }
-                    if text == "导入" { p.line_segment([q(0.,-10.),q(0.,4.)],stroke); p.line_segment([q(-4.,0.),q(0.,4.)],stroke); p.line_segment([q(4.,0.),q(0.,4.)],stroke); }
-                }
-                "保存" | "另存为" => {
-                    for (a,b) in [(q(-8.,-9.),q(5.,-9.)),(q(5.,-9.),q(9.,-5.)),(q(9.,-5.),q(9.,9.)),(q(9.,9.),q(-8.,9.)),(q(-8.,9.),q(-8.,-9.)),(q(-5.,3.),q(6.,3.)),(q(-5.,3.),q(-5.,9.)),(q(6.,3.),q(6.,9.))] { p.line_segment([a,b],stroke); }
-                }
-                _ => { p.text(center, egui::Align2::CENTER_CENTER, match text { "帮助" => "?", "关于" => "i", "运行日志" => "≡", _ => icon }, egui::FontId::proportional(20.0), ink); }
+        let rect_s = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            p.rect_stroke(egui::Rect::from_min_max(q(x0, y0), q(x1, y1)), 1.5, stroke, egui::StrokeKind::Middle);
+        };
+        let circle = |x: f32, y: f32, r: f32| { p.circle_stroke(q(x, y), r * s, stroke); };
+        let arc = |cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: usize| {
+            let mut prev = q(cx + r * a0.cos(), cy + r * a0.sin());
+            for i in 1..=n {
+                let a = a0 + (a1 - a0) * i as f32 / n as f32;
+                let cur = q(cx + r * a.cos(), cy + r * a.sin());
+                p.line_segment([prev, cur], stroke);
+                prev = cur;
             }
-            if !text.is_empty() {
-                ui.painter().text(
-                    egui::pos2(rect.center().x, rect.bottom() - 11.0),
-                    egui::Align2::CENTER_CENTER, text,
-                    egui::FontId::proportional(11.0), text_color,
-                );
+        };
+        let head = |x: f32, y: f32, dx: f32, dy: f32| {
+            let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+            let (ux, uy) = (dx / len, dy / len);
+            let bx = x - ux * 3.4;
+            let by = y - uy * 3.4;
+            p.line_segment([q(x, y), q(bx - uy * 2.6, by + ux * 2.6)], stroke);
+            p.line_segment([q(x, y), q(bx + uy * 2.6, by - ux * 2.6)], stroke);
+        };
+        let arrow = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            line((x0, y0), (x1, y1));
+            head(x1, y1, x1 - x0, y1 - y0);
+        };
+        let arc_arrow = |cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: usize| {
+            arc(cx, cy, r, a0, a1, n);
+            let dir = if a1 >= a0 { 1.0 } else { -1.0 };
+            head(cx + r * a1.cos(), cy + r * a1.sin(), -a1.sin() * dir, a1.cos() * dir);
+        };
+        let cube = |fill: f32| {
+            let pts = [q(0., -10.), q(9., -5.), q(9., 5.), q(0., 10.), q(-9., 5.), q(-9., -5.)];
+            if fill > 0.0 { p.add(egui::Shape::convex_polygon(pts.to_vec(), ink.gamma_multiply(fill), stroke)); }
+            for i in 0..6 { p.line_segment([pts[i], pts[(i + 1) % 6]], stroke); }
+            for i in [1, 3, 5] { p.line_segment([center, pts[i]], stroke); }
+        };
+        match text {
+            // 文件
+            "打开" => {
+                poly(&[(-10., -5.), (-4., -5.), (-1., -2.), (10., -2.), (10., 8.), (-10., 8.), (-10., -5.)]);
             }
-        } else {
+            "导入" => {
+                poly(&[(-10., -5.), (-4., -5.), (-1., -2.), (10., -2.), (10., 8.), (-10., 8.), (-10., -5.)]);
+                arrow(0., -8., 0., 4.);
+            }
+            "保存" => {
+                poly(&[(-8., -9.), (5., -9.), (9., -5.), (9., 9.), (-8., 9.), (-8., -9.)]);
+                line((-5., -9.), (-5., -5.)); line((-5., -5.), (3., -5.)); line((3., -5.), (3., -9.));
+                line((-4., 3.), (5., 3.)); line((-4., 3.), (-4., 9.)); line((5., 3.), (5., 9.));
+            }
+            "另存为" => {
+                poly(&[(-10., -9.), (-1., -9.), (3., -5.), (3., 9.), (-10., 9.), (-10., -9.)]);
+                line((-6., 3.), (0., 3.)); line((-6., 3.), (-6., 9.)); line((0., 3.), (0., 9.));
+                arrow(6., 0., 4., 7.);
+            }
+            // 视图
+            "正交" => {
+                rect_s(-9., -8., 9., 8.);
+                line((-9., 0.), (9., 0.)); line((0., -8.), (0., 8.));
+            }
+            "透视" => {
+                poly(&[(-10., -7.), (10., -7.), (6., 7.), (-6., 7.), (-10., -7.)]);
+                line((-9., 0.), (9., 0.)); line((0., -7.), (0., 7.));
+            }
+            "等轴测" => cube(0.0),
+            "网格" => {
+                for offset in [-6.0_f32, 0.0, 6.0] {
+                    line((-10., offset * 0.5 - 4.), (10., offset * 0.5 + 5.));
+                    line((offset, -9.), (offset, 9.));
+                }
+            }
+            "平滑着色" => {
+                p.circle_filled(center, 9.0 * s, ink.gamma_multiply(0.55));
+                circle(0., 0., 9.0);
+            }
+            "自由着色" => {
+                p.circle_filled(center, 9.0 * s, ink.gamma_multiply(0.45));
+                circle(0., 0., 9.0);
+                p.circle_filled(q(-3.0, -3.0), 3.0 * s, Color32::from_rgb(91, 185, 221));
+            }
+            "带边着色" => cube(0.25),
+            "线框" => cube(0.0),
+            "剖切" => {
+                let corners = [q(-9., -8.), q(6., -8.), q(9., -5.), q(9., 8.), q(-6., 8.), q(-9., 5.)];
+                for i in 0..6 { p.line_segment([corners[i], corners[(i + 1) % 6]], stroke); }
+                p.line_segment([q(-11., 2.), q(10., -3.)], egui::Stroke::new(2.2, ink));
+                p.circle_filled(q(-11., 2.), 2.0 * s, ink);
+                p.circle_filled(q(10., -3.), 2.0 * s, ink);
+            }
+            "爆炸" => {
+                for (x, y) in [(-7., -5.), (4., -7.), (-4., 5.)] {
+                    let r = egui::Rect::from_min_size(q(x, y), Vec2::splat(6.0 * s));
+                    p.rect_stroke(r, 1.0, stroke, egui::StrokeKind::Middle);
+                }
+                line((1., 1.), (9., 7.)); line((9., 7.), (5., 6.)); line((9., 7.), (7., 3.));
+            }
+            "清除高亮" => {
+                circle(0., 0., 8.0);
+                line((-5.7, 5.7), (5.7, -5.7));
+            }
+            // DFM 分析
+            "开始分析" => {
+                let pts = [q(-5., -7.), q(7., 0.), q(-5., 7.)];
+                p.add(egui::Shape::convex_polygon(pts.to_vec(), ink.gamma_multiply(0.25), stroke));
+                poly(&[(-5., -7.), (7., 0.), (-5., 7.), (-5., -7.)]);
+            }
+            "分析报告" => {
+                poly(&[(-7., -9.), (3., -9.), (7., -5.), (7., 9.), (-7., 9.), (-7., -9.)]);
+                line((3., -9.), (3., -5.)); line((3., -5.), (7., -5.));
+                line((-4., -2.), (4., -2.)); line((-4., 2.), (4., 2.)); line((-4., 6.), (1., 6.));
+            }
+            "恢复内置" => {
+                arc_arrow(0., 0., 8.5, -2.2, 4.2, 20);
+                rect_s(-3., -3., 3., 3.);
+            }
+            "规则管理" => {
+                circle(0., 0., 4.2);
+                for i in 0..8 {
+                    let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                    line((5.6 * a.cos(), 5.6 * a.sin()), (9.0 * a.cos(), 9.0 * a.sin()));
+                }
+            }
+            // DFM 三维着色
+            "严重等级" => {
+                circle(0., 0., 8.5);
+                line((0., -4.5), (0., 1.));
+                p.circle_filled(q(0., 5.), 1.4 * s, ink);
+            }
+            "壁厚" => {
+                line((-8., -5.), (8., -5.)); line((-8., 5.), (8., 5.));
+                line((0., -5.), (0., 5.));
+                head(0., -5., 0., -1.); head(0., 5., 0., 1.);
+            }
+            "拔模角" => {
+                line((-8., 6.), (8., 6.));
+                line((-8., 6.), (6., -6.));
+                arc(-8., 6., 7.5, -0.71, 0., 8);
+            }
+            "倒扣区" => {
+                line((-9., -3.), (9., -3.));
+                poly(&[(-5., -3.), (-5., 2.), (5., 2.), (5., -3.)]);
+                line((0., 2.), (0., 8.)); head(0., 8., 0., 1.);
+            }
+            "可达性" => {
+                poly(&[(-7., -8.), (-7., 6.), (7., 6.), (7., -8.)]);
+                line((0., -10.), (0., 2.)); head(0., 2., 0., 1.);
+            }
+            "无着色" => cube(0.0),
+            // DFM 制造工艺
+            "加工" => {
+                line((-2.5, -10.), (-2.5, 0.)); line((2.5, -10.), (2.5, 0.));
+                poly(&[(-2.5, 0.), (0., 5.), (2.5, 0.)]);
+                poly(&[(-9., 5.), (9., 5.), (9., 9.), (-9., 9.), (-9., 5.)]);
+            }
+            "注塑" => {
+                poly(&[(-9., -5.), (-3., -5.), (-3., 6.), (-9., 6.), (-9., -5.)]);
+                poly(&[(3., -5.), (9., -5.), (9., 6.), (3., 6.), (3., -5.)]);
+                arrow(0., -10., 0., 3.);
+            }
+            "钣金" => {
+                poly(&[(-8., -8.), (-4.5, -8.), (-4.5, 5.), (8., 5.), (8., 8.), (-8., 8.), (-8., -8.)]);
+            }
+            "增材制造" => {
+                poly(&[(-3., -10.), (3., -10.), (0., -5.), (-3., -10.)]);
+                line((-8., 0.), (8., 0.)); line((-8., 4.), (8., 4.)); line((-8., 8.), (8., 8.));
+            }
+            "熔模" => {
+                poly(&[(-4.5, -1.), (0., -9.), (4.5, -1.)]);
+                arc(0., -1., 4.5, 0., std::f32::consts::PI, 12);
+                poly(&[(-8., 5.), (-3., 5.), (-3., 8.), (3., 8.), (3., 5.), (8., 5.), (8., 9.), (-8., 9.), (-8., 5.)]);
+            }
+            "导出报告" => {
+                poly(&[(-7., -9.), (3., -9.), (7., -5.), (7., 9.), (-7., 9.), (-7., -9.)]);
+                line((3., -9.), (3., -5.)); line((3., -5.), (7., -5.));
+                arrow(0., 6., 0., -4.);
+            }
+            // 拓扑识别 / 加工识别 / AAG-rs AI 引擎
+            // AI 评估预测
+            "开始评估" => {
+                rect_s(-8., -8., 8., 8.);
+                for x in [-4.0_f32, 0.0, 4.0] {
+                    line((x, -8.), (x, -11.)); line((x, 8.), (x, 11.));
+                    line((-8., x), (-11., x)); line((8., x), (11., x));
+                }
+                let pts = [q(-3., -4.5), q(4.5, 0.), q(-3., 4.5)];
+                p.add(egui::Shape::convex_polygon(pts.to_vec(), ink.gamma_multiply(0.25), stroke));
+                poly(&[(-3., -4.5), (4.5, 0.), (-3., 4.5), (-3., -4.5)]);
+            }
+            "评估设置" => {
+                for (y, knob) in [(-6.0_f32, -3.0_f32), (0.0, 4.0), (6.0, -1.0)] {
+                    line((-10., y), (10., y));
+                    p.circle_filled(q(knob, y), 2.6 * s, ui.visuals().panel_fill);
+                    circle(knob, y, 2.6);
+                }
+            }
+            "工艺推荐" => {
+                for (i, h) in [0.35_f32, 0.65, 1.0].iter().enumerate() {
+                    let x = -8.0 + i as f32 * 6.5;
+                    let top = 8.0 - 15.0 * h;
+                    rect_s(x, top, x + 4.2, 8.);
+                }
+                poly(&[(-9., -7.), (-6.5, -9.5), (-4., -7.)]);
+            }
+            "面级工艺" => {
+                poly(&[(-9., -7.), (9., -7.), (9., 7.), (-9., 7.), (-9., -7.)]);
+                line((-9., -7.), (1., 1.)); line((9., -7.), (1., 1.));
+                line((1., 1.), (1., 7.));
+                p.circle_filled(q(1.0, 1.0), 2.0 * s, ink);
+            }
+            "工艺着色" => {
+                cube(0.30);
+                p.circle_filled(q(-10.0, 9.0), 2.2 * s, ink);
+                p.circle_filled(q(-5.5, 10.5), 2.2 * s, ink.gamma_multiply(0.55));
+                p.circle_filled(q(10.0, 9.0), 2.2 * s, ink.gamma_multiply(0.35));
+            }
+            "折弯评估" => {
+                poly(&[(-9., 8.), (-9., 1.), (8., 1.), (8., -4.)]);
+                poly(&[(-9., 1.), (-2., -3.), (8., 1.)]);
+                arc(-2.0, 1.0, 5.0, 0.65, 2.2, 10);
+            }
+            "碰撞预测" => {
+                poly(&[(-9., -2.), (-2., -8.)]);
+                poly(&[(2., -8.), (9., -2.)]);
+                line((-2., -8.), (2., -8.));
+                circle(0., 4., 5.5);
+                line((0., 1.5), (0., 4.5));
+                p.circle_filled(q(0.0, 6.8), 0.9 * s, ink);
+            }
+            "展开评估" => {
+                poly(&[(-9., -6.), (0., -6.), (0., 4.), (-9., 4.), (-9., -6.)]);
+                poly(&[(0., -6.), (9., 1.), (9., -2.)]);
+                arc_arrow(0.0, 4.0, 4.5, 0.2, 1.3, 8);
+            }
+            "CNC时间" => {
+                circle(0., 0., 9.0);
+                line((0., 0.), (0., -5.5)); line((0., 0.), (4.0, 2.2));
+                p.circle_filled(center, 1.4 * s, ink);
+            }
+            "增材时间" => {
+                for (i, y) in [5.0_f32, 0.5, -4.0].iter().enumerate() {
+                    let w = 7.0 - i as f32 * 1.6;
+                    line((-w, *y), (w, *y));
+                }
+                circle(5.5, 6.0, 4.5);
+                line((5.5, 6.0), (5.5, 3.5)); line((5.5, 6.0), (7.5, 7.0));
+            }
+            "残余应力" => {
+                rect_s(-9., -8., 9., 8.);
+                let mut prev = q(-7.0, 0.0);
+                for i in 1..=14 {
+                    let x = -7.0 + i as f32 * 1.0;
+                    let y = (x * 0.9).sin() * 3.2;
+                    let cur = q(x, y);
+                    p.line_segment([prev, cur], stroke);
+                    prev = cur;
+                }
+                arrow(-7., -6., -7., -2.5); arrow(7., 6., 7., 2.5);
+            }
+            "铺粉风险" => {
+                line((-9., 5.), (9., 5.));
+                poly(&[(-6., 5.), (-6., 1.), (6., 1.), (6., 5.)]);
+                arrow(0., 0., 0., 6.);
+                line((-9., -4.), (9., -4.));
+                for x in [-6.0_f32, -2.0, 2.0, 6.0] { p.circle_filled(q(x, -6.5), 1.3 * s, ink.gamma_multiply(0.6)); }
+            }
+            "评估结果" => {
+                poly(&[(-7., -9.), (7., -9.), (7., 9.), (-7., 9.), (-7., -9.)]);
+                line((-4., 1.), (-1., 4.)); line((-1., 4.), (4., -2.));
+                line((-4., -4.), (4., -4.));
+            }
+            "结果对比" => {
+                rect_s(-10., -8., -1., 8.);
+                rect_s(1., -8., 10., 8.);
+                line((0., -6.), (0., 6.));
+                line((-8., -3.), (-3., -3.)); line((-8., 1.), (-3., 1.));
+                line((3., -4.), (8., -4.)); line((3., 0.), (8., 0.)); line((3., 4.), (8., 4.));
+            }
+            "识别 B-Rep" | "识别中…" | "识别加工特征" | "AAG 识别" | "AAG 识别中…" | "AAG 结果" | "AI 类别" => {
+                circle(-1., -1., 6.5);
+                line((4., 4.), (9., 9.));
+                rect_s(-3.5, -3.5, 1.5, 1.5);
+            }
+            "实体与结构" => cube(0.0),
+            "曲面类型" => {
+                poly(&[(-10., 3.), (-5., -4.), (0., 0.), (5., -5.), (10., 1.)]);
+                poly(&[(-10., 8.), (-5., 1.), (0., 5.), (5., 0.), (10., 6.)]);
+            }
+            "曲线类型" => {
+                poly(&[(-10., 5.), (-6., -4.), (-1., 2.), (4., -5.), (10., 4.)]);
+            }
+            "边界与轮廓" => {
+                poly(&[(-9., -4.), (-4., -8.), (6., -8.), (9., -3.), (9., 5.), (2., 8.), (-6., 8.), (-9., 3.), (-9., -4.)]);
+                rect_s(-3., -2., 3., 3.);
+            }
+            "面邻接与二面角" => {
+                line((0., 0.), (9., -6.)); line((0., 0.), (9., 6.)); line((0., 0.), (-9., 0.));
+                arc(0., 0., 6.0, -0.588, 0.588, 8);
+            }
+            "几何关系" => {
+                line((-8., -6.), (8., -6.)); line((-8., 6.), (8., 6.));
+                line((0., -6.), (0., 6.)); head(0., 6., 0., 1.); head(0., -6., 0., -1.);
+            }
+            "过渡特征" => {
+                poly(&[(-9., 9.), (-9., -1.)]);
+                arc(-2., -1., 7.0, std::f32::consts::PI, 1.5 * std::f32::consts::PI, 10);
+                poly(&[(-2., -8.), (9., -8.)]);
+            }
+            "孔类" => {
+                circle(0., 0., 6.0);
+                line((-10., 0.), (10., 0.)); line((0., -10.), (0., 10.));
+            }
+            "轴类" => {
+                rect_s(-9., -4., 9., 4.);
+                line((-10., 0.), (10., 0.));
+            }
+            "槽类" => {
+                line((-6., -4.), (6., -4.)); line((-6., 4.), (6., 4.));
+                arc(-6., 0., 4.0, 1.5708, 4.7124, 8);
+                arc(6., 0., 4.0, -1.5708, 1.5708, 8);
+            }
+            "型腔类" => {
+                rect_s(-9., -7., 9., 7.);
+                rect_s(-5., -3., 5., 3.);
+            }
+            "凸台/台阶" => {
+                poly(&[(-9., 8.), (-9., 1.), (-3., 1.), (-3., -4.), (3., -4.), (3., -8.), (9., -8.)]);
+                line((-9., 8.), (9., 8.));
+            }
+            "倒角/圆角" => {
+                poly(&[(-4., 8.), (-4., -2.)]);
+                arc(2., -2., 6.0, std::f32::consts::PI, 1.5 * std::f32::consts::PI, 10);
+                poly(&[(2., -8.), (8., -8.), (8., 8.), (-4., 8.)]);
+            }
+            "阵列/重复" => {
+                for (x, y) in [(-5., -5.), (5., -5.), (-5., 5.), (5., 5.)] {
+                    p.circle_stroke(q(x, y), 2.6 * s, stroke);
+                }
+            }
+            "薄壁/其他" => {
+                poly(&[(-8., 6.), (-8., -6.), (8., -6.), (8., -3.), (-5., -3.), (-5., 3.), (8., 3.), (8., 6.), (-8., 6.)]);
+            }
+            // 工程图
+            "新建" => {
+                poly(&[(-7., -9.), (3., -9.), (7., -5.), (7., 9.), (-7., 9.), (-7., -9.)]);
+                line((0., -4.), (0., 4.)); line((-4., 0.), (4., 0.));
+            }
+            "重置" => arc_arrow(0., 0., 8.0, -2.0, 4.1, 18),
+            "撤销" => arc_arrow(0., 0., 8.0, 0.6, 3.6, 14),
+            "重做" => arc_arrow(0., 0., 8.0, 2.54, -0.46, 14),
+            "自动出图" => {
+                rect_s(-9., -8., 9., 8.);
+                p.rect_filled(egui::Rect::from_min_max(q(-4., -3.5), q(4., 3.5)), 1.5, ink);
+            }
+            "基本视图" => {
+                rect_s(-9., -8., 9., 8.);
+                rect_s(-5., -4., 5., 4.);
+            }
+            "投影视图" => {
+                rect_s(-10., -7., -4., 7.);
+                rect_s(2., -4., 9., 4.);
+                arrow(-3., 0., 4.5, 0.);
+            }
+            "自动标注" => {
+                line((-8., -2.), (-8., 8.)); line((8., -2.), (8., 8.));
+                line((-8., 3.), (8., 3.));
+                head(-8., 3., -1., 0.); head(8., 3., 1., 0.);
+            }
+            "手动标注" => {
+                poly(&[(-9., 9.), (-6., 2.), (4., -8.), (8., -4.), (-2., 6.), (-9., 9.)]);
+                line((-6., 2.), (-2., 6.));
+            }
+            "视图属性" => {
+                line((-9., -6.), (9., -6.)); line((-9., 0.), (9., 0.)); line((-9., 6.), (9., 6.));
+                p.circle_filled(q(-3., -6.), 2.4 * s, ink);
+                p.circle_filled(q(4., 0.), 2.4 * s, ink);
+                p.circle_filled(q(-1., 6.), 2.4 * s, ink);
+            }
+            "视图对齐" => {
+                line((-9., -10.), (-9., 10.));
+                rect_s(-6., -8., 3., -2.);
+                rect_s(-6., 2., 8., 8.);
+            }
+            "导出当前" => {
+                poly(&[(-8., 3.), (-8., 8.), (8., 8.), (8., 3.)]);
+                arrow(0., -9., 0., 10.);
+            }
+            "批量导出" => {
+                poly(&[(-9., 4.), (-9., 8.), (9., 8.), (9., 4.)]);
+                arrow(-4.5, -8., 0., 8.);
+                arrow(4.5, -8., 0., 8.);
+            }
+            "导出格式" => {
+                line((-9., -7.), (3., -7.)); line((-9., -1.), (3., -1.)); line((-9., 5.), (3., 5.));
+                arrow(7., -7., 0., 12.);
+            }
+            "出图样式" => {
+                for i in 0..8 {
+                    let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                    line((6.2 * a.cos(), 6.2 * a.sin()), (9.2 * a.cos(), 9.2 * a.sin()));
+                }
+                circle(0., 0., 4.8);
+            }
+            // 帮助
+            "帮助" => { p.text(center, egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(20.0), ink); }
+            "关于" => {
+                circle(0., 0., 8.5);
+                p.text(center + Vec2::new(0.0, 0.5), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(17.0), ink);
+            }
+            "运行日志" => {
+                for y in [-6.0_f32, 0.0, 6.0] {
+                    p.circle_filled(q(-7., y), 1.3 * s, ink);
+                    line((-3., y), (9., y));
+                }
+            }
+            _ => {
+                p.text(center, egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(20.0), ink);
+            }
+        }
+        if !text.is_empty() {
             ui.painter().text(
-                rect.center(), egui::Align2::CENTER_CENTER, text,
-                egui::FontId::proportional(12.5), text_color,
+                egui::pos2(rect.center().x, rect.bottom() - 10.5),
+                egui::Align2::CENTER_CENTER, text,
+                egui::FontId::proportional(11.0), text_color,
             );
         }
+    } else {
+        ui.painter().text(
+            rect.center(), egui::Align2::CENTER_CENTER, text,
+            egui::FontId::proportional(12.5), text_color,
+        );
     }
-    response.on_hover_text(tip).clicked()
+}
+
+fn ribbon_button_state(ui: &mut egui::Ui, label: &str, tip: &str, enabled: bool) -> bool {
+    let caption = label.split_once('\n').map_or(label, |(_, text)| text);
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ribbon_button_width(caption), RIBBON_BUTTON_H),
+        sense,
+    );
+    paint_ribbon_face(ui, rect, &response, label, enabled);
+    let response = response.on_hover_text(tip);
+    if enabled { response.clicked() } else { false }
+}
+
+/// Large ribbon button with a popup menu, using the same face metric as
+/// `ribbon_button` (icon above caption).
+fn ribbon_popup_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    caption: &str,
+    tip: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let label = format!("{icon}\n{caption}");
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ribbon_button_width(caption), RIBBON_BUTTON_H),
+        egui::Sense::click(),
+    );
+    paint_ribbon_face(ui, rect, &response, &label, true);
+    let response = response.on_hover_text(tip);
+    egui::Popup::menu(&response).show(|ui| {
+        ui.set_min_width(224.0);
+        ui.set_max_width(280.0);
+        egui::ScrollArea::vertical()
+            .max_height(420.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| add(ui));
+    });
+}
+
+/// Apply a drafting-style preset (line widths, text height, projection angle).
+/// This only presets Drafton options; standards conformity must be verified separately.
+/// Derive the associated projection view direction from a base view and a
+/// paper-space drag side. First-angle placement mirrors the viewing direction;
+/// third-angle uses the drag direction directly.
+fn associated_projection_kind(
+    base: &drawing_workspace::ViewObject,
+    side: drawing_workspace::ProjectionSide,
+    first_angle: bool,
+) -> (ProjectionView, Option<([f64; 3], [f64; 3])>) {
+    let (x_axis, y_axis) = base.basis();
+    let dir = side.vector();
+    let rotation = (-base.rotation_deg).to_radians();
+    let (sin, cos) = rotation.sin_cos();
+    let lx = dir[0] * cos - dir[1] * sin;
+    let ly = dir[0] * sin + dir[1] * cos;
+    let mut toward = [
+        x_axis[0] * lx + y_axis[0] * ly,
+        x_axis[1] * lx + y_axis[1] * ly,
+        x_axis[2] * lx + y_axis[2] * ly,
+    ];
+    if first_angle { toward = toward.map(|value| -value); }
+    let length = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
+    if !length.is_finite() || length <= 1e-9 { return (ProjectionView::Custom, None); }
+    toward = toward.map(|value| value / length);
+    for kind in ProjectionView::SIX {
+        let (target, _) = kind.camera();
+        if target[0] * toward[0] + target[1] * toward[1] + target[2] * toward[2] > 0.999 {
+            return (kind, None);
+        }
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let up = if dot(y_axis, toward).abs() > 0.9 { x_axis } else { y_axis };
+    (ProjectionView::Custom, Some((toward, up)))
+}
+
+fn apply_drawing_preset(options: &mut SheetOptions, preset: usize) {
+    match preset {
+        0 => {
+            options.first_angle = true;
+            options.outline_mm = 0.5;
+            options.thin_mm = 0.25;
+            options.annotation_text_mm = 3.5;
+            options.annotation_stroke_mm = 0.25;
+            options.hidden_dash_mm = 3.0;
+            options.hidden_gap_mm = 1.5;
+            options.hatch_angle_deg = 45.0;
+            options.hatch_spacing_mm = 3.0;
+            options.style.dimension_decimals = 2;
+            options.style.dimension_trim_zeros = true;
+            options.style.general_tolerance = "GB/T 1804-m".into();
+            options.style.fit_note = "GB/T 1800.2".into();
+            options.style.roughness_ra = 3.2;
+            options.template = "GB/T 企业图框".into();
+        }
+        1 => {
+            options.first_angle = true;
+            options.outline_mm = 0.5;
+            options.thin_mm = 0.25;
+            options.annotation_text_mm = 3.5;
+            options.annotation_stroke_mm = 0.25;
+            options.hidden_dash_mm = 4.0;
+            options.hidden_gap_mm = 2.0;
+            options.hatch_angle_deg = 45.0;
+            options.hatch_spacing_mm = 3.0;
+            options.style.dimension_decimals = 2;
+            options.style.dimension_trim_zeros = true;
+            options.style.general_tolerance = "ISO 2768-m".into();
+            options.style.fit_note = "ISO 286-2".into();
+            options.style.roughness_ra = 3.2;
+            options.template = "ISO 图框".into();
+        }
+        _ => {
+            options.first_angle = false;
+            options.outline_mm = 0.6;
+            options.thin_mm = 0.3;
+            options.annotation_text_mm = 3.0;
+            options.annotation_stroke_mm = 0.3;
+            options.hidden_dash_mm = 3.0;
+            options.hidden_gap_mm = 1.5;
+            options.hatch_angle_deg = 45.0;
+            options.hatch_spacing_mm = 3.0;
+            options.style.dimension_decimals = 2;
+            options.style.dimension_trim_zeros = true;
+            options.style.general_tolerance = "ASME Y14.5-2018".into();
+            options.style.fit_note = String::new();
+            options.style.roughness_ra = 1.6;
+            options.template = "ASME 图框".into();
+        }
+    }
 }
 
 impl eframe::App for MyCadApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Returning from a drawing sheet (including after a batch run) must
+        // rebuild the 3D GPU scene and camera uniform; otherwise the viewport
+        // could be left showing an empty gray canvas.
+        let drawing_active = self.drawing_workspace.active.is_some();
+        if drawing_active {
+            let (undo, redo) = ui.input(|i| {
+                let command = i.modifiers.command || i.modifiers.ctrl;
+                let undo = command && i.key_pressed(egui::Key::Z) && !i.modifiers.shift;
+                let redo = command && (i.key_pressed(egui::Key::Y) || (i.modifiers.shift && i.key_pressed(egui::Key::Z)));
+                (undo, redo)
+            });
+            if undo && self.drawing_workspace.undo() { self.status = "已撤销".into(); }
+            if redo && self.drawing_workspace.redo() { self.status = "已重做".into(); }
+        }
+        if self.was_in_drawing && !drawing_active {
+            self.gpu_dirty_models.fill(true);
+            self.geometry_dirty = true;
+            self.render_dirty = true;
+        }
+        self.was_in_drawing = drawing_active;
         self.poll_step_load(ui.ctx());
         self.poll_feature_recognition(ui.ctx());
+        self.poll_aag_recognition(ui.ctx());
         self.poll_drawing_job(ui.ctx());
         self.poll_sheet(ui.ctx());
         self.poll_batch_sheets(ui.ctx());
+        self.poll_projection_view(ui.ctx());
         self.capture_regression(ui.ctx());
         egui::Panel::top("ribbon").resizable(false).show(ui, |ui| {
             egui::Frame::new()
@@ -6582,7 +8633,7 @@ impl eframe::App for MyCadApp {
                 .inner_margin(egui::Margin { left: 10, right: 10, top: 3, bottom: 0 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (index, label) in ["文件", "视图", "拓扑识别", "加工识别", "出图", "帮助"].iter().enumerate() {
+                        for (index, label) in ["文件", "视图", "拓扑识别", "加工识别", "DFM 分析", "工程图", "AI 评估预测", "帮助"].iter().enumerate() {
                             let selected = self.ribbon_tab == index;
                             let color = if selected { Color32::from_rgb(112, 177, 235) } else { ui.visuals().text_color() };
                             if ui.add_sized([104.0, 29.0],
@@ -6622,6 +8673,7 @@ impl eframe::App for MyCadApp {
                     egui::ScrollArea::horizontal().auto_shrink([false, false])
                         .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                             // Recognition is split into two independent pages:
                             // exact B-Rep topology/geometry and semantic machining features.
                             // Only commands live here; detailed evidence stays in the properties panel.
@@ -6715,21 +8767,22 @@ impl eframe::App for MyCadApp {
                                     ui.separator();
                                 }
                                 2 => {
-                                    // 拓扑识别：按拓扑结构、曲面、曲线、边界、邻接、
-                                    // 几何关系和过渡面分组。每组固定最多三行。
-                                    let control_items = vec![
-                                        (if self.feature_running { "识别中…".to_string() } else { "识别 B-Rep".to_string() },
-                                         "执行精确 B-Rep 拓扑与加工特征联合分析；Mesh-only / Faceted-only 几何跳过。".to_string()),
-                                        ("清除高亮".to_string(), "清除识别产生的全部模型、Face 和 Edge 高亮。".to_string()),
-                                    ];
-                                    ribbon_compact_group(ui, "识别控制", &control_items, |index| {
-                                        match index {
-                                            0 => self.start_feature_recognition(),
-                                            _ => self.clear_feature_highlights(),
-                                        }
+                                    // 拓扑识别：与文件/视图一致的 Ribbon 大按钮风格。
+                                    ribbon_group(ui, "识别控制", |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ribbon_button(
+                                                ui,
+                                                &format!("▣\n{}", if self.feature_running { "识别中…" } else { "识别 B-Rep" }),
+                                                "执行精确 B-Rep 拓扑与加工特征联合分析；Mesh-only / Faceted-only 几何跳过。",
+                                            ) {
+                                                self.start_feature_recognition();
+                                            }
+                                            if ribbon_button(ui, "⌫\n清除高亮", "清除识别产生的全部模型、Face 和 Edge 高亮。") {
+                                                self.clear_feature_highlights();
+                                            }
+                                        });
                                     });
                                     ui.separator();
-
                                     let topology_groups: &[(&str, &[topology_features::TopoGeomFeatureKind])] = &[
                                         ("实体与结构", &[
                                             topology_features::TopoGeomFeatureKind::Vertex,
@@ -6793,156 +8846,352 @@ impl eframe::App for MyCadApp {
                                         ]),
                                     ];
                                     let topology_group_icons = ["◇", "▦", "⌁", "⌑", "⇄", "∥", "◌"];
-                                    for (group_index, (title, kinds)) in topology_groups.iter().enumerate() {
-                                        let items = kinds.iter().map(|kind| {
-                                            let count = self.geometry_topology_results.iter()
-                                                .flat_map(|result| result.topo_features.iter())
-                                                .filter(|feature| feature.kind == *kind).count();
-                                            (format!("{} ({})", kind.label(), count),
-                                             format!("{}：{} 项 B-Rep 拓扑识别结果；点击定位并高亮。", kind.label(), count))
-                                        }).collect::<Vec<_>>();
-                                        ribbon_popup_group(ui, title, topology_group_icons[group_index], |popup| {
-                                            for (index, (label, tip)) in items.iter().enumerate() {
-                                                if popup.add_sized([208.0, 27.0],
-                                                    egui::Button::new(egui::RichText::new(label).size(11.0)))
-                                                    .on_hover_text(tip).clicked()
-                                                {
-                                                    if let Some(kind) = kinds.get(index) {
-                                                        self.set_topology_kind_highlight(*kind);
-                                                    }
-                                                    popup.close();
-                                                }
+                                    ribbon_group(ui, "识别类别（点击定位并高亮）", |ui| {
+                                        ui.horizontal(|ui| {
+                                            for (group_index, (title, kinds)) in topology_groups.iter().enumerate() {
+                                                let items = kinds.iter().map(|kind| {
+                                                    let count = self.geometry_topology_results.iter()
+                                                        .flat_map(|result| result.topo_features.iter())
+                                                        .filter(|feature| feature.kind == *kind).count();
+                                                    (format!("{} ({})", kind.label(), count),
+                                                     format!("{}：{} 项 B-Rep 拓扑识别结果；点击定位并高亮。", kind.label(), count))
+                                                }).collect::<Vec<_>>();
+                                                ribbon_popup_button(
+                                                    ui,
+                                                    topology_group_icons[group_index],
+                                                    title,
+                                                    &format!("{title}：B-Rep 拓扑识别类别（点击定位并高亮）"),
+                                                    |popup| {
+                                                        for (index, (label, tip)) in items.iter().enumerate() {
+                                                            if popup.add_sized([208.0, 27.0],
+                                                                egui::Button::new(egui::RichText::new(label).size(11.0)))
+                                                                .on_hover_text(tip).clicked()
+                                                            {
+                                                                if let Some(kind) = kinds.get(index) {
+                                                                    self.set_topology_kind_highlight(*kind);
+                                                                }
+                                                                popup.close();
+                                                            }
+                                                        }
+                                                    },
+                                                );
                                             }
                                         });
-                                    }
+                                    });
                                 }
                                 3 => {
-                                    // 加工识别：每一种零件/加工特征类别独立成组；
-                                    // 组内按按钮数量自动排成最多三行，不再纵向堆叠。
-                                    let control_items = vec![
-                                        (if self.feature_running { "识别中…".to_string() } else { "识别加工特征".to_string() },
-                                         "运行精确 B-Rep 加工特征识别；同时生成拓扑识别结果。".to_string()),
-                                        ("清除高亮".to_string(), "清除识别产生的全部模型、Face 和 Edge 高亮。".to_string()),
-                                    ];
-                                    ribbon_compact_group(ui, "识别控制", &control_items, |index| {
-                                        match index {
-                                            0 => self.start_feature_recognition(),
-                                            _ => self.clear_feature_highlights(),
-                                        }
+                                    // 加工识别：与文件/视图一致的 Ribbon 大按钮风格。
+                                    ribbon_group(ui, "识别控制", |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ribbon_button(
+                                                ui,
+                                                &format!("▣\n{}", if self.feature_running { "识别中…" } else { "识别加工特征" }),
+                                                "运行精确 B-Rep 加工特征识别；同时生成拓扑识别结果。",
+                                            ) {
+                                                self.start_feature_recognition();
+                                            }
+                                            if ribbon_button(ui, "⌫\n清除高亮", "清除识别产生的全部模型、Face 和 Edge 高亮。") {
+                                                self.clear_feature_highlights();
+                                            }
+                                        });
                                     });
                                     ui.separator();
-
                                     let machining_groups = legacy_quiddity::MACHINING_MENU_GROUPS;
                                     let machining_group_icons = ["◉", "↕", "⇆", "▤", "▥", "⌁", "▦", "◇"];
-                                    for (group_index, (title, families)) in machining_groups.iter().enumerate() {
-                                        let items = families.iter().map(|family| {
-                                            let count = self.feature_results.iter()
-                                                .filter(|item| legacy_quiddity::machining_selector_matches(family, &item.feature.family, &item.feature.parameters)).count();
-                                            (format!("{} ({})", legacy_quiddity::family_label(*family), count),
-                                             format!("{}：{} 项原版记录；子类可重叠，点击高亮对应记录。", legacy_quiddity::family_label(*family), count))
-                                        }).collect::<Vec<_>>();
-                                        ribbon_popup_group(ui, title, machining_group_icons[group_index], |popup| {
-                                            for (index, (label, tip)) in items.iter().enumerate() {
-                                                if popup.add_sized([208.0, 27.0],
-                                                    egui::Button::new(egui::RichText::new(label).size(11.0)))
-                                                    .on_hover_text(tip).clicked()
-                                                {
-                                                    if let Some(family) = families.get(index) {
-                                                        self.set_feature_family_highlight(*family);
+                                    ribbon_group(ui, "识别类别（点击定位并高亮）", |ui| {
+                                        ui.horizontal(|ui| {
+                                            for (group_index, (title, families)) in machining_groups.iter().enumerate() {
+                                                let items = families.iter().map(|family| {
+                                                    let count = self.feature_results.iter()
+                                                        .filter(|item| legacy_quiddity::machining_selector_matches(family, &item.feature.family, &item.feature.parameters)).count();
+                                                    (format!("{} ({})", legacy_quiddity::family_label(*family), count),
+                                                     format!("{}：{} 项原版记录；子类可重叠，点击高亮对应记录。", legacy_quiddity::family_label(*family), count))
+                                                }).collect::<Vec<_>>();
+                                                ribbon_popup_button(
+                                                    ui,
+                                                    machining_group_icons[group_index],
+                                                    title,
+                                                    &format!("{title}：加工特征类别（点击定位并高亮）"),
+                                                    |popup| {
+                                                        for (index, (label, tip)) in items.iter().enumerate() {
+                                                            if popup.add_sized([208.0, 27.0],
+                                                                egui::Button::new(egui::RichText::new(label).size(11.0)))
+                                                                .on_hover_text(tip).clicked()
+                                                            {
+                                                                if let Some(family) = families.get(index) {
+                                                                    self.set_feature_family_highlight(*family);
+                                                                }
+                                                                popup.close();
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    });
+                                    ui.separator();
+                                    ribbon_group(ui, "AAG-rs AI 引擎（第三套识别）", |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ribbon_button(
+                                                ui,
+                                                &format!("◈\n{}", if self.aag_running { "AAG 识别中…" } else { "AAG 识别" }),
+                                                "运行 AAG-rs / AAGNet 几何认知推理：复现上游 gAAG 特征输入，输出映射回原始 Face ID / TopologyId；不修改 B-Rep 与 Quiddity 结果。",
+                                            ) {
+                                                self.start_aag_recognition();
+                                            }
+                                            if ribbon_button_state(
+                                                ui,
+                                                "▤\nAAG 结果",
+                                                "打开 AAG-rs AI 识别结果窗口（特征、原始 Face ID、gAAG 输入导出）。",
+                                                !self.aag_geometry_results.is_empty() || self.aag_running,
+                                            ) {
+                                                self.show_aag_window = true;
+                                            }
+                                            let ai_classes = (0..aag_recognition::CLASS_NAMES.len()).map(|class_id| {
+                                                let count = self.aag_features.iter()
+                                                    .filter(|item| item.feature.class_id == class_id).count();
+                                                (format!("{} {} · {} ({})", if count > 0 { "●" } else { "○" }, aag_recognition::class_label_zh(class_id), aag_recognition::CLASS_NAMES[class_id], count),
+                                                 format!("{}：{} 项 AAG-rs 预测；点击高亮对应 AI 特征。", aag_recognition::class_label_zh(class_id), count))
+                                            }).collect::<Vec<_>>();
+                                            ribbon_popup_button(
+                                                ui,
+                                                "✦",
+                                                "AI 类别",
+                                                "AAG-rs AI 识别类别（MFInstSeg 25 类；点击定位并高亮）",
+                                                |popup| {
+                                                    for (class_id, (label, tip)) in ai_classes.iter().enumerate() {
+                                                        if popup.add_sized([232.0, 27.0],
+                                                            egui::Button::new(egui::RichText::new(label).size(11.0)))
+                                                            .on_hover_text(tip).clicked()
+                                                        {
+                                                            self.highlight_aag_class(class_id);
+                                                            popup.close();
+                                                        }
                                                     }
-                                                    popup.close();
-                                                }
-                                            }
+                                                },
+                                            );
                                         });
-                                    }
-                                }
-                                4 => {
-                                    ribbon_popup_group(ui, "工作台", "▤", |popup| {
-                                        if popup.add_enabled(self.can_export_selected_drawing(),egui::Button::new("新建投影 Sheet")).clicked(){self.create_projection_sheet(popup.ctx());popup.close();}
-                                        if popup.add_enabled(!self.geometry_topology_results.is_empty(),egui::Button::new("批量建立定义图纸")).clicked(){self.create_batch_sheets(popup.ctx());popup.close();}
-                                        if popup.button("返回三维模型").clicked(){self.drawing_workspace.active=None;popup.close();}
-                                    });
-                                    ribbon_popup_group(ui, "图纸", "▣", |popup| {
-                                        egui::ComboBox::from_id_salt("drawing_paper").selected_text(self.drawing_options.paper.label()).show_ui(popup,|ui|{
-                                            for paper in Paper::ALL{ui.selectable_value(&mut self.drawing_options.paper,paper,paper.label());}
-                                        });
-                                        popup.checkbox(&mut self.drawing_options.landscape,"横向（取消为纵向）");
-                                        popup.checkbox(&mut self.drawing_options.frame,"绘制图框");
-                                        popup.checkbox(&mut self.drawing_options.title_block,"绘制标题栏");
-                                        popup.label("图号");popup.text_edit_singleline(&mut self.drawing_options.drawing_number);
-                                        popup.label("制图人");popup.text_edit_singleline(&mut self.drawing_options.author);
-                                        popup.label("审核人");popup.text_edit_singleline(&mut self.drawing_options.checker);
-                                        popup.label("材料（手动填写）");popup.text_edit_singleline(&mut self.drawing_options.material);
-                                        popup.label("版本");popup.text_edit_singleline(&mut self.drawing_options.revision);
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.binding_margin_mm,5.0..=40.0).text("装订边 mm"));
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.frame_margin_mm,5.0..=30.0).text("其余留边 mm"));
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.frame_line_mm,0.18..=1.0).text("图框线宽 mm"));
-                                    });
-                                    ribbon_popup_group(ui, "视图", "▥", |popup| {
-
-                                        popup.checkbox(&mut self.drawing_options.isometric,"等轴测视图");
-                                        egui::ComboBox::from_id_salt("drawing_scale").selected_text(self.drawing_options.scale.label()).show_ui(popup,|ui|{
-                                            for scale in SheetScale::ALL{ui.selectable_value(&mut self.drawing_options.scale,scale,scale.label());}
-                                        });
-                                    });
-                                    ribbon_popup_group(ui, "制图参数", "≋", |popup| {
-                                        popup.checkbox(&mut self.drawing_options.hidden,"隐藏线");
-                                        popup.checkbox(&mut self.drawing_options.smooth,"光顺边");
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.outline_mm,0.18..=1.0).text("粗线 mm"));
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.thin_mm,0.09..=0.5).text("细线 mm"));
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.hidden_dash_mm,1.0..=10.0).text("隐藏线划长 mm"));
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.hidden_gap_mm,0.5..=5.0).text("隐藏线间隔 mm"));
-                                    });
-                                    ribbon_popup_group(ui, "标注", "↔", |popup| {
-                                        popup.checkbox(&mut self.drawing_options.annotations,"原版尺寸规划及可验证标注");
-                                        popup.checkbox(&mut self.drawing_options.feature_reference_notes,"延后加工特征参考标注（普通图）");
-                                        popup.checkbox(&mut self.drawing_options.centerlines,"孔中心标记、轴中心线及分布圆");
-                                        popup.label("REF：圆角、倒角、槽、型腔、通道、凸台的原版识别值；不作为制造要求。");
-                                        popup.label("原版 PMI：线性尺寸、孔深、孔/轴直径、计数孔径、孔轴位置、孔阵列节距、分布圆直径、沉头孔大径及全锥角。剖视图仅放置已核验孔深。");
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.annotation_stroke_mm,0.09..=0.5).text("PMI 标注线宽 mm"));
-                                        popup.label("原版标注字形及布局由 Haecceity 生成，当前随图纸比例缩放。");
-                                        popup.label("未放置原因及原版延后特征可在尺寸规划 JSON 中查看。");
-                                        popup.separator();
-                                        if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("导出原版尺寸规划 JSON")).on_hover_text("调用 Quiddity 原版要求规划，保留 Face/Edge 身份、已表达/延后项及未放置原因；不自动确定设计基准或公差").clicked(){
-                                            self.start_dimension_requirement_export(popup.ctx());popup.close();
-                                        }
-                                    });
-                                    ribbon_popup_group(ui, "剖切详图", "◩", |popup| {
-                                        popup.label("剖切面（几何局部坐标）");
-                                        for (axis,label) in [(0,"X · 右视"),(1,"Y · 主视"),(2,"Z · 俯视")] {
-                                            popup.radio_value(&mut self.section_axis,axis,label);
-                                        }
-                                        popup.horizontal(|ui|{ui.label("偏移 mm");ui.add(egui::DragValue::new(&mut self.section_offset_mm).speed(0.5));});
-                                        popup.checkbox(&mut self.drawing_options.hatch,"剖面线填充（仅闭环）");
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.hatch_spacing_mm,1.0..=10.0).text("剖面线间距 mm"));
-                                        popup.add(egui::Slider::new(&mut self.drawing_options.hatch_angle_deg,0.0..=180.0).text("剖面线角度 °"));
-                                        if popup.button("建立剖视 Sheet").clicked(){self.start_section_export(popup.ctx(),true);popup.close();}
-                                        if popup.add_enabled(self.drawing_job_receiver.is_none(),egui::Button::new("生成并导出剖视图")).clicked(){
-                                            self.start_section_export(popup.ctx(),false);popup.close();
-                                        }
-                                    });
-                                    ribbon_popup_group(ui, "布局编辑", "⚙", |popup| {
-                                        popup.radio_value(&mut self.drawing_options.first_angle,true,"第一角法");
-                                        popup.radio_value(&mut self.drawing_options.first_angle,false,"第三角法");
-                                        popup.label("默认：Haecceity 原版 HLR");
-                                        popup.checkbox(&mut self.drawing_options.allow_reference_backend,"允许 OCCT 备用结果导出");
-                                        if let Ok(topology)=self.selected_drawing_topology(){
-                                            for view in topology.projection_views.iter(){
-                                                for msg in view.drawing.diagnostics.messages.iter().filter(|s|s.starts_with("HLR backend: ")){
-                                                    popup.label(format!("{}：{}",view.view.label(),msg));
-                                                }
-                                            }
-                                        }
-                                        if popup.button("恢复出图默认设置").clicked(){self.drawing_options=SheetOptions::default();}
-                                    });
-                                    ribbon_popup_group(ui, "输出", "⇩", |popup| {
-                                        if popup.add_enabled(self.can_export_selected_drawing(),egui::Button::new("导出工程图 SVG")).clicked(){
-                                            self.export_selected_drawing(popup.ctx());popup.close();
-                                        }
-                                        popup.label(if self.can_export_selected_drawing(){"投影就绪"}else{"先选择已识别 B-Rep"});
                                     });
                                 }
                                 5 => {
+                                    // 工程图：图纸管理、自动出图、自动/手动标注、视图调整与导出。
+                                    let drawing_active = self.drawing_workspace.active.is_some();
+                                    let has_sheets = !self.drawing_workspace.is_empty();
+                                    let has_geometry = !self.geometry_topology_results.is_empty();
+                                    let can_export = self.can_export_selected_drawing();
+
+                                    ribbon_group(ui, "图纸", |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ribbon_button(ui, "＋\n新建", "新建空白工程图图纸") {
+                                                self.drawing_workspace.add_blank(&self.drawing_options);
+                                                self.status = "已新建空白图纸".into();
+                                            }
+                                            if ribbon_button(ui, "📂\n打开", "打开工程图文档") {
+                                                self.drawing_workspace.load_document();
+                                                self.status = "已打开工程图文档".into();
+                                            }
+                                            if ribbon_button_state(ui, "💾\n保存", "保存工程图文档", has_sheets) {
+                                                self.drawing_workspace.save_document();
+                                                self.status = "已保存工程图文档".into();
+                                            }
+                                            if ribbon_button_state(ui, "↺\n重置", "重置当前工程图视图缩放、旋转和位置", drawing_active) {
+                                                if self.drawing_workspace.reset_active_view() { self.status = "当前工程图视图已重置".into(); }
+                                            }
+                                            if ribbon_button_state(ui, "↶\n撤销", "撤销上一步编辑（Ctrl+Z）", self.drawing_workspace.can_undo()) {
+                                                if self.drawing_workspace.undo() { self.status = "已撤销".into(); }
+                                            }
+                                            if ribbon_button_state(ui, "↷\n重做", "重做上一步撤销（Ctrl+Y）", self.drawing_workspace.can_redo()) {
+                                                if self.drawing_workspace.redo() { self.status = "已重做".into(); }
+                                            }
+                                        });
+                                    });
+                                    ui.separator();
+                                    ribbon_group(ui, "自动出图", |ui| {
+                                        ui.horizontal(|ui| {
+                                            ribbon_popup_group(ui, "自动出图", "▣", |popup| {
+                                                let mut four = self.drawing_options.clone();
+                                                four.isometric = true;
+                                                if popup.add_enabled(can_export, egui::Button::new("四视图（主/俯/右/等轴测）")).clicked() {
+                                                    self.create_projection_sheet(popup.ctx(), four); popup.close();
+                                                }
+                                                let mut three = self.drawing_options.clone();
+                                                three.isometric = false;
+                                                if popup.add_enabled(can_export, egui::Button::new("三视图（主/俯/右）")).clicked() {
+                                                    self.create_projection_sheet(popup.ctx(), three); popup.close();
+                                                }
+                                                if popup.add_enabled(can_export, egui::Button::new("按当前标注设置出图")).clicked() {
+                                                    self.create_projection_sheet(popup.ctx(), self.drawing_options.clone()); popup.close();
+                                                }
+                                                let mut plain = self.drawing_options.clone();
+                                                plain.annotations = false; plain.feature_reference_notes = false; plain.centerlines = false;
+                                                if popup.add_enabled(can_export, egui::Button::new("仅投影出图")).clicked() {
+                                                    self.create_projection_sheet(popup.ctx(), plain); popup.close();
+                                                }
+                                                if popup.add_enabled(has_geometry, egui::Button::new("批量出图（全部定义）")).on_hover_text("为每个已识别几何定义建立一张图纸；识别不完整时自动仅投影").clicked() {
+                                                    self.create_batch_sheets(popup.ctx()); popup.close();
+                                                }
+                                                if popup.add_enabled(has_geometry, egui::Button::new("单视图布局（主视图居中）")).clicked() {
+                                                    self.create_basic_view(popup.ctx(), ProjectionView::Front, None); popup.close();
+                                                }
+                                            });
+                                            ribbon_popup_group(ui, "基本视图", "◫", |popup| {
+                                                popup.label("基本视图（单视图布局，自动比例居中）");
+                                                for kind in ProjectionView::BASIC {
+                                                    if popup.add_enabled(has_geometry, egui::Button::new(kind.label())).clicked() {
+                                                        self.create_basic_view(popup.ctx(), kind, None); popup.close();
+                                                    }
+                                                }
+                                                if popup.add_enabled(has_geometry, egui::Button::new("当前三维相机方向")).clicked() {
+                                                    let direction = self.camera.direction();
+                                                    let toward = [direction.x, direction.y, direction.z];
+                                                    let up = if toward[2].abs() > 0.985 { [0., 1., 0.] } else { [0., 0., 1.] };
+                                                    self.create_basic_view(popup.ctx(), ProjectionView::Custom, Some((toward, up))); popup.close();
+                                                }
+                                            });
+                                            ribbon_popup_group(ui, "投影视图", "▥", |popup| {
+                                                match self.drawing_workspace.selected_view_summary() {
+                                                    Some((sheet_id, base, name)) => {
+                                                        popup.label(format!("基础视图：{name}"));
+                                                        for side in drawing_workspace::ProjectionSide::ALL {
+                                                            if popup.add_enabled(self.projection_receiver.is_none(), egui::Button::new(format!("向{}投影", side.label()))).clicked() {
+                                                                self.create_associated_projection(popup.ctx(), sheet_id, base, side); popup.close();
+                                                            }
+                                                        }
+                                                        popup.separator();
+                                                        popup.label("也可在图纸中拖动选中视图四周的箭头生成");
+                                                    }
+                                                    None => { popup.label("请先在图纸中选择一个二维视图"); }
+                                                }
+                                            });
+                                        });
+                                    });
+                                    ui.separator();
+                                    ribbon_group(ui, "标注", |ui| {
+                                        ui.horizontal(|ui| {
+                                            ribbon_popup_group(ui, "自动标注", "↔", |popup| {
+                                                popup.checkbox(&mut self.drawing_options.annotations, "原版尺寸规划及可验证标注");
+                                                popup.checkbox(&mut self.drawing_options.feature_reference_notes, "延后加工特征参考标注（普通图）");
+                                                popup.checkbox(&mut self.drawing_options.centerlines, "孔中心标记、轴中心线及分布圆");
+                                                popup.separator();
+                                                popup.label("REF：圆角、倒角、槽、型腔、通道、凸台的原版识别值；不作为制造要求。");
+                                                popup.label("材料要求、公差等级、粗糙度及加工工艺不自动推断。");
+                                                popup.separator();
+                                                popup.label("尺寸小数位 / 序号 / BOM / 公差 / 配合 / 粗糙度样式在 出图样式 → 标注样式 设置。");
+                                                if popup.button("打开出图样式设置").clicked() {
+                                                    self.show_drawing_style = true; popup.close();
+                                                }
+                                                popup.separator();
+                                                if popup.add_enabled(self.drawing_job_receiver.is_none(), egui::Button::new("导出原版尺寸规划 JSON")).clicked() {
+                                                    self.start_dimension_requirement_export(popup.ctx()); popup.close();
+                                                }
+                                            });
+                                            if ribbon_button_state(ui, "✎\n手动标注", "打开手动标注窗口：选择标注类型后在图纸上点击放置，可拖动端点并修改文字/字高", drawing_active) {
+                                                self.drawing_workspace.manual_panel_open = true;
+                                            }
+                                        });
+                                    });
+                                    ui.separator();
+                                    ribbon_group(ui, "视图", |ui| {
+                                        ui.horizontal(|ui| {
+                                            ribbon_popup_group(ui, "视图属性", "⚙", |popup| {
+                                                if let Some(sheet) = self.drawing_workspace.active_sheet_mut() {
+                                                    sheet.sync_views();
+                                                    if let Some(index) = sheet.selected_view.or_else(|| (sheet.views.len() == 1).then_some(0)) {
+                                                        if let Some(view) = sheet.views.get_mut(index) {
+                                                            popup.label(format!("选中视图：{}", view.name));
+                                                            popup.horizontal(|ui| {
+                                                                ui.label("比例"); ui.add(egui::DragValue::new(&mut view.scale).speed(0.05).range(0.05..=20.0));
+                                                            });
+                                                            popup.horizontal(|ui| {
+                                                                ui.label("旋转°"); ui.add(egui::DragValue::new(&mut view.rotation_deg).speed(1.0).range(-360.0..=360.0));
+                                                            });
+                                                            popup.horizontal(|ui| {
+                                                                ui.label("X/Y mm");
+                                                                ui.add(egui::DragValue::new(&mut view.position_mm[0]).speed(0.5));
+                                                                ui.add(egui::DragValue::new(&mut view.position_mm[1]).speed(0.5));
+                                                            });
+                                                        }
+                                                        if popup.button("重置选中视图").clicked() {
+                                                            sheet.reset_view(index);
+                                                        }
+                                                        popup.separator();
+                                                        popup.label("对齐");
+                                                        for align in drawing_workspace::ViewAlign::ALL {
+                                                            if popup.button(align.label()).clicked() {
+                                                                sheet.align_view(index, align);
+                                                                popup.close();
+                                                            }
+                                                        }
+                                                    } else {
+                                                        popup.label("请在图纸中选择一个视图（或使用左侧结构树）");
+                                                    }
+                                                } else {
+                                                    popup.label("请先切换到一张工程图图纸");
+                                                }
+                                            });
+                                            ribbon_popup_group(ui, "视图对齐", "⇹", |popup| {
+                                                let selected = self.drawing_workspace.selected_view_summary();
+                                                match selected {
+                                                    Some((_, _, name)) => {
+                                                        popup.label(format!("对齐选中视图：{name}"));
+                                                        for align in drawing_workspace::ViewAlign::ALL {
+                                                            if popup.button(align.label()).clicked() {
+                                                                self.drawing_workspace.align_selected_view(align);
+                                                                popup.close();
+                                                            }
+                                                        }
+                                                        if popup.button("重置选中视图").clicked() {
+                                                            self.drawing_workspace.reset_selected_view();
+                                                            popup.close();
+                                                        }
+                                                    }
+                                                    None => { popup.label("请先在图纸中选择一个二维视图"); }
+                                                }
+                                            });
+                                        });
+                                    });
+                                    ui.separator();
+                                    ribbon_group(ui, "导出", |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ribbon_button_state(ui, "⇩\n导出当前", "按当前导出格式导出当前图纸", drawing_active) {
+                                                let format = self.export_format.clone();
+                                                self.drawing_workspace.export_active_format(&format);
+                                                self.status = self.drawing_workspace.export_status.clone();
+                                            }
+                                            if ribbon_button_state(ui, "⇩\n批量导出", "导出全部图纸（SVG/PDF/DXF/PNG）并生成图纸检查验收报告", has_sheets) {
+                                                self.drawing_workspace.export_all_sheets();
+                                                self.status = self.drawing_workspace.export_status.clone();
+                                            }
+                                            ribbon_popup_group(ui, "导出格式", "◈", |popup| {
+                                                popup.label(format!("当前导出格式：{}", self.export_format.to_uppercase()));
+                                                popup.separator();
+                                                for (value, label) in [("svg", "SVG 矢量图"), ("pdf", "PDF 矢量图（含中文）"), ("dxf", "DXF R12（LINE/TEXT）"), ("png", "PNG 栅格预览")] {
+                                                    let selected = self.export_format == value;
+                                                    let text = format!("{} {label}", if selected { "✓" } else { "　" });
+                                                    if popup.add_sized([208.0, 27.0], egui::Button::new(egui::RichText::new(text).size(11.5))).clicked() {
+                                                        self.export_format = value.to_string();
+                                                        popup.close();
+                                                    }
+                                                }
+                                            });
+                                        });
+                                    });
+                                    ui.separator();
+                                    ribbon_group(ui, "样式", |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ribbon_button(ui, "⚙\n出图样式", "弹出出图样式设置窗口：图框、页面、标题栏、标注样式、尺寸方案、线型与制图预设") {
+                                                self.show_drawing_style = true;
+                                            }
+                                        });
+                                    });
+                                }
+                                4 => {
+                                    self.dfm_ribbon(ui);
+                                }
+                                6 => {
+                                    self.ai_ribbon(ui);
+                                }
+                                7 => {
                                     ribbon_group(ui, "关于", |ui| {
                                         ui.horizontal(|ui| {
                                             if ribbon_button(ui, "❓\n帮助", "帮助文档") {
@@ -6975,6 +9224,12 @@ impl eframe::App for MyCadApp {
                     ui.label("单位：mm");
                 });
             });
+        });
+
+        // Sheet tabs live at the bottom-left, above the status bar, like a
+        // drafting sheet strip. Tabs flow left-to-right and scroll sideways.
+        egui::Panel::bottom("sheet_tabs").exact_size(30.0).show(ui, |ui| {
+            self.drawing_workspace.sheet_tabs(ui, &self.drawing_options);
         });
 
         // 帮助弹窗：暂无帮助文档，扫码寻求帮助。
@@ -7020,6 +9275,15 @@ impl eframe::App for MyCadApp {
                 });
         }
 
+        // 居中弹窗：手动标注、识别结果、出图样式（避免把大量功能挤在右侧边栏）。
+        self.drawing_workspace.manual_window(ui.ctx());
+        self.draw_recognition_window(ui.ctx());
+        self.draw_aag_window(ui.ctx());
+        self.dfm_window(ui.ctx());
+        self.ai_window(ui.ctx());
+        self.ai_settings_window(ui.ctx());
+        self.drawing_style_window(ui.ctx());
+
         if self.show_console {
             egui::Panel::bottom("console").default_size(118.0).resizable(true).show(ui, |ui| {                ui.horizontal(|ui| {
                     ui.strong("运行日志");
@@ -7040,11 +9304,15 @@ impl eframe::App for MyCadApp {
             .max_size(320.0)
             .resizable(true)
             .show(ui, |ui| {
+                if self.drawing_workspace.active.is_some() {
+                    self.drawing_workspace.tree_panel(ui);
+                    return;
+                }
                 // Use the panel's actual width; do not constrain the splitter's content.
                 ui.set_min_width(0.0);
                 let panel_width = ui.available_width().max(1.0);
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
-                ui.spacing_mut().indent = 10.0;
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 1.0);
+                ui.spacing_mut().indent = 8.0;
                 section_header(ui, "模型树", |ui| {
                     ui.label(egui::RichText::new(self.models.len().to_string()).weak().size(10.0));
                 });
@@ -7147,6 +9415,10 @@ impl eframe::App for MyCadApp {
             .max_size(430.0)
             .resizable(true)
             .show(ui, |ui| {
+                if self.drawing_workspace.active.is_some() {
+                    self.drawing_workspace.properties_panel(ui, &mut self.status);
+                    return;
+                }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     egui::CollapsingHeader::new("构件属性").default_open(true).show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -7162,6 +9434,7 @@ impl eframe::App for MyCadApp {
                         ui.separator();
                         self.draw_properties(ui);
                         self.draw_feature_recognition_results(ui);
+                        self.ai_properties_panel(ui);
                         egui::CollapsingHeader::new("IR 精确几何 / OCCT").default_open(true).show(ui, |ui| {
                             let exact = self.selected_model.and_then(|model_index| {
                                 self.ir_exact_geometries.iter().find(|item| {
@@ -7389,7 +9662,6 @@ impl eframe::App for MyCadApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            self.drawing_workspace.tabs(ui);
             if self.drawing_workspace.active.is_none(){
                 if self.selected_feature_result.is_some(){
                     if ui.button("在工程图中定位完整加工特征").clicked(){self.locate_selected_feature_in_sheet();}
@@ -7423,7 +9695,12 @@ impl eframe::App for MyCadApp {
                         }else{self.status="图纸几何身份缺失或对应多个构件，拒绝猜测三维关联".into();}
                     }
                 }
-                if self.drawing_workspace.active.is_some(){self.drawing_workspace.draw(ui);}else{self.draw_viewport(ui);}
+                if self.drawing_workspace.active.is_some(){
+                    self.drawing_workspace.draw(ui);
+                    if let Some((sheet_id,base,side))=self.drawing_workspace.take_projection_request(){
+                        self.create_associated_projection(ui.ctx(),sheet_id,base,side);
+                    }
+                }else{self.draw_viewport(ui);}
             }else{self.draw_viewport(ui);}
         });
     }
@@ -7635,7 +9912,7 @@ mod model_tree_tests {
             edges: vec![],
         };
         let build = |highlights: &std::collections::HashSet<usize>, selected| MyCadApp::build_model_vertices(
-            &mesh, 2, Some(1), None, highlights, None, &[], None, selected);
+            &mesh, 2, Some(1), None, highlights, None, &[], None, None, selected);
         let (plain, _) = build(&Default::default(), false);
         let (whole, lines) = build(&Default::default(), true);
         assert_eq!(whole.len(), 6);
@@ -7667,12 +9944,24 @@ mod model_tree_tests {
 
     #[test]
     fn automatic_part_colors_are_stable_and_distinct() {
-        let colors: Vec<_> = (0..24).map(MyCadApp::automatic_part_color).collect();
+        let colors: Vec<_> = (0..28).map(MyCadApp::automatic_part_color).collect();
         for (i, color) in colors.iter().enumerate() {
             assert_eq!(*color, MyCadApp::automatic_part_color(i));
             assert!(color.iter().all(|v| (0.0..=1.0).contains(v)));
             if i > 0 { assert_ne!(*color, colors[i-1]); }
+            for other in &colors[..i] {
+                assert_ne!(*color, *other, "colour {i} duplicates an earlier part colour");
+            }
         }
+        // The first seven entries are the requested red/orange/yellow/green/cyan/blue/violet.
+        let first = &colors[..7];
+        assert!(first[0][0] > first[0][1] && first[0][0] > first[0][2]);
+        assert!(first[1][0] > first[1][1] && first[1][1] > first[1][2]);
+        assert!(first[2][0] > 0.9 && first[2][1] > 0.7 && first[2][2] < 0.3);
+        assert!(first[3][1] > first[3][0] && first[3][1] > first[3][2]);
+        assert!(first[4][1] > 0.6 && first[4][2] > 0.6 && first[4][0] < 0.3);
+        assert!(first[5][2] > first[5][0] && first[5][1] > first[5][0]);
+        assert!(first[6][0] > first[6][1] && first[6][2] > first[6][1]);
     }
 
     #[test]
@@ -7730,5 +10019,28 @@ mod model_tree_tests {
         assert_eq!(plant.children.len(), 2);
         assert_eq!(plant.children[0].children[0].model_indices, vec![0]);
         assert_eq!(plant.children[1].children[0].model_indices, vec![1]);
+    }
+
+    #[test]
+    fn associated_projection_maps_drag_direction_for_projection_angles() {
+        let front = drawing_workspace::ViewObject::from_caption("主视图");
+        use drawing_workspace::ProjectionSide;
+        assert_eq!(associated_projection_kind(&front, ProjectionSide::Right, true).0, ProjectionView::Left);
+        assert_eq!(associated_projection_kind(&front, ProjectionSide::Right, false).0, ProjectionView::Right);
+        assert_eq!(associated_projection_kind(&front, ProjectionSide::Down, true).0, ProjectionView::Top);
+        assert_eq!(associated_projection_kind(&front, ProjectionSide::Down, false).0, ProjectionView::Bottom);
+        assert_eq!(associated_projection_kind(&front, ProjectionSide::Up, true).0, ProjectionView::Bottom);
+        let top = drawing_workspace::ViewObject::from_caption("俯视图");
+        assert_eq!(associated_projection_kind(&top, ProjectionSide::Right, false).0, ProjectionView::Right);
+        assert_eq!(associated_projection_kind(&top, ProjectionSide::Down, false).0, ProjectionView::Front);
+        let mut rotated = front.clone();
+        rotated.rotation_deg = 90.0;
+        assert_eq!(associated_projection_kind(&rotated, ProjectionSide::Up, true).0, ProjectionView::Left);
+        let mut custom = front.clone();
+        custom.kind = ProjectionView::Custom;
+        custom.camera = Some(([1., 1., 1.], [0., 0., 1.]));
+        let (kind, camera) = associated_projection_kind(&custom, ProjectionSide::Right, false);
+        assert_eq!(kind, ProjectionView::Custom);
+        assert!(camera.is_some());
     }
 }

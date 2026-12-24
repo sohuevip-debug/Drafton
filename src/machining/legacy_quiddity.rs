@@ -1682,13 +1682,8 @@ fn append_verified_native_records(
 /// The production EvidenceDocument adapter is deliberately unchanged here:
 /// recognition/6 and evidence/1 are different publication contracts.
 pub fn native_recognition_reference(part: &Part, mapped: &BRepRecognition) -> Value {
-    let owned;
-    let native = if let Some(doc) = mapped.native_recognition_document.as_ref() { doc } else {
-        owned = match load_full_native_document(part) {
-            Ok(doc) => doc,
-            Err(error) => return serde_json::json!({"complete":false,"error":error}),
-        };
-        &owned
+    let Some(native) = mapped.native_recognition_document.as_ref() else {
+        return serde_json::json!({"complete":false,"error":"original recognition/6 document unavailable from this run"});
     };
     let complete = complete_native_document(native, part.faces.len());
     let comparison = if complete && mapped.original_inventory_parity.is_some() {
@@ -1697,6 +1692,122 @@ pub fn native_recognition_reference(part: &Part, mapped: &BRepRecognition) -> Va
     serde_json::json!({"complete":complete,"comparison":comparison,
         "reference_document":native,
         "scope":"native recognition/6 vs Drafton combined publication; exact record values, no geometric reclassification"})
+}
+
+/// Transfer the original recognition/6 publication into a STEP-local identity
+/// namespace. Keep the original numerical parameters and proof statuses intact.
+/// The ordered domain has already been established by the independent STEP
+/// mapping; no recognizer is called again here.
+pub(crate) fn step_feature_inventory(
+    step: &crate::step_upstream::MappedStep,
+    geometry_id: cad_ir::GeometryId,
+    result: &BRepRecognition,
+) -> Result<Value, String> {
+    use quiddity::recognition::FaceAccounting;
+    crate::step_upstream::validate_ordered_domain(&step.brep, &step.part)?;
+    let document = result.native_recognition_document.as_ref()
+        .ok_or("原版 recognition/6 文档缺失")?;
+    if !complete_native_document(document, step.part.faces.len()) {
+        return Err("原版 recognition/6 文档不完整或契约不匹配".into());
+    }
+    let face_ids: Vec<_> = step.brep.faces.iter().map(|face| face.id).collect();
+    let edge_ids: Vec<_> = step.brep.edges.iter().take(step.part.edges.len()).map(|edge| edge.id).collect();
+    let records: BTreeMap<_, _> = document.records.iter().map(|record| (record.id.as_str(), record)).collect();
+    if records.len() != document.records.len() || records.contains_key("") {
+        return Err("原版特征 ID 重复或为空".into());
+    }
+    let mapped_faces = |indices: &[usize]| -> Result<Vec<u64>, String> {
+        Ok(map_face_indices(indices, &face_ids)?.into_iter().map(|id| id.0).collect())
+    };
+    let mut features = Vec::with_capacity(document.records.len());
+    let mut family_counts = BTreeMap::<String, [usize; 3]>::new();
+    for record in &document.records {
+        let mut members = BTreeSet::new();
+        for member in &record.members {
+            if member == &record.id || !members.insert(member.as_str()) || !records.contains_key(member.as_str()) {
+                return Err(format!("原版特征 {} 的成员身份无效：{member}", record.id));
+            }
+        }
+        let parameters = Value::Object(record.parameters.clone());
+        let edges = map_edge_indices(&parse_edge_indices(&parameters)?, &edge_ids)?;
+        let mut claimed: Vec<_> = record.claimed_faces().collect();
+        claimed.sort_unstable();
+        claimed.dedup();
+        let counts = family_counts.entry(record.family.clone()).or_default();
+        if record.is_refusal() {
+            counts[2] += 1;
+        } else if record.evidence_status == quiddity::recognition::EvidenceStatus::Verified {
+            counts[0] += 1;
+        } else {
+            counts[1] += 1;
+        }
+        features.push(serde_json::json!({
+            "id":record.id, "family":record.family, "record_type":record.record_type,
+            "evidence_status":record.evidence_status, "refusal":record.is_refusal(),
+            "defining_face_ids":mapped_faces(&record.faces)?,
+            "constituent_face_ids":mapped_faces(&record.constituent_faces)?,
+            "claimed_face_ids":mapped_faces(&claimed)?,
+            "defining_edge_ids":edges.iter().map(|id|id.0).collect::<Vec<_>>(),
+            "members":record.members, "parameters":parameters
+        }));
+    }
+    let accounting = document.face_accounting.as_ref().ok_or("原版面归属清单缺失")?;
+    if accounting.len() != face_ids.len() {
+        return Err("原版面归属清单与 STEP Face 数量不一致".into());
+    }
+    let mut ownership = Vec::with_capacity(accounting.len());
+    for (index, entry) in accounting.iter().enumerate() {
+        match entry {
+            FaceAccounting::Feature { record_ids } | FaceAccounting::Supporting { record_ids } => {
+                if record_ids.iter().any(|id| !records.contains_key(id.as_str())) {
+                    return Err(format!("Face {} 的原版面归属引用不存在", face_ids[index].0));
+                }
+            }
+            FaceAccounting::Refused { refusals } => {
+                if refusals.iter().any(|refusal| !records.contains_key(refusal.record_id.as_str())) {
+                    return Err(format!("Face {} 的原版拒绝记录引用不存在", face_ids[index].0));
+                }
+            }
+            _ => {}
+        }
+        ownership.push(serde_json::json!({"face_id":face_ids[index].0,"accounting":entry}));
+    }
+    let patterned_holes: BTreeSet<_> = document.records.iter()
+        .filter(|record| record.family == "hole_patterns")
+        .flat_map(|record| record.members.iter().map(String::as_str)).collect();
+    let mut grouped_holes = BTreeSet::new();
+    let mut hole_sets = Vec::with_capacity(document.hole_sets.len());
+    for set in &document.hole_sets {
+        let mut members = BTreeSet::new();
+        let mut member_faces = BTreeSet::new();
+        for id in &set.members {
+            let member = records.get(id.as_str()).ok_or("原版同规格孔集合成员缺失")?;
+            if !members.insert(id.as_str()) || !grouped_holes.insert(id.as_str())
+                || patterned_holes.contains(id.as_str()) || member.family != "holes" || member.is_refusal() {
+                return Err(format!("原版同规格孔集合成员无效：{id}"));
+            }
+            member_faces.extend(member.faces.iter().copied());
+        }
+        if members.len() < 2 || !set.diameter.is_finite() || set.diameter <= 0.0 {
+            return Err("原版同规格孔集合参数无效".into());
+        }
+        if member_faces.into_iter().collect::<Vec<_>>() != set.faces {
+            return Err("原版同规格孔集合与成员定义面不一致".into());
+        }
+        hole_sets.push(serde_json::json!({"members":set.members,"face_ids":mapped_faces(&set.faces)?,"diameter":set.diameter}));
+    }
+    let family_counts: BTreeMap<_, _> = family_counts.into_iter().map(|(family, counts)| {
+        (family, serde_json::json!({"verified":counts[0],"unproved":counts[1],"refused":counts[2]}))
+    }).collect();
+    Ok(serde_json::json!({
+        "schema":"drafton.step-feature-inventory.v1", "geometry_id":geometry_id.0,
+        "engine":document.package, "source_schema":document.schema_version,
+        "coordinate_space":document.coordinate_space, "frame":document.frame,
+        "run_mode":document.run_mode,"input_repairs":document.input_repairs,
+        "features":features,"face_accounting":ownership,"hole_sets":hole_sets,"family_counts":family_counts,
+        "source_topology":step.source_map(),"face_accounting_count":accounting.len(),
+        "parameters_use_original_indices":true,"ground_truth_accuracy_verified":false
+    }))
 }
 
 /// Match only a unique original verified family + defining-face set. The
@@ -2784,31 +2895,53 @@ fn curve_label(curve: &CurveGeometry) -> &'static str {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ProjectionView {
     Front,
-    Top,
+    Back,
+    Left,
     Right,
+    Top,
+    Bottom,
     Isometric,
+    /// Camera direction supplied by the 3D viewport at projection time.
+    Custom,
 }
 
 impl ProjectionView {
     #[allow(dead_code)] // Retained compatibility or diagnostic interface.
     pub const ORTHOGRAPHIC: [Self; 3] = [Self::Front, Self::Top, Self::Right];
     pub const ALL: [Self; 4] = [Self::Front, Self::Top, Self::Right, Self::Isometric];
+    /// Six orthographic directions in a stable order for the basic-view menu.
+    pub const SIX: [Self; 6] = [Self::Front, Self::Back, Self::Left, Self::Right, Self::Top, Self::Bottom];
+    /// Every standard view direction, including isometric.
+    pub const BASIC: [Self; 7] = [Self::Front, Self::Back, Self::Left, Self::Right, Self::Top, Self::Bottom, Self::Isometric];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Front => "主视图",
-            Self::Top => "俯视图",
+            Self::Back => "后视图",
+            Self::Left => "左视图",
             Self::Right => "右视图",
+            Self::Top => "俯视图",
+            Self::Bottom => "仰视图",
             Self::Isometric => "等轴测",
+            Self::Custom => "当前视图",
         }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::BASIC.into_iter().find(|view| view.label() == label)
     }
 
     pub const fn camera(self) -> ([f64; 3], [f64; 3]) {
         match self {
             Self::Front => ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
-            Self::Top => ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            Self::Back => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            Self::Left => ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
             Self::Right => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            Self::Top => ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            Self::Bottom => ([0.0, 0.0, -1.0], [0.0, -1.0, 0.0]),
             Self::Isometric => ([1.0, -1.0, 1.0], [0.0, 0.0, 1.0]),
+            // Custom directions are supplied explicitly to the HLR adapter.
+            Self::Custom => ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
         }
     }
 }

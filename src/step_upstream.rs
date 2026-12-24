@@ -1,6 +1,6 @@
 //! Original Haecceity STEP reader, with an independent OCCT-to-source identity
 //! proof. No analytic carrier or recognizer is reconstructed from the snapshot.
-use std::{collections::{BTreeMap,BTreeSet},path::Path,rc::Rc};
+use std::{collections::{BTreeMap,BTreeSet},path::Path,sync::Arc};
 use cad_ir::{Document,GeometryId};
 use cad_ir::topology::{BRepTopology,CurveGeometry,SurfaceGeometry,TopologyId};
 use quiddity::kernel::{brep::Part,geom::{self,Curve,Surface},step::{StepFile,Placement},sampling::edge_interval};
@@ -75,14 +75,17 @@ pub(crate) struct StepEngine {
     file:StepFile,
     local:bool,
     candidates:Vec<Candidate>,
-    cache:BTreeMap<usize,Result<Rc<Part>,String>>,
+    cache:BTreeMap<usize,Result<Arc<Part>,String>>,
+    // (definition_id, candidate index) -> placement multiset matched; avoids
+    // re-running the O(n^2) placement comparison for every solid in a compound.
+    placement_cache:BTreeMap<(u64,u64,usize),bool>,
     // A definition may hold multiple solids but must always resolve to the
     // same original product; different XDE definitions cannot claim it.
     definition_bindings:BTreeMap<u64,u64>,
     body_bindings:BTreeMap<(u64,u64),usize>,
 }
 pub(crate) struct MappedStep {
-    pub part:Rc<Part>,
+    pub part:Arc<Part>,
     // Physical Face/Edge prefix follows the original Part. Certified OCCT-only
     // pole edges are retained at the end for display and source incidence.
     pub brep:BRepTopology,
@@ -130,9 +133,9 @@ impl StepEngine {
             }
         }
         if candidates.is_empty(){return Err("Haecceity STEP contains no selectable bodies".into());}
-        Ok(Self{file,local,candidates,cache:BTreeMap::new(),definition_bindings:BTreeMap::new(),body_bindings:BTreeMap::new()})
+        Ok(Self{file,local,candidates,cache:BTreeMap::new(),placement_cache:BTreeMap::new(),definition_bindings:BTreeMap::new(),body_bindings:BTreeMap::new()})
     }
-    fn load(&mut self,i:usize)->Result<Rc<Part>,String>{
+    fn load(&mut self,i:usize)->Result<Arc<Part>,String>{
         if let Some(result)=self.cache.get(&i){return result.clone();}
         let result=(||{
             let part=match self.candidates[i] {
@@ -155,7 +158,7 @@ impl StepEngine {
             if !part.unresolved_faces().is_empty()||!part.unresolved_edges().is_empty(){
                 return Err(format!("unresolved STEP entities: faces {:?}, edges {:?}",part.unresolved_faces(),part.unresolved_edges()));
             }
-            Ok(Rc::new(part))
+            Ok(Arc::new(part))
         })();
         self.cache.insert(i,result.clone());result
     }
@@ -182,11 +185,25 @@ impl StepEngine {
             };
             let def=&self.file.parts[index];
             if let Some(expected)=&placements{
-                let actual=def.placements.iter().map(|p|p.placement).collect::<Vec<_>>();
-                if !placement_match(expected,&actual){continue;}
-                if let Some(n)=body_count{
-                    if def.placements.iter().any(|p|p.instances.len() as u64!=n){continue;}
-                }
+                // The cached verdict is only valid for the same witness placement
+                // multiset; fold it into the key so a different/corrupt witness is
+                // never answered from an earlier call's cache entry.
+                let fingerprint=expected.iter()
+                    .flat_map(|p|p.iter().flat_map(|row|row.iter()))
+                    .fold(1469598103934665603u64,|h,v|(h^v.to_bits()).wrapping_mul(1099511628211));
+                let key=(definition_id.unwrap_or(u64::MAX),fingerprint,i);
+                let matched=if let Some(cached)=self.placement_cache.get(&key){*cached}else{
+                    let actual=def.placements.iter().map(|p|p.placement).collect::<Vec<_>>();
+                    let mut ok=placement_match(expected,&actual);
+                    if ok{
+                        if let Some(n)=body_count{
+                            if def.placements.iter().any(|p|p.instances.len() as u64!=n){ok=false;}
+                        }
+                    }
+                    self.placement_cache.insert(key,ok);
+                    ok
+                };
+                if !matched{continue;}
             }
             placement_hits+=1;
             if matches!(self.candidates[i],Candidate::Local(_))&&
@@ -210,7 +227,20 @@ impl StepEngine {
                 },
                 Err(error)=>{if rejects.len()<4{rejects.push(error);}}
             }
-            if hits.len()>1{return Err("multiple STEP bodies have the same identity evidence; refusing arbitrary assignment".into());}
+            if hits.len()>1{
+                // A compound definition may hold coincident duplicate bodies (the same
+                // geometry written twice). When every hit belongs to the same definition
+                // and maps the identical snapshot topology onto geometrically identical
+                // bodies, the choice is immaterial for the projection contract; any other
+                // ambiguity is refused.
+                let extent=brep_extent(brep);
+                let def_of=|i:usize|match self.candidates[i]{Candidate::Local(d)|Candidate::Placed{definition:d,..}=>d};
+                let (first_index,first)=&hits[0];
+                let equivalent=hits.iter().skip(1).all(|(i,other)|
+                    def_of(*i)==def_of(*first_index)&&coincident_mappings(first,other,extent));
+                if !equivalent{return Err("multiple STEP bodies have the same identity evidence; refusing arbitrary assignment".into());}
+                hits.truncate(1);
+            }
         }
         let (candidate,mapped)=hits.pop().ok_or_else(||if placements.is_some()&&placement_hits==0{
             "no Haecceity definition has the same XDE occurrence-placement multiset".into()
@@ -249,19 +279,77 @@ fn xyz(v:&Value)->Option<[f64;3]>{
  // one-vertex, face-local pole of an original analytic spherical/conical face.
  // Verify using Haecceity's own inverse/singular-line/value queries and its
  // actual loop endpoints; no new singularity calculation or edge is invented.
-fn pole_line(part:&Part,face:usize,point:[f64;3],tol:f64)->Option<f64>{
+// A freeform (NURBS) carrier may collapse a whole parameter boundary onto the
+// pole point (a surface of revolution reaching its axis); that collapsed
+// boundary is certified from the kernel's own parameterization and values.
+fn pole_line(part:&Part,face:usize,point:[f64;3],tol:f64)->Option<(u8,f64)>{
     let f=part.faces.get(face)?;
-    if !matches!(&f.surface,Surface::Sphere{..}|Surface::Cone{..}){return None;}
-    let (u,v)=f.surface.parameters(point,None)?;
-    let line=f.surface.singular_v(v)?;
-    if !line.is_finite()||!(geom::dist(point,f.surface.value(u,line))<=tol){return None;}
     let near=|p|geom::dist(p,point)<=tol;
     let on_boundary=f.loops.iter().any(|lp|lp.vertex.is_some_and(|p|near(p))||
         lp.edges.iter().any(|&(i,_)|part.edges.get(i).is_some_and(|e|near(e.start)||near(e.end))));
-    on_boundary.then_some(line)
+    if !on_boundary{return None;}
+    match &f.surface {
+        Surface::Sphere{..}|Surface::Cone{..}=>{
+            let (u,v)=f.surface.parameters(point,None)?;
+            let line=f.surface.singular_v(v)?;
+            if !line.is_finite()||!(geom::dist(point,f.surface.value(u,line))<=tol){return None;}
+            Some((0,line))
+        }
+        Surface::Freeform{surface,..}=>{
+            let (u,v)=f.surface.parameters(point,None)?;
+            if !(geom::dist(point,f.surface.value(u,v))<=tol){return None;}
+            let (u0,u1,v0,v1)=surface.domain();
+            let su=(u1-u0).max(1e-12);let sv=(v1-v0).max(1e-12);
+            let near_side=|t:f64,lo:f64,hi:f64,span:f64| (t-lo).abs()<=span*1e-6||(hi-t).abs()<=span*1e-6;
+            let collapsed_v=|line:f64| (0..=4).all(|k|geom::dist(surface.value(u0+su*k as f64/4.0,line),point)<=tol);
+            let collapsed_u=|line:f64| (0..=4).all(|k|geom::dist(surface.value(line,v0+sv*k as f64/4.0),point)<=tol);
+            if near_side(v,v0,v1,sv){
+                if (v-v0).abs()<=(v1-v).abs()&&collapsed_v(v0){return Some((0,v0));}
+                if (v1-v).abs()<(v-v0).abs()&&collapsed_v(v1){return Some((0,v1));}
+            }
+            if near_side(u,u0,u1,su){
+                if (u-u0).abs()<=(u1-u).abs()&&collapsed_u(u0){return Some((1,u0));}
+                if (u1-u).abs()<(u-u0).abs()&&collapsed_u(u1){return Some((1,u1));}
+            }
+            None
+        }
+        _=>None,
+    }
 }
 fn pole_shape(e:&cad_ir::topology::BRepEdge)->bool{
     e.is_closed&&e.is_topologically_degenerate()&&matches!(&e.curve,CurveGeometry::Other{..})
+}
+
+fn brep_extent(brep:&BRepTopology)->f64{
+    let mut hi=1.0_f64;
+    for v in &brep.vertices{for x in v.point.0{hi=hi.max(x.abs());}}
+    hi
+}
+// Two independently read bodies are the same solid when, for every snapshot
+// face and edge they both map, their carrier kinds and measured geometry
+// agree; only used to accept coincident duplicate bodies of one definition.
+fn coincident_mappings(a:&MappedStep,b:&MappedStep,extent:f64)->bool{
+    if a.brep.faces.len()!=b.brep.faces.len()||a.brep.edges.len()!=b.brep.edges.len()||
+        a.part.faces.len()!=b.part.faces.len()||a.part.edges.len()!=b.part.edges.len(){return false;}
+    let center_tol=1e-6*extent;
+    let b_faces:BTreeMap<_,_>=b.brep.faces.iter().enumerate().map(|(i,f)|(f.id,i)).collect();
+    for (i,f) in a.brep.faces.iter().enumerate(){
+        let Some(&j)=b_faces.get(&f.id)else{return false;};
+        if std::mem::discriminant(&a.part.faces[i].surface)!=std::mem::discriminant(&b.part.faces[j].surface){return false;}
+        let (Some(ma),Some(mb))=(a.part.face_moments(i),b.part.face_moments(j))else{return false;};
+        if (ma.area-mb.area).abs()>ma.area.abs()*1e-6+1e-12||geom::dist(ma.centroid,mb.centroid)>center_tol{return false;}
+    }
+    let b_edges:BTreeMap<_,_>=b.brep.edges.iter().enumerate().map(|(i,e)|(e.id,i)).collect();
+    for (i,e) in a.brep.edges.iter().enumerate(){
+        let Some(&j)=b_edges.get(&e.id)else{return false;};
+        if i>=a.part.edges.len(){continue;}
+        let (ea,eb)=(&a.part.edges[i],&b.part.edges[j]);
+        if std::mem::discriminant(&ea.curve)!=std::mem::discriminant(&eb.curve){return false;}
+        let same=geom::dist(ea.start,eb.start)<=center_tol&&geom::dist(ea.end,eb.end)<=center_tol;
+        let flipped=geom::dist(ea.start,eb.end)<=center_tol&&geom::dist(ea.end,eb.start)<=center_tol;
+        if !(same||flipped){return false;}
+    }
+    true
 }
 
 /// Validate the ordered adapter domain again at recognition/HLR entry. A
@@ -284,13 +372,13 @@ pub(crate) fn validate_ordered_domain(brep:&BRepTopology,part:&Part)->Result<(),
         let i=graph.face_index(*face).ok_or("missing pole face")?;
         let vertex=graph.vertex(brep,e.vertices[0]).ok_or("missing pole vertex")?;
         let tol=(e.tolerance*8.).max(1e-5);
-        let line=pole_line(part,i,vertex.point.0,tol).ok_or("OCCT pole not present on original singular boundary")?;
-        if !poles.insert((i,line.to_bits())){return Err("duplicate native-only pole edge on original face".into());}
+        let (axis,line)=pole_line(part,i,vertex.point.0,tol).ok_or("OCCT pole not present on original singular boundary")?;
+        if !poles.insert((i,axis,line.to_bits())){return Err("duplicate native-only pole edge on original face".into());}
     }
     Ok(())
 }
 
-fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,String>{
+fn align(brep:&BRepTopology,reference:&Value,part:Arc<Part>)->Result<MappedStep,String>{
     if part.faces.len()!=brep.faces.len()||part.edges.len()>brep.edges.len(){
         return Err(format!("STEP topology count mismatch: OCCT F/E={}/{}; original F/E={}/{}",brep.faces.len(),brep.edges.len(),part.faces.len(),part.edges.len()));
     }
@@ -341,7 +429,7 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
     // equal areas/centroids by actual boundary geometry.
     let vertices:BTreeMap<_,_>=brep.vertices.iter().map(|v|(v.id,v.point.0)).collect();
     let mut edge_candidates=Vec::with_capacity(part.edges.len());
-    for e in &part.edges{
+    for (edge_index,e) in part.edges.iter().enumerate(){
         let hits:BTreeSet<_>=brep.edges.iter().filter(|source|{
             let Some(points)=edge_points.get(&source.id)else{return false;};
             let Some(p)=source.vertices.first().and_then(|id|vertices.get(id))else{return false;};
@@ -364,7 +452,9 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
                 })
             })
         }).map(|e|e.id).collect();
-        if hits.is_empty(){return Err(format!("STEP edge {} has no geometric identity candidates",edge_candidates.len()));}
+        if hits.is_empty(){
+            return Err(format!("STEP edge {} has no geometric identity candidates",edge_candidates.len()));
+        }
         edge_candidates.push(hits);
     }
     let moments=(0..part.faces.len()).map(|i|part.face_moments(i).ok_or_else(||format!("Haecceity face {i} has no certified moments"))).collect::<Result<Vec<_>,_>>()?;
@@ -372,28 +462,36 @@ fn align(brep:&BRepTopology,reference:&Value,part:Rc<Part>)->Result<MappedStep,S
     for (i,f) in part.faces.iter().enumerate(){
         let m=&moments[i];
         let upstream_edges=part.face_edges(i);
-        let matches:Vec<_>=brep.faces.iter().filter(|source|{
-            let Some(row)=rows_by_id.get(&source.id)else{return false;};
-            let Some(area)=row["area_mm2"].as_f64()else{return false;};
-            let Some(center)=xyz(&row["center_mm"])else{return false;};
+        let mut matches=Vec::new();
+        for source in brep.faces.iter(){
+            let Some(row)=rows_by_id.get(&source.id)else{continue;};
+            let Some(area)=row["area_mm2"].as_f64()else{continue;};
+            let Some(center)=xyz(&row["center_mm"])else{continue;};
             let tol=(source.tolerance*8.).max(1e-5);
+            // Face area and centroid come from two independent numerical
+            // integrators (OCCT BRepGProp's adaptive quadrature and Haecceity's
+            // certified moments). Their agreement is bounded by integration
+            // accuracy, not by the B-Rep tolerance alone, so scale the moment
+            // comparison with the face size while keeping the boundary-edge
+            // identity proof exact.
+            let area_tol=area.abs()*1e-3+tol*tol;
+            let center_tol=tol.max(2e-3*area.max(0.).sqrt());
             let all_boundary=graph.face_edges(source.id);
             let boundary:Vec<_>=all_boundary.iter().copied().filter(|id|!pole_ids.contains(id)).collect();
-            if !surface_matches(&source.surface,&f.surface)||boundary.len()!=upstream_edges.len()||
-                !((m.area-area).abs()<=area.abs()*1e-6+tol*tol&&geom::dist(m.centroid,center)<=tol){return false;}
-            // Every excluded native pole must independently agree with this
-            // original face's singular boundary; other edge count drift is refused.
+            if !surface_matches(&source.surface,&f.surface){continue;}
+            if boundary.len()!=upstream_edges.len(){continue;}
+            if !((m.area-area).abs()<=area_tol&&geom::dist(m.centroid,center)<=center_tol){continue;}
             if !all_boundary.iter().filter(|id|pole_ids.contains(*id)).all(|&id|{
                 let Some(edge)=graph.edge(brep,id)else{return false;};
                 let Some(&point)=vertices.get(&edge.vertices[0])else{return false;};
                 graph.edge_faces(id)==&[source.id]&&pole_line(&part,i,point,(edge.tolerance*8.).max(1e-5)).is_some()
-            }){return false;}
-            // Both sides of the face boundary must have geometric witnesses.
-            // A globally unique face/edge map and incidence proof still follow;
-            // this is just a conservative filter for equal-moment faces.
-            upstream_edges.iter().all(|&e|boundary.iter().any(|id|edge_candidates[e].contains(id)))&&
-                boundary.iter().all(|id|upstream_edges.iter().any(|&e|edge_candidates[e].contains(id)))
-        }).collect();
+            }){
+                continue;
+            }
+            if !upstream_edges.iter().all(|&e|boundary.iter().any(|id|edge_candidates[e].contains(id))){continue;}
+            if !boundary.iter().all(|id|upstream_edges.iter().any(|&e|edge_candidates[e].contains(id))){continue;}
+            matches.push(source);
+        }
         if matches.len()!=1{return Err(format!("STEP face {i} identity ambiguous or missing after boundary check ({} candidates)",matches.len()));}
         let source=matches[0];
         if !used.insert(source.id){return Err("duplicate mapped source Face".into());}

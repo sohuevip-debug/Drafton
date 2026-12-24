@@ -6,6 +6,74 @@ use cad_ir::topology::{BRepTopology,BRepParameterFrames};
 use quiddity::kernel::brep::Part;
 use crate::{legacy_quiddity,step_snapshot,step_upstream};
 
+/// Reusable resolver for multi-sheet jobs. The original STEP reader is opened
+/// once and its parsed definitions stay cached, so a batch over an assembly
+/// does not re-parse the STEP file for every definition sheet.
+pub(crate) struct PartSession {
+    step: Option<(std::path::PathBuf, bool, Result<step_upstream::StepEngine, String>)>,
+}
+impl PartSession {
+    pub(crate) fn new() -> Self {
+        Self { step: None }
+    }
+    fn step_engine(&mut self, path: &Path, local: bool) -> Result<&mut step_upstream::StepEngine, String> {
+        let reopen = match &self.step {
+            Some((cached_path, cached_local, _)) => cached_path != path || *cached_local != local,
+            None => true,
+        };
+        if reopen {
+            self.step = Some((
+                path.to_path_buf(),
+                local,
+                step_upstream::StepEngine::open(path, local),
+            ));
+        }
+        match &mut self.step {
+            Some((_, _, Ok(engine))) => Ok(engine),
+            Some((_, _, Err(error))) => Err(error.clone()),
+            None => Err("STEP 读取器未初始化".into()),
+        }
+    }
+    pub(crate) fn with_part<T>(
+        &mut self,
+        document: Option<&Document>,
+        solid: Option<&cadrum::Solid>,
+        source_path: Option<&Path>,
+        geometry_id: GeometryId,
+        run: impl FnOnce(&BRepTopology, &Part) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(document) = document {
+            let geometry = document.geometries.get(&geometry_id).ok_or("几何定义不存在")?;
+            let brep = match &geometry.data {
+                GeometryData::BRep(brep) | GeometryData::Hybrid { brep, .. } => brep,
+                _ => return Err("出图需要解析 B-Rep".into()),
+            };
+            if document.source.source_version.as_deref() == Some("STEP/XDE") {
+                let path = document.source.source_path.as_deref().ok_or("STEP 源文件路径缺失")?;
+                let reference = step_upstream::document_reference(document, geometry_id)?;
+                let engine = self.step_engine(Path::new(path), true)?;
+                let mapped = engine.map(brep, &reference)?;
+                run(&mapped.brep, &mapped.part)
+            } else {
+                let scale = document.units.convert_length(1.0, UnitSystem::Millimeter)
+                    .filter(|s| s.is_finite() && *s > 0.).ok_or("长度单位未知")?;
+                let frames = BRepParameterFrames::from_document(document, geometry_id)
+                    .map_err(|e| format!("B-Rep 参数帧无效：{e}"))?;
+                let built = legacy_quiddity::build_haecceity_part_with_frames(brep, scale, &frames)?;
+                step_upstream::validate_ordered_domain(brep, &built.part)?;
+                run(brep, &built.part)
+            }
+        } else {
+            let solid = solid.ok_or("没有原生 STEP Solid")?;
+            let source_path = source_path.ok_or("STEP 源文件路径缺失")?;
+            let snapshot = step_snapshot::extract(solid).map_err(|e| format!("B-Rep 快照失败：{e}"))?;
+            let engine = self.step_engine(source_path, false)?;
+            let mapped = engine.map(&snapshot.brep, &step_upstream::reference(&snapshot))?;
+            run(&mapped.brep, &mapped.part)
+        }
+    }
+}
+
 /// Resolve the same original STEP Part as feature recognition, or adapt the
 /// certified neutral B-Rep for other formats. The callback sees mm coordinates
 /// and source topology IDs in the original kernel's ordered namespace.
@@ -13,34 +81,7 @@ pub(crate) fn with_part<T>(
     document:Option<&Document>,solid:Option<&cadrum::Solid>,source_path:Option<&Path>,
     geometry_id:GeometryId,run:impl FnOnce(&BRepTopology,&Part)->Result<T,String>,
 )->Result<T,String>{
-    if let Some(document)=document{
-        let geometry=document.geometries.get(&geometry_id).ok_or("几何定义不存在")?;
-        let brep=match &geometry.data{
-            GeometryData::BRep(brep)|GeometryData::Hybrid{brep,..}=>brep,
-            _=>return Err("出图需要解析 B-Rep".into()),
-        };
-        if document.source.source_version.as_deref()==Some("STEP/XDE"){
-            let path=document.source.source_path.as_deref().ok_or("STEP 源文件路径缺失")?;
-            let mut engine=step_upstream::StepEngine::open(Path::new(path),true)?;
-            let reference=step_upstream::document_reference(document,geometry_id)?;
-            let mapped=engine.map(brep,&reference)?;
-            run(&mapped.brep,&mapped.part)
-        }else{
-            let scale=document.units.convert_length(1.0,UnitSystem::Millimeter)
-                .filter(|s|s.is_finite()&&*s>0.).ok_or("长度单位未知")?;
-            let frames=BRepParameterFrames::from_document(document,geometry_id).map_err(|e|format!("B-Rep 参数帧无效：{e}"))?;
-            let built=legacy_quiddity::build_haecceity_part_with_frames(brep,scale,&frames)?;
-            step_upstream::validate_ordered_domain(brep,&built.part)?;
-            run(brep,&built.part)
-        }
-    }else{
-        let solid=solid.ok_or("没有原生 STEP Solid")?;
-        let source_path=source_path.ok_or("STEP 源文件路径缺失")?;
-        let snapshot=step_snapshot::extract(solid).map_err(|e|format!("B-Rep 快照失败：{e}"))?;
-        let mut engine=step_upstream::StepEngine::open(source_path,false)?;
-        let mapped=engine.map(&snapshot.brep,&step_upstream::reference(&snapshot))?;
-        run(&mapped.brep,&mapped.part)
-    }
+    PartSession::new().with_part(document, solid, source_path, geometry_id, run)
 }
 
 /// Shared projection publication contract for cached drawings and fresh plans.
@@ -144,9 +185,9 @@ fn requirement_inventory_impl(
     // Reuse the same original recogniser result for native face accounting
     // and the nested cone payloads; do not invoke a separate recogniser.
     let recognition=quiddity::correspondence::recognise(part);
-    let input=quiddity::dimensioning::Input::from_recognition_with(part,&recognition,Vec::new(),policy)?;
     let records=quiddity::recognition::document(&recognition,part.faces.len());
-    if records.complete==Some(false){return Err("Quiddity 原版识别未完整完成；拒绝自动尺寸及中心标记，可单独导出投影".into());}
+    if records.complete==Some(false)||!records.failures.is_empty(){return Err("Quiddity 原版识别未完整完成；拒绝自动尺寸及中心标记，可单独导出投影".into());}
+    let input=quiddity::dimensioning::Input::from_recognition_with(part,&recognition,Vec::new(),policy)?;
     let (required,conveyed)=quiddity::dimensioning::plan(&input);
     // Native PartFrame is the authority for planner-local -> source-part mm.
     let source_point=|point:[f64;3]|->Result<[f64;3],String>{
@@ -228,6 +269,24 @@ fn requirement_inventory_impl(
         ).collect();
         Ok(serde_json::json!({"face_topology_ids":ids,"boundary_edge_topology_ids":boundary_ids,"projection_candidates":candidates}))
     };
+    // Centre marks belong to verified hole geometry and visible exact rims,
+    // independently of whether a dimension happened to obtain a layout slot.
+    let mut native_hole_center_candidates=Vec::new();
+    if section.is_none(){
+        use quiddity::kernel::measure;
+        for hole in &input.holes{
+            let Some(stage)=crate::native_pmi::bore_stage(part,hole)else{continue;};
+            let mut core=hole.support.faces.clone();core.sort_unstable();
+            let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+            let Some(record)=found.next()else{continue;};
+            if found.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{continue;}
+            let Some(axis)=measure::axis(part,stage[0])else{continue;};
+            if !crate::native_pmi::hole_diameter_agrees(axis.radius*2.,hole.diameter)||
+                !stage.iter().all(|&f|hole.support.faces.contains(&f)&&measure::axis(part,f).is_some_and(|a|measure::coaxial(&axis,&a)&&crate::native_pmi::hole_diameter_agrees(2.*a.radius,hole.diameter))){continue;}
+            native_hole_center_candidates.push(serde_json::json!({"record_id":record.id,"site_face_topology_id":brep.faces[stage[0]].id.0,
+                "axis_point_mm":axis.point,"axis_direction":axis.direction,"axis_radius_mm":axis.radius,"binding":bind_faces(stage.as_ref())?}));
+        }
+    }
     // Use the same native camera construction as HLR, with no sheet offset.
     let project_point=|point:[f64;3]|->Result<Vec<serde_json::Value>,String>{
         let world=source_point(point)?;
@@ -367,7 +426,7 @@ fn requirement_inventory_impl(
         // the same recognition document before publishing its stage association.
         let mut native_group_members=Vec::new();
         if records.complete!=Some(false){
-            if let Some(members)=crate::native_pmi::grouped_bore_members(&input,requirement){
+            if let Some(members)=crate::native_pmi::grouped_diameter_members(part,&input,requirement){
                 let mut group_valid=true;
                 for (feature,stage) in members{
                     let Some(h)=input.holes.iter().find(|h|h.support.feature==feature)else{group_valid=false;break};
@@ -377,7 +436,7 @@ fn requirement_inventory_impl(
                     if record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified||found.next().is_some(){
                         group_valid=false;break;
                     }
-                    let binding=bind_faces(stage)?;
+                    let binding=bind_faces(stage.as_ref())?;
                     native_group_members.push(serde_json::json!({"feature":feature,"record_id":record.id,"visible_views":visible_views(&binding),"binding":binding}));
                 }
                 if !group_valid{native_group_members.clear();}
@@ -407,6 +466,75 @@ fn requirement_inventory_impl(
                 "member_record_ids":member_ids}))
         })().unwrap_or(serde_json::Value::Null);
         if links["role"]=="bolt_circle.diameter"&&native_bolt_circle_binding.is_null(){native_group_members.clear();}
+        // Keep the planner's group ID and count. Each physical member supplies
+        // its own native depth endpoints or nested mouth-treatment record.
+        let mut native_counted_members=Vec::new();
+        if let Some(members)=crate::native_pmi::counted_size_members(&input,requirement){
+            use quiddity::dimensioning::SizeKind;
+            let mut valid=true;
+            for (hole,member) in members{
+                let Kind::Size{role,kind,..}=&member.kind else{valid=false;break;};
+                let mut core=hole.support.faces.clone();core.sort_unstable();
+                let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+                let Some(record)=found.next()else{valid=false;break;};
+                if found.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{valid=false;break;}
+                let mut row=serde_json::json!({"feature":hole.support.feature,"record_id":record.id,"requirement_id":member.id,"links":{"role":role}});
+                if matches!(role.as_str(),"countersink.diameter"|"countersink.angle"|"mouth_chamfer.size"|"mouth_chamfer.angle"|"far_mouth_chamfer.size"|"far_mouth_chamfer.angle"){
+                    let mut details=hole.details.iter().filter(|s|s.role==*role&&s.kind==*kind);
+                    let Some(detail)=details.next()else{valid=false;break;};
+                    if details.next().is_some(){valid=false;break;}
+                    let Some((payload,faces,semantic))=native_cone_payload(record,role,&detail.stage,member.nominal)else{valid=false;break;};
+                    if !faces.iter().all(|&i|part.faces.get(i).is_some_and(|f|matches!(&f.surface,quiddity::kernel::geom::Surface::Cone{..}))){valid=false;break;}
+                    row["mode"]=serde_json::json!("cone");
+                    row["native_cone_binding"]=serde_json::json!({"record_id":record.id,"native_payload":payload,"quantity":semantic,"binding":bind_faces(&faces)?});
+                }else if *kind==SizeKind::Length{
+                    let Some(binding)=crate::native_pmi::hole_size_binding(part,&input,&member)else{valid=false;break;};
+                    if binding.ends.len()!=2{valid=false;break;}
+                    let mut stage=bind_faces(binding.stage.as_ref())?;
+                    stage["record_id"]=serde_json::json!(record.id);
+                    row["mode"]=serde_json::json!("depth");
+                    row["native_stage_binding"]=stage;
+                    row["native_explicit_depth_ends"]=serde_json::json!(bind_ends(binding.ends)?);
+                    row["native_depth_start_source_mm"]=serde_json::json!(source_point(binding.hole.direction.map(|v|v*binding.ends[0].station))?);
+                }else{valid=false;break;}
+                native_counted_members.push(row);
+            }
+            if !valid{native_counted_members.clear();}
+        }
+        let native_pattern_centre_binding=(||->Option<_>{
+            use quiddity::{dimensioning::{Arrangement,PatternRole},kernel::{geom,measure}};
+            let Kind::Location{from,to,direction,..}=&requirement.kind else{return None;};
+            if requirement.count!=1||!matches!(&requirement.pattern,Some(PatternRole::Centre))||!from.plane||to.plane||from.faces.is_empty()||from.tangent.is_some()||to.tangent.is_some(){return None;}
+            let mut patterns=input.patterns.iter().filter(|p|p.id()==to.feature);
+            let pattern=patterns.next()?;
+            if patterns.next().is_some(){return None;}
+            let grid=match &pattern.arrangement{Arrangement::Grid=>true,Arrangement::BoltCircle{..}=>false,_=>return None};
+            let cover=requirement.covers.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+            if cover.len()!=requirement.covers.len()||cover.len()!=pattern.members.len()||cover!=pattern.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>(){return None;}
+            let origin=pattern_origins.iter().find(|p|p["feature"].as_str()==Some(to.feature.as_str()))?;
+            let centre=source_point(to.at).ok()?;
+            if origin["point_source_mm"]!=serde_json::json!(centre)||origin["binding"]!=links["to"]{return None;}
+            let mut members=Vec::new();
+            let mut ids=std::collections::BTreeSet::new();
+            for id in &pattern.members{
+                let hole=input.holes.iter().find(|h|h.support.feature==*id)?;
+                let mut core=hole.support.faces.clone();core.sort_unstable();
+                let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
+                let record=found.next()?;
+                if found.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified||!ids.insert(record.id.as_str()){return None;}
+                let mark=native_hole_center_candidates.iter().find(|m|m["record_id"].as_str()==Some(record.id.as_str()))?;
+                members.push(serde_json::json!({"feature":id,"record_id":record.id,"centre_candidate":mark}));
+            }
+            let mut matched=records.records.iter().filter(|r|r.family=="hole_patterns"&&(if grid{matches!(r.record_type.as_str(),"RectGrid"|"RectangularHoleSet")}else{r.record_type=="BoltCircle"})&&r.members.len()==ids.len()&&r.members.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()==ids);
+            let record=matched.next()?;
+            if matched.next().is_some()||record.is_refusal()||record.evidence_status!=quiddity::recognition::EvidenceStatus::Verified{return None;}
+            let axis=serde_json::from_value::<[f64;3]>(members.first()?["centre_candidate"]["axis_direction"].clone()).ok()?;
+            let native_centre=serde_json::from_value::<[f64;3]>(record.parameters.get("center")?.clone()).ok()?;
+            let d=geom::sub(source_point(*direction).ok()?,source_point([0.;3]).ok()?);
+            if !members.iter().all(|m|serde_json::from_value::<[f64;3]>(m["centre_candidate"]["axis_direction"].clone()).ok().is_some_and(|a|measure::parallel(axis,a)))||
+                geom::dot(axis,d).abs()>1e-8||geom::norm(geom::cross(geom::sub(native_centre,centre),axis))>0.0001{return None;}
+            Some(serde_json::json!({"pattern_id":to.feature,"pattern_record_id":record.id,"family":record.record_type,"centre_source_mm":centre,"axis_direction":axis,"members":members,"from":links["from"],"to":links["to"]}))
+        })().unwrap_or(serde_json::Value::Null);
         // Native plane-to-axis location: the planner's carried face must be
         // that verified hole's original single bore cylinder, not a nearby one.
         let native_axis_location_binding=(||->Option<_>{
@@ -426,7 +554,7 @@ fn requirement_inventory_impl(
                 Some((h,record.id.as_str()))
             };
             let (h,id)=verified_hole(&to.feature)?;
-            if h.stage.as_slice()!=to.faces.as_slice(){return None;}
+            if !to.faces.iter().all(|f|crate::native_pmi::bore_stage(part,h).is_some_and(|stage|stage.contains(f))){return None;}
             let mut binding=serde_json::json!({"record_id":id,"from":links["from"],"to":links["to"]});
             match &requirement.pattern{
                 None if requirement.covers.as_slice()==[to.feature.clone()]=>{},
@@ -476,8 +604,8 @@ fn requirement_inventory_impl(
                 let mut holes=input.holes.iter().filter(|h|h.support.feature==feature);
                 let h=holes.next()?;
                 if holes.next().is_some()||input.is_threaded(h){return None;}
-                if feature==from.feature.as_str()&&h.stage.as_slice()!=from.faces.as_slice(){return None;}
-                if feature==to.feature.as_str()&&h.stage.as_slice()!=to.faces.as_slice(){return None;}
+                if feature==from.feature.as_str()&&!from.faces.iter().all(|f|crate::native_pmi::bore_stage(part,h).is_some_and(|stage|stage.contains(f))){return None;}
+                if feature==to.feature.as_str()&&!to.faces.iter().all(|f|crate::native_pmi::bore_stage(part,h).is_some_and(|stage|stage.contains(f))){return None;}
                 let mut core=h.support.faces.clone();core.sort_unstable();
                 let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
                 let record=found.next()?;
@@ -500,13 +628,13 @@ fn requirement_inventory_impl(
             serde_json::json!({"pattern_id":id,"pattern_record_id":record_id,"intervals":intervals,"members":members,
                 "from":links["from"],"to":links["to"],"from_feature":links["from_feature"],"to_feature":links["to_feature"]})
         }else{serde_json::Value::Null};
-        let stage_binding=match crate::native_pmi::hole_size_binding(&input,requirement){
+        let stage_binding=match crate::native_pmi::hole_size_binding(part,&input,requirement){
             Some(binding)=>{
                 let mut core=binding.hole.support.faces.clone();core.sort_unstable();
                 let mut found=records.records.iter().filter(|r|r.family=="holes"&&r.faces==core);
                 if let Some(record)=found.next().filter(|r|!r.is_refusal()&&r.evidence_status==quiddity::recognition::EvidenceStatus::Verified){
                     if found.next().is_none(){
-                        let mut bound=bind_faces(binding.stage)?;
+                        let mut bound=bind_faces(binding.stage.as_ref())?;
                         bound["record_id"]=serde_json::json!(record.id);
                         bound
                     }else{serde_json::Value::Null}
@@ -531,7 +659,7 @@ fn requirement_inventory_impl(
                 requirement.covers.iter().any(|id|id!=feature)||records.complete==Some(false){return None;}
             let mut holes=input.holes.iter().filter(|h|&h.support.feature==feature);
             let hole=holes.next()?;
-            if holes.next().is_some()||input.is_threaded(hole){return None;}
+            if holes.next().is_some(){return None;}
             let mut details=hole.details.iter().filter(|s|&s.role==role&&s.kind==expected);
             let detail=details.next()?;
             if details.next().is_some()||!detail.nominal.is_finite()||
@@ -553,7 +681,11 @@ fn requirement_inventory_impl(
         let native_stage_visible_views=visible_views(&stage_binding);
         let mut native_depth_visible_views=Vec::new();
         let mut native_depth_end_binding=serde_json::Value::Null;
-        if let Some(binding)=crate::native_pmi::hole_size_binding(&input,requirement){
+        let mut native_explicit_depth_ends=serde_json::Value::Null;
+        if let Some(binding)=crate::native_pmi::hole_size_binding(part,&input,requirement){
+            if matches!(&requirement.kind,Kind::Size{kind:quiddity::dimensioning::SizeKind::Length,..})&&binding.ends.len()==2{
+                native_explicit_depth_ends=serde_json::json!(bind_ends(binding.ends)?);
+            }
             if let Some([a,b])=crate::native_pmi::depth_face_indices(&binding,requirement){
                 let from=bind_faces(&[a])?;
                 let to=bind_faces(&[b])?;
@@ -578,7 +710,7 @@ fn requirement_inventory_impl(
         let candidate_status=match &requirement.kind {
             Kind::Location{..} if common_visible.is_empty()=>"no_common_visible_evidence",
             Kind::Location{..}=>"common_visible_evidence",
-            Kind::Size{..} if !native_group_members.is_empty()=>"native_group_support",
+            Kind::Size{..} if !native_group_members.is_empty()||!native_counted_members.is_empty()=>"native_group_support",
             Kind::Size{..} if links["support_status"]=="unresolved"=>"unresolved_support",
             Kind::Size{..} if links["support_status"]=="ambiguous"=>"ambiguous_support",
             Kind::Size{..} if size_visible.is_empty()=>"no_visible_size_evidence",
@@ -648,7 +780,8 @@ fn requirement_inventory_impl(
             "common_visible_views":common_visible,"size_visible_views":size_visible,
             "native_stage_binding":stage_binding,"native_stage_visible_views":native_stage_visible_views,
             "native_cone_binding":native_cone_binding,"native_group_members":native_group_members,"native_bolt_circle_binding":native_bolt_circle_binding,"native_axis_location_binding":native_axis_location_binding,"native_pitch_binding":native_pitch_binding,
-            "native_depth_end_binding":native_depth_end_binding,"native_depth_visible_views":native_depth_visible_views,
+            "native_counted_members":native_counted_members,"native_pattern_centre_binding":native_pattern_centre_binding,
+            "native_depth_end_binding":native_depth_end_binding,"native_depth_visible_views":native_depth_visible_views,"native_explicit_depth_ends":native_explicit_depth_ends,
             "candidate_status":candidate_status,
             "true_size_visible_views":true_size_views,
             "nominal_consistent_views":nominal_consistent_views,
@@ -680,15 +813,15 @@ fn requirement_inventory_impl(
     let (native_placement,reference_placement)=crate::native_pmi::place(brep,part,&input,&required,&requirement_links,section,&reference_bindings)?;
     let reference_count=reference_placement.iter().filter(|row|row["status"]=="native_reference_placed").count();
     for (link,placement) in requirement_links.iter_mut().zip(&native_placement){
-        if !link["native_cone_binding"].is_null()&&placement["status"]=="native_countersink_placed"{
-            link["native_cone_binding"]["presentation_status"]=serde_json::json!("native_countersink_placed");
+        if !link["native_cone_binding"].is_null()&&matches!(placement["status"].as_str(),Some("native_countersink_placed"|"native_mouth_chamfer_placed")){
+            link["native_cone_binding"]["presentation_status"]=placement["status"].clone();
         }
     }
     let section_context=if let Some(sec)=section{
         serde_json::json!({"view":sec.view.label(),"origin_mm":sec.origin,"normal":sec.normal,
             "cut_face_topology_ids":sec.cut_face_ids()})
     }else{serde_json::Value::Null};
-    let placed_count=native_placement.iter().filter(|row|matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"|"native_bolt_circle_placed"))).count();
+    let placed_count=native_placement.iter().filter(|row|crate::native_pmi::is_placed(row)).count();
     let mut placement_status_counts=std::collections::BTreeMap::<String,usize>::new();
     let mut unplaced_reason_counts=std::collections::BTreeMap::<String,usize>::new();
     for row in &native_placement{
@@ -709,7 +842,7 @@ fn requirement_inventory_impl(
         "coordinate_space":"planner_part_frame","unit":"mm","faces":faces,"edges":edges,
         "input":input,"required":required,"conveyed":conveyed,
         "projection_index":projection_index,"requirement_links":requirement_links,"native_depth_supports":depth_supports,"native_pattern_supports":pattern_supports,"native_pattern_origins":pattern_origins,"dimension_anchor_status":if placed_count>0{"native_partial"}else{"not_resolved"},
-        "native_feature_reference_bindings":reference_bindings,"native_feature_reference_placement":reference_placement,"native_feature_reference_placed_count":reference_count,
+        "native_feature_reference_bindings":reference_bindings,"native_feature_reference_placement":reference_placement,"native_feature_reference_placed_count":reference_count,"native_hole_center_candidates":native_hole_center_candidates,
         "native_pmi_placement":native_placement,"native_pmi_placed_count":placed_count,"section_context":section_context,
         "candidate_status_counts":candidate_status_counts,
         "native_pmi_status_counts":placement_status_counts,"native_pmi_unplaced_reason_counts":unplaced_reason_counts,
@@ -788,14 +921,14 @@ mod tests{
         }
         let placement=report["native_pmi_placement"].as_array().unwrap();
         assert_eq!(placement.len(),required);
-        let placed=placement.iter().filter(|r|matches!(r["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"|"native_bolt_circle_placed"))).count();
+        let placed=placement.iter().filter(|r|crate::native_pmi::is_placed(r)).count();
         assert_eq!(report["native_pmi_placed_count"].as_u64(),Some(placed as u64));
         assert_eq!(report["native_pmi_status_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),required as u64);
         assert_eq!(report["native_pmi_unplaced_reason_counts"].as_object().unwrap().values().map(|v|v.as_u64().unwrap()).sum::<u64>(),(required-placed) as u64);
         assert!(placed>0,"cube must have at least one original PMI linear placement: {placement:?}");
         for (row,req) in placement.iter().zip(report["required"].as_array().unwrap()){
             assert_eq!(row["requirement_id"],req["id"]);
-            if matches!(row["status"].as_str(),Some("native_linear_placed"|"native_diameter_placed"|"native_depth_placed"|"native_group_diameter_placed"|"native_axis_location_placed"|"native_countersink_placed"|"native_pattern_pitch_placed"|"native_bolt_circle_placed")){
+            if crate::native_pmi::is_placed(row){
                 assert_eq!(row["nominal"],req["nominal"]);
                 assert!(row["polylines_mm"].as_array().is_some_and(|v|!v.is_empty()));
                 for face in row["face_topology_ids"].as_array().unwrap(){

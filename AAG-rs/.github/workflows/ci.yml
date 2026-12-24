@@ -1,0 +1,50 @@
+name: Rust inference
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v4
+        with:
+          repository: whjdark/AAGNet
+          ref: e0e36b7a12a7f01a29d7be36efc22730d293a1bd
+          path: upstream
+      - name: Verify upstream checkpoint and statistics
+        shell: bash
+        run: |
+          test "$(git hash-object upstream/weights/weight_on_MFInstseg.pth)" = cba2f05c35b83e89c757f7a7797f10de0a821355
+          test "$(git hash-object assets/attr_stat.json)" = 4aac723c126ed939d32cfdf6b5f67fc19293d89c
+      - run: cargo test --locked --all-targets
+      - name: Original weight smoke
+        shell: bash
+        run: |
+          export AAGNET_CHECKPOINT="$PWD/upstream/weights/weight_on_MFInstseg.pth"
+          cargo test --locked --test checkpoint -- --ignored --nocapture
+      - run: cargo build --locked --release
+  upstream-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v4
+        with:
+          repository: whjdark/AAGNet
+          ref: e0e36b7a12a7f01a29d7be36efc22730d293a1bd
+          path: upstream
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install original model reference dependencies (test only)
+        run: |
+          pip install torch==2.0.1 torchvision==0.15.2 --index-url https://download.pytorch.org/whl/cpu
+          pip install 'numpy<2' dgl==1.1.3 timm==0.9.16
+      - run: cargo build --locked --release
+      - run: python tests/oracle/compare.py upstream target/release/aag-infer
