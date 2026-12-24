@@ -7,6 +7,7 @@
 - 适用范围：`cnc_machining`，单实体精确 B-Rep，面级预测；softmax 未校准，不输出置信度。
 - 独立测试集：48 零件 / 1312 面；面级准确率 0.4367、macro-F1 0.2826（多数类基线 0.399）。
 - Python/Rust 一致性：`AAG-rs/tests/process_gnn_parity.rs` logits/probs 误差 < 5e-4。
+- 校准与不确定性（TASK-26/29，`AAG-rs/train/process_gnn/calibration.py` + `calibration-report.json`）：未校准 ECE=0.3807、Brier=0.9780、平均最大 softmax 0.8175 vs 平均真实类概率 0.4240；在验证集拟合温度 T=4.65 后测试集 ECE=0.0733、Brier=0.9692，准确率不变（0.4367）。结论：原始 softmax 严重过置信，因此 `AiPrediction.confidence` 保持 `None`；生产推理器未改动。
 - 状态：Validated（基线能力，非原版权重，精度未达 75%/65% 目标）。
 
 ## BenDFM / BenDFM-U

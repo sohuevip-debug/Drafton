@@ -105,8 +105,8 @@
       "evidence": "等待独立测试集与 Predictor"
     },
     "TASK-26": {
-      "status": "PENDING",
-      "evidence": "历史 0.4367 / macro-F1 0.2826 尚未本轮复现"
+      "status": "DONE",
+      "evidence": "AAG-rs/train/process_gnn/calibration.py 复现基线：48 零件/1312 面，准确率 0.4367、macro-F1 0.2826、ECE 0.3807；calibration-report.json"
     },
     "TASK-27": {
       "status": "PENDING",
@@ -117,8 +117,8 @@
       "evidence": ""
     },
     "TASK-29": {
-      "status": "PENDING",
-      "evidence": ""
+      "status": "IN_PROGRESS",
+      "evidence": "验证集拟合温度 T=4.65 后测试集 ECE 0.3807→0.0733（准确率不变）；AiPrediction.confidence 保持 None；生产推理器未改动"
     },
     "TASK-30": {
       "status": "PENDING",

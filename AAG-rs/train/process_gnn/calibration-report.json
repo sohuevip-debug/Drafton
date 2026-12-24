@@ -1,0 +1,25 @@
+{
+  "schema": "drafton.ai.calibration.v1",
+  "weights": "assets/process_gnn/weights.safetensors",
+  "test_parts": 48,
+  "val_parts": 48,
+  "uncalibrated": {
+    "accuracy": 0.4367378048780488,
+    "macro_f1": 0.2825858403953625,
+    "ece": 0.3807313711632315,
+    "brier": 0.9780217409133911,
+    "mean_max_prob": 0.8174691796302795,
+    "mean_true_prob": 0.4239964485168457
+  },
+  "fitted_temperature": 4.6499999999999995,
+  "val_ece_at_temperature": 0.051398962083852515,
+  "calibrated": {
+    "accuracy": 0.4367378048780488,
+    "macro_f1": 0.2825858403953625,
+    "ece": 0.0732966371380338,
+    "brier": 0.9692100882530212,
+    "mean_max_prob": 0.48200663924217224,
+    "mean_true_prob": 0.33339744806289673
+  },
+  "note": "温度缩放仅在验证集拟合，测试集仅用于报告；生产推理器未改动，confidence 仍保持 None。"
+}
