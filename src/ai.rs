@@ -965,27 +965,21 @@ impl crate::MyCadApp {
 
     /// 根据 DFM 确定性区域图与制造类型候选判断推荐工艺（非 AI 预测）。
     pub fn ai_apply_process_candidate(&mut self) {
-        let mut candidate_note: Option<String> = None;
-        for result in &self.dfm.results {
-            for note in &result.notes {
-                if note.contains("制造类型候选（确定性几何推断") {
-                    candidate_note = Some(note.clone());
-                    break;
-                }
+        // Candidate notes live in `ProcessAnalysis.notes`, not in the per-geometry
+        // adapter notes (`DfmGeometryResult.notes`). Reading only the latter made
+        // every sheet-metal part look like it had no deterministic candidate.
+        let summary = match crate::dfm::dfm_manufacturing_candidate_summary(&self.dfm.results) {
+            Some(summary) => summary,
+            None => {
+                self.ai.status = "尚无 DFM 制造类型候选判断：请先执行 DFM 分析（钣金区域图与候选判断为确定性几何推断，非 AI 预测）".into();
+                let status = self.ai.status.clone();
+                self.log(status);
+                return;
             }
-            if candidate_note.is_some() { break; }
-        }
-        let Some(note) = candidate_note else {
-            self.ai.status = "尚无 DFM 制造类型候选判断：请先执行 DFM 分析（钣金区域图与候选判断为确定性几何推断，非 AI 预测）".into();
-            let status = self.ai.status.clone();
-            self.log(status);
-            return;
         };
-        let target = if note.contains("钣金") && note.contains("混合") {
+        let target = if summary.contains("确定性制造类型候选：钣金") {
             Some(dfm_rs::ManufacturingProcess::SheetMetal)
-        } else if note.contains("钣金") {
-            Some(dfm_rs::ManufacturingProcess::SheetMetal)
-        } else if note.contains("机加工") {
+        } else if summary.contains("确定性制造类型候选：机加工") {
             Some(dfm_rs::ManufacturingProcess::CncMachining)
         } else {
             None
@@ -995,10 +989,14 @@ impl crate::MyCadApp {
                 self.dfm.process = process;
                 self.ai.model_ready = None;
                 self.ai.model_message = "工艺候选变化，模型状态待重算".into();
+                self.ai_refresh_model_state();
             }
-            self.ai.status = format!("自动工艺候选（确定性几何推断）：{}；已切换到 {}（非 AI 预测）", note, crate::dfm::DfmState::process_label(process));
+            self.ai.status = format!(
+                "自动工艺候选（确定性几何推断）：{summary}；当前工艺 {}（非 AI 预测）",
+                crate::dfm::DfmState::process_label(process)
+            );
         } else {
-            self.ai.status = format!("自动工艺候选（确定性几何推断）：{}；候选不明确，保持当前工艺", note);
+            self.ai.status = format!("自动工艺候选（确定性几何推断）：{summary}；候选不明确，保持当前工艺");
         }
         let status = self.ai.status.clone();
         self.log(status);
@@ -1044,8 +1042,11 @@ impl crate::MyCadApp {
                     self.dfm.results = outcome.results;
                     self.dfm.selected = None;
                     self.dfm.notes = dfm_notes;
+                    let candidate = crate::dfm::dfm_manufacturing_candidate_summary(&self.dfm.results)
+                        .map(|summary| format!("；{summary}"))
+                        .unwrap_or_default();
                     self.dfm.status = format!(
-                        "DFM 分析完成：{} 个几何 / {} 项问题（错误 {}，警告 {}）/ {} ms",
+                        "DFM 分析完成：{} 个几何 / {} 项问题（错误 {}，警告 {}）/ {} ms{candidate}",
                         self.dfm.results.len(),
                         self.dfm.total_rows(),
                         self.dfm.results.iter().map(|r| r.error_count()).sum::<usize>(),
@@ -2078,14 +2079,16 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                 .size(11.0)
                 .weak(),
             );
+            if let Some(candidate) = crate::dfm::dfm_manufacturing_candidate_summary(&self.dfm.results) {
+                ui.label(egui::RichText::new(candidate).size(11.0).weak());
+            }
             if self.ai.results.is_empty() {
-                ui.label(
-                    egui::RichText::new(
-                        "尚无 AI 评估结果：需要 CAD-IR 精确 B-Rep（经“导入”路线载入），并在“AI 评估预测”Tab 点击“开始评估”。",
-                    )
-                    .size(11.0)
-                    .weak(),
-                );
+                let empty_hint = if !model_ready {
+                    "无 AI 预测结果：当前工艺没有已注册且可用的模型；按模型适用边界报告 NotEvaluated，不回退到不适用模型，也不以 DFM 规则结果代替 AI 预测。"
+                } else {
+                    "尚无 AI 评估结果：需要 CAD-IR 精确 B-Rep（经“导入”路线载入），并在“AI 评估预测”Tab 点击“开始评估”。"
+                };
+                ui.label(egui::RichText::new(empty_hint).size(11.0).weak());
             }
 
             // ---- 综合评估 ----

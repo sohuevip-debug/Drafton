@@ -7787,14 +7787,36 @@ impl MyCadApp {
             let [min, max] = item.bounds;
             let size = max - min;
             let center = (min + max) * 0.5;
-            let topology_kind = if self.ir_document.is_some() { "Mesh" } else { "Solid" };
+            let selected_geometry = self.ir_model_refs.get(index).map(|identity| match identity {
+                ConsumedModelRef::Node { geometry_id, .. }
+                | ConsumedModelRef::Occurrence { geometry_id, .. } => *geometry_id,
+            });
+            let exact_entry = selected_geometry.and_then(|id| self.ir_exact_bundle.entries.get(&id));
+            let (topology_kind, exact_volume, exact_area, geometry_source) = match exact_entry {
+                Some(entry) if entry.capabilities.exact_solid => {
+                    let scale = entry.unit_scale_to_mm.unwrap_or(1.0);
+                    let volume: f64 = entry.solids.iter().map(|solid| solid.volume()).sum::<f64>() * scale.powi(3);
+                    let area: f64 = entry.solids.iter().map(|solid| solid.area()).sum::<f64>() * scale.powi(2);
+                    ("B-Rep 实体（精确）", Some(volume), Some(area), Some(entry.source.as_str()))
+                }
+                Some(entry) if entry.capabilities.exact_open_shell || entry.capabilities.exact_surface => {
+                    let scale = entry.unit_scale_to_mm.unwrap_or(1.0);
+                    let area: f64 = entry.solids.iter().map(|solid| solid.area()).sum::<f64>() * scale.powi(2);
+                    ("B-Rep 开放壳（精确）", None, Some(area), Some(entry.source.as_str()))
+                }
+                Some(entry) => ("仅显示网格（无精确几何）", None, None, Some(entry.source.as_str())),
+                None if self.ir_document.is_some() => ("仅显示网格（无精确几何）", None, None, None),
+                None => ("Solid", None, None, None),
+            };
+            let volume = exact_volume.unwrap_or(item.volume);
+            let area = exact_area.unwrap_or(item.area);
             egui::Grid::new("property_grid")
                 .num_columns(2)
                 .striped(true)
                 .show(ui, |ui| {
                     ui.label("拓扑类型"); ui.label(topology_kind); ui.end_row();
-                    ui.label("体积"); ui.label(format!("{:.3}", item.volume)); ui.end_row();
-                    ui.label("表面积"); ui.label(format!("{:.3}", item.area)); ui.end_row();
+                    ui.label("体积"); ui.label(format!("{volume:.3}")); ui.end_row();
+                    ui.label("表面积"); ui.label(format!("{area:.3}")); ui.end_row();
                     ui.label("尺寸 X"); ui.label(format!("{:.3}", size.x)); ui.end_row();
                     ui.label("尺寸 Y"); ui.label(format!("{:.3}", size.y)); ui.end_row();
                     ui.label("尺寸 Z"); ui.label(format!("{:.3}", size.z)); ui.end_row();
@@ -7805,6 +7827,9 @@ impl MyCadApp {
                     ui.label("包围盒 Y"); ui.label(format!("{:.3} ～ {:.3}", min.y, max.y)); ui.end_row();
                     ui.label("包围盒 Z"); ui.label(format!("{:.3} ～ {:.3}", min.z, max.z)); ui.end_row();
                 });
+            if let Some(source) = geometry_source {
+                ui.label(egui::RichText::new(format!("精确几何来源：{source}")).weak().size(10.0));
+            }
             if let Some(edge_id) = self.selected_edge {
                 ui.separator();
                 ui.strong("拓扑边选择");

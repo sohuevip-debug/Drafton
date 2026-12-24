@@ -2,7 +2,7 @@
   "schema": "drafton.ai.task-status.v1",
   "updated": "2026-12-24",
   "baseline_commit": "2715a85",
-  "round": 4,
+  "round": 5,
   "tasks": {
     "TASK-01": {
       "status": "DONE",
@@ -223,6 +223,10 @@
     "TASK-55": {
       "status": "IN_PROGRESS",
       "evidence": "windows-build.yml 增加离线模型资产检查与产物上传；本机 Windows x64 Release 编译与 --ai-model-check/--ai-report 实测；远端 CI 未触发（B-06）"
+    },
+    "ROUND-5-UI-EVIDENCE": {
+      "status": "DONE",
+      "evidence": "修复 AI 候选判断读取 ProcessAnalysis.notes（37/41 SheetMetal）；属性面板从 exact_bundle 显示真实 B-Rep 拓扑与体积/面积；DFM-rs 平行面对内外见证与同轴圆柱凸凹见证消除 0.0707/0.178 mm 伪板厚；DFM-rs 167/0、Drafton dfm+ai 12/12；Cabinet 3 错误 742→382，工业修正 134"
     }
   }
 }

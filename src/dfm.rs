@@ -936,6 +936,65 @@ impl DfmGeometryResult {
     }
 }
 
+/// Aggregate the deterministic manufacturing-type candidates emitted by
+/// DFM-rs' verified sheet-metal region graph across all geometry definitions.
+/// This is explicitly a geometric inference, never an AI process prediction.
+pub fn dfm_manufacturing_candidate_summary(results: &[DfmGeometryResult]) -> Option<String> {
+    let mut sheet = 0usize;
+    let mut hybrid = 0usize;
+    let mut machining = 0usize;
+    let mut undetermined = 0usize;
+    let mut thickness: Option<f64> = None;
+    let mut max_verified_bends = 0.0_f64;
+    for result in results {
+        let metrics = &result.analysis.metrics;
+        let kind = metrics.get("process:sheet_metal:candidate_kind").copied().map(|v| v as i32);
+        match kind {
+            Some(1) => sheet += 1,
+            Some(2) => machining += 1,
+            Some(3) => hybrid += 1,
+            Some(0) => undetermined += 1,
+            _ => {
+                let note = result.analysis.notes.iter()
+                    .find(|note| note.contains("制造类型候选（确定性几何推断"));
+                match note {
+                    Some(note) if note.contains("SheetMetal") => sheet += 1,
+                    Some(note) if note.contains("Hybrid") => hybrid += 1,
+                    Some(note) if note.contains("Machining") => machining += 1,
+                    Some(_) => undetermined += 1,
+                    None => {}
+                }
+            }
+        }
+        if let Some(value) = metrics.get("process:sheet_metal:measured_thickness_mm") {
+            thickness = Some(*value);
+        }
+        if let Some(value) = metrics.get("process:sheet_metal:verified_bend_count") {
+            max_verified_bends = max_verified_bends.max(*value);
+        }
+    }
+    if sheet + hybrid + machining + undetermined == 0 {
+        return None;
+    }
+    let verdict = if sheet + hybrid > 0 {
+        "钣金"
+    } else if machining > 0 {
+        "机加工"
+    } else {
+        "证据不足"
+    };
+    let mut parts = vec![format!(
+        "确定性制造类型候选：{verdict}（钣金 {sheet}、混合 {hybrid}、机加工 {machining}、证据不足 {undetermined} 个几何；非 AI 预测）"
+    )];
+    if let Some(value) = thickness {
+        parts.push(format!("实测板厚 {value:.3} mm"));
+    }
+    if max_verified_bends > 0.0 {
+        parts.push(format!("单几何验证折弯最多 {max_verified_bends:.0} 处"));
+    }
+    Some(parts.join("；"))
+}
+
 fn attr_text(value: &Option<AttributeValue>) -> String {
     match value {
         None => "—".to_string(),
@@ -2079,8 +2138,11 @@ impl crate::MyCadApp {
         let errors: usize = self.dfm.results.iter().map(|r| r.error_count()).sum();
         let warnings: usize = self.dfm.results.iter().map(|r| r.warning_count()).sum();
         let infos: usize = self.dfm.results.iter().map(|r| r.info_count()).sum();
+        let candidate = dfm_manufacturing_candidate_summary(&self.dfm.results)
+            .map(|summary| format!("；{summary}"))
+            .unwrap_or_default();
         self.dfm.status = format!(
-            "DFM 分析完成：{} 个几何 / {} 个面 / {} 项问题（错误 {}，警告 {}，提示 {}）/ {} ms",
+            "DFM 分析完成：{} 个几何 / {} 个面 / {} 项问题（错误 {}，警告 {}，提示 {}）/ {} ms{candidate}",
             self.dfm.results.len(),
             self.dfm.results.iter().map(|r| r.face_count).sum::<usize>(),
             row_count,
@@ -3441,5 +3503,57 @@ mod tests {
         assert_eq!(attr_text(&Some(AttributeValue::Float(0.5))), "0.5");
         assert_eq!(attr_text(&None), "—");
         assert_eq!(severity_rank_from_srgb(severity_srgb(Severity::Warning)), 1);
+    }
+
+    #[test]
+    fn candidate_summary_reads_process_analysis_notes() {
+        let brep = cube_brep();
+        let solids = vec![Solid::cube(DVec3::new(0.0, 0.0, 0.0), DVec3::new(20.0, 10.0, 4.0))];
+        let (face_to_occt, edge_to_occt) = cube_occt_maps(&solids[0]);
+        let adapter = DfmBrep::new(&brep, &solids, &face_to_occt, &edge_to_occt, None, &[]);
+        let context = AnalysisContext::for_process(ManufacturingProcess::SheetMetal);
+        let provider = DfmFeatures { features: vec![] };
+        let input = dfm_rs::DfmInput::new("sheet", &adapter, &provider, &context);
+        let mut analysis = dfm_rs::analyze_process(&input).expect("sheet analysis succeeds");
+        analysis.metrics.insert("process:sheet_metal:candidate_kind".into(), 1.0);
+        analysis.metrics.insert("process:sheet_metal:measured_thickness_mm".into(), 3.0);
+        analysis.metrics.insert("process:sheet_metal:verified_bend_count".into(), 8.0);
+        analysis.notes.push(
+            "制造类型候选（确定性几何推断，非 AI 预测）：SheetMetal；consistent gauge with transition-verified bends on analytic faces".into()
+        );
+        let make_result = |analysis: ProcessAnalysis, adapter_notes: Vec<String>| DfmGeometryResult {
+            geometry_id: cad_ir::GeometryId(1),
+            model_indices: vec![0],
+            signature: String::new(),
+            face_count: 6,
+            occt_face_count: 6,
+            faces: vec![],
+            features: vec![],
+            analysis,
+            rows: vec![],
+            notes: adapter_notes,
+        };
+        // Adapter notes alone are not the deterministic verdict.
+        let mut no_candidate = analysis.clone();
+        no_candidate.metrics.clear();
+        no_candidate.notes.clear();
+        assert!(dfm_manufacturing_candidate_summary(&[make_result(
+            no_candidate,
+            vec!["制造类型候选（确定性几何推断，非 AI 预测）：SheetMetal".into()]
+        )]).is_none());
+        let summary = dfm_manufacturing_candidate_summary(&[
+            make_result(analysis.clone(), vec![]),
+            make_result({
+                let mut undetermined = analysis.clone();
+                undetermined.metrics.insert("process:sheet_metal:candidate_kind".into(), 0.0);
+                undetermined
+            }, vec![]),
+        ]).expect("candidate summary from ProcessAnalysis");
+        assert!(summary.contains("确定性制造类型候选：钣金"), "{summary}");
+        assert!(summary.contains("钣金 1"), "{summary}");
+        assert!(summary.contains("证据不足 1"), "{summary}");
+        assert!(summary.contains("实测板厚 3.000 mm"), "{summary}");
+        assert!(summary.contains("单几何验证折弯最多 8 处"), "{summary}");
+        assert!(summary.contains("非 AI 预测"), "{summary}");
     }
 }

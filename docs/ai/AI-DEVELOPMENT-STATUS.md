@@ -139,3 +139,38 @@ TASK-19 / TASK-22 / TASK-23（BenDFM 全量数据集获取后训练与 Rust Pred
 ### 下一轮任务
 
 TASK-54（在独立专项中对齐上游 `cadrum`/`quiddity` 或重写参照夹具以修复 7 项基线失败）、TASK-55（远端 CI 触发与结果读取）、TASK-19/22/23（BenDFM 数据集镜像与 Rust UV-Net Predictor）、TASK-27（真实工业加工工步标签数据）。
+
+## 第五轮（截图实测诊断：制造类型候选显示、属性面板精确几何、板厚测量证据）
+
+### 症状与根因
+
+用户以 `Cabinet 3 step.STEP`（41 几何 / 1413 面 / 62 实体）与 `W00011870.step` 反馈两张截图：
+
+1. DFM 面板显示 41 个几何 / 2182 项问题，AI 面板却显示“尚无 DFM 制造类型候选判断”。
+   - 根因：DFM-rs 已对所有几何输出确定性候选（Cabinet 3：37/41 `SheetMetal`，实测板厚 3/1.5/5/1.0 mm，8 处验证折弯），候选位于 `ProcessAnalysis.notes`；`ai_apply_process_candidate()` 却只读 `DfmGeometryResult.notes`（适配器注释），导致恒定假阴性。
+2. 右侧属性面板显示“拓扑类型 Mesh / 体积 0.000 / 表面积 0.000”，与状态栏“41 个精确几何 / 1413 面”矛盾。
+   - 根因：`draw_properties` 硬编码 `if self.ir_document.is_some() { "Mesh" } else { "Solid" }`，且 CAD-IR 导入的 `ModelItem.volume/area` 固定为 0.0；没有从 `ir_exact_bundle` 读取精确 B-Rep。
+3. Cabinet 3 2182 项中 406 项 `very_thin_sheet` 错误与 921 项 `minimum_hole_edge_distance` 警告来自 0.0707 mm 伪板厚。
+   - 根因：`surface_pairs()` 只检查法向相反与投影重叠，未检查第二面位于第一面内侧；XDE 回退几何上相距 0.0707 mm 的背向空缝被当成板厚，薄壁聚类过滤又恰好只保留该伪簇。另有同轴圆柱对未检查凸/凹径向法向，导致 W00011870 出现 0.178 mm 伪板厚。
+
+### 本轮修改
+
+| 模块 | 修改 | 测试 |
+|---|---|---|
+| `src/dfm.rs` | 新增 `dfm_manufacturing_candidate_summary()` 汇总 `ProcessAnalysis.notes / metrics` 的确定性候选；DFM 状态行附候选结论与实测板厚/验证折弯；新增 `candidate_summary_reads_process_analysis_notes` 单测 | `dfm::tests` 5/5 通过 |
+| `src/ai.rs` | `ai_apply_process_candidate()` 改读候选汇总；属性面板自动显示候选结论；无可用模型时改为明确的 NotEvaluated 提示而非“载入 CAD-IR/点击开始评估”误导；后台 DFM 状态同步候选 | `ai::tests` 7/7 通过 |
+| `src/main.rs` | 属性面板从 `ir_exact_bundle` 读取真实拓扑类型、精确体积/表面积（按 `unit_scale_to_mm` 换算）与几何来源；无精确几何时才回退“仅显示网格” | Release 编译通过 |
+| `DFM-rs/src/geometry/sheet_metal_reconstruction.rs` | 平行面对增加“第二面位于第一面内侧”见证；同轴圆柱对增加“一凸一凹径向法向”见证；新增 `outward_slit_is_not_measured_as_sheet_thickness` 回归测试 | `dfm-rs` 167/0 通过 |
+
+### 实测结果
+
+- `cargo test --offline`（DFM-rs）：167 passed / 0 failed（含新增回归测试）。
+- `cargo test --bin drafton --offline -- dfm::tests ai::tests`：12 passed / 0 failed。
+- `drafton --dfm-report "Cabinet 3 step.STEP" ... sheet_metal palmetto_compatible`：41 几何 / 1413 面，错误 742→382，警告 1440→1488；确定性候选 37/41 `SheetMetal`、4/41 `Undetermined`；37 个几何实测板厚为 3.0/1.5/5.0/1.0 mm（含 7 个原伪 0.0707 mm 几何恢复为 1.5 mm）。
+- `drafton --dfm-report "Cabinet 3 step.STEP" ... sheet_metal industrial_corrected`：错误 134、警告 1417（工业修正模式消除 Palmetto 原版以板厚代理孔边距的 885 条误报）。
+- `drafton --dfm-report "W00011870.step" ... sheet_metal palmetto_compatible`：8 几何 / 1611 面，错误 220→63、警告 233→137；消除 0.178 mm 伪板厚；确定性候选 6/8 `Machining`、2/8 `Undetermined`（7/8 几何仍来自 XDE 受控回退，几何证据不足以支持等厚钣金判定）。
+- AI 预测仍按模型适用边界：仅 `cnc_machining` 注册 `process-gnn`，`sheet_metal` 明确报告 `NotEvaluated`、不回退到不适用模型、不以 DFM 规则结果冒充 AI 预测。
+
+### 剩余阻塞
+
+见 `AI-BLOCKERS.md`（B-01~B-06）：钣金/增材/注塑/熔模 AI 权重缺失，Process-GNN 精度未达目标，STEP 开放壳正式恢复缺口，7 项既有参照测试与格式债务，远端 CI 未触发。
