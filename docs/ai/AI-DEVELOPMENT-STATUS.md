@@ -1,6 +1,6 @@
 # Drafton AI 制造评估预测系统 — 开发状态
 
-基线：`sohuevip-debug/Drafton@main` 2715a85；本轮提交 30bc823（代码）、81bf934（状态文档）；DFM-rs 本地提交 da7b7d8（无远端）（2026-12-24），本地 `D:/navifuse/Drafton` 已建立可恢复 Git 基线，DFM-rs 独立仓库 `D:/navifuse/DFM-rs`。
+基线：`sohuevip-debug/Drafton@main` 2715a85；第一轮提交 30bc823 / 81bf934 / 52ef469 / 19ec210；第二轮提交 28b8986（TASK-39/40）、4b37108（TASK-42/43）、98b6d09（TASK-41/44）；DFM-rs 本地提交 da7b7d8、a0b6abe（无远端）（2026-12-24）。
 
 ## 第一轮（TASK-01 ~ TASK-12，阶段一 + 阶段二）
 
@@ -48,4 +48,37 @@
 
 ### 下一轮任务
 
-TASK-13 ~ TASK-18（钣金结构反向识别接入与反例回归）与 TASK-19 / TASK-22 / TASK-23（BenDFM 原版 UV-Net 结构复现、小规模训练链路与 Rust/Candle Predictor 一致性验证）。
+TASK-13 ~ TASK-18（钣金结构反向识别接入与反例回归）、TASK-19 / TASK-22 / TASK-23（BenDFM 原版 UV-Net 结构复现、小规模训练链路与 Rust/Candle Predictor 一致性验证）。
+
+## 第二轮（TASK-13 ~ TASK-18、TASK-39 ~ TASK-47）
+
+### 本轮完成
+
+| 任务编号 | 实际修改 | 测试结果 | Commit |
+|---|---|---|---|
+| TASK-13~15 | 审计 Palmetto/AAG 复用能力；证据型测厚与内外圆柱/尖角折弯验证（第一轮已完成主体） | DFM-rs 全量测试通过 | da7b7d8 |
+| TASK-16 | 新增 `DFM-rs/src/geometry/sheet_metal_regions.rs`：区域图（平板/折弯/翻边/孔/释放槽、连接、展开边界）与 `extra_metrics` 输出 | `tests/sheet_metal_regions.rs` 4 项通过；DFM-rs 166/0 | a0b6abe |
+| TASK-17 | `classify_manufacturing_candidate` 显式声明确定性几何推断；`SheetMetal/Hybrid/Machining/Undetermined` 与空心壳/尖角反例 | 同上 | a0b6abe |
+| TASK-39 | `src/ai.rs::evidence_comparison` 删除“DFM 无错误 ⇒ AI 预测正确”，改为同命题证据对照 | `ai::tests` 4 项通过；`test --bin drafton` 169 passed / 7 既有失败 | 28b8986 |
+| TASK-40 | 钻孔/车削/铣削工步 vs DFM 孔/回转/型腔槽特征；非 CNC `not_applicable`；跳过识别 `not_verifiable` | 同上 | 28b8986 |
+| TASK-41 | 四种模式完整实现；并行模式双后台线程 + 取消令牌 + `poll_ai_background`；复用核对条件/输入几何/权重版本 | `ai::tests` 7 项通过 | 98b6d09 |
+| TASK-42 | `AAG-rs::AiPrediction` 新增 `task_id/input_source/dfm_rule_id/evidence/verification_status` 与 `unified_record()` 18 字段；`PredictionValue::Unavailable` 取代 NaN 占位 | `aag-rs` 测试全通过；Cabinet 3 CLI 1413 条预测记录 18 字段齐全、无 NaN/0 占位 | 4b37108 |
+| TASK-43 | `VerificationStatus` 8 态；失败/未评估 `PredictionValue`/`Probability` 为 null；AI/DFM 结果互不覆盖 | `prediction.rs` 新增 2 项单元测试通过 | 4b37108 |
+| TASK-44/45 | Ribbon 增加自动工艺候选、模型管理、任务进度、取消任务；属性栏未评估原因改为 ModelRegistry 动态生成 | `cargo check --bin drafton --offline` 通过 | 98b6d09 |
+| TASK-47 | GUI/CLI 报告输出 `predictions`（统一 18 字段）、`verification_statuses`、`validation_metrics`、`input_signature`、`weights_version` | Cabinet 3 CLI CNC/钣金路由实测 | 98b6d09 |
+
+### 测试结果
+
+- `run_cargo.cmd test --manifest-path D:/navifuse/DFM-rs/Cargo.toml --offline`：166 passed / 0 failed。
+- `run_cargo.cmd test -p aag-rs --offline`：全部通过（含 `process_gnn_parity` 3 项、`prediction` 6 项）。
+- `run_cargo.cmd test --bin drafton --offline`：169 passed / 7 failed（7 项均为既有 `step_upstream` / `topology::brep_aag` / `machining::legacy_quiddity` 参照测试失败，与 AI/DFM 改动无关）；`ai::tests` 7/7 通过。
+- `drafton --ai-report "D:/CAD图纸/Cabinet 3 step.STEP" diag/ai-unified-cnc.json cnc_machining`：41 几何 / 1413 面 / 1413 条统一预测记录，18 字段齐全，`InputSource=cad_ir_brep_payload`，6260 ms。
+- `drafton --ai-report "D:/CAD图纸/Cabinet 3 step.STEP" diag/ai-unified-sheet.json sheet_metal`：`route=unsupported_process`，0 预测、0 几何，不回退至 Process-GNN。
+
+### 剩余阻塞
+
+见 `AI-BLOCKERS.md`（BenDFM 3.14 GB 数据集 25 KB/s 下载带宽、VIRL 无任务头权重、Process-GNN 精度未达目标、STEP 开放壳正式恢复缺口）。TASK-18/44/46 的真实折弯风险高亮与特征级 AI 高亮依赖 BenDFM 实际推理能力。
+
+### 下一轮任务
+
+TASK-48 ~ TASK-50（训练目录、可复现训练记录、SHA-256/SHA-1 权重管理）与 TASK-51 ~ TASK-55（真实模型回归、异常边界测试、workspace 格式/编译检查、Windows Release CI）。

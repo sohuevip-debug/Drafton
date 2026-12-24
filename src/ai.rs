@@ -819,6 +819,16 @@ pub fn run_cli(args: &[std::ffi::OsString]) -> Result<(), String> {
         "route": route,
         "unevaluated": unevaluated,
         "models": models,
+        "validation_metrics": {
+            "process-gnn": {
+                "test_set": { "parts": 48, "faces": 1312, "source": "自建合成 9 类减材工步测试集" },
+                "accuracy": 0.4367,
+                "macro_f1": 0.2826,
+                "majority_class_baseline": 0.399,
+                "calibrated_confidence": false,
+                "target_not_met": "目标 75% / 65% 未达到；仅作基线参考",
+            },
+        },
         "elapsed_ms": elapsed_ms,
         "exact_geometry": exact_bundle.report(),
         "notes": notes,
@@ -1508,6 +1518,16 @@ impl crate::MyCadApp {
             "task": "manufacturing_process",
             "process": active_process.as_id(),
             "models": models,
+            "validation_metrics": {
+                "process-gnn": {
+                    "test_set": { "parts": 48, "faces": 1312, "source": "自建合成 9 类减材工步测试集" },
+                    "accuracy": 0.4367,
+                    "macro_f1": 0.2826,
+                    "majority_class_baseline": 0.399,
+                    "calibrated_confidence": false,
+                    "target_not_met": "目标 75% / 65% 未达到；仅作基线参考",
+                },
+            },
             "exact_geometry": self.ir_exact_bundle.report(),
             "evaluation": {
                 "mode": self.ai.mode.key(),
@@ -2155,7 +2175,14 @@ pub fn ai_comparison_rows(&self) -> Vec<AiComparisonRow> {
                         ui.label("预测概率"); ui.label("已给出类别概率，但未校准，因此不提供置信度（confidence 为空）"); ui.end_row();
                         ui.label("推理耗时"); ui.label(format!("{} ms（最近一次评估，含工艺图提取与渲染准备）", self.ai.last_elapsed_ms)); ui.end_row();
                         ui.label("适用范围"); ui.label("单实体精确 B-Rep 几何；非单实体几何会跳过并在结果窗口提示；不适合直接作为制造可行性结论"); ui.end_row();
-                        ui.label("未评估原因"); ui.label("VIRL 4 项：无任务头权重；BenDFM 3 项：数据集不可获取；详见“评估设置”中的模型注册表"); ui.end_row();
+                        ui.label("未评估原因"); ui.label({
+                            let reasons: Vec<String> = self.ai_model_statuses()
+                                .into_iter()
+                                .filter(|(_, status)| !status.is_runnable())
+                                .map(|(id, status)| format!("{id}：{}", status.label_zh()))
+                                .collect();
+                            if reasons.is_empty() { "无（当前注册表所有模型均具备运行条件）".into() } else { reasons.join("；") }
+                        }); ui.end_row();
                     });
                     if !self.ai.notes.is_empty() {
                         ui.separator();
