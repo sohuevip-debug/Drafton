@@ -1,8 +1,10 @@
 # Drafton
 
-**面向工业设计与智能制造的 CAD 工程分析平台**
+**English** | [简体中文](README.zh-CN.md)
 
-CAD Engineering, Technical Drawing & AI-assisted Manufacturing Analysis
+**A CAD engineering and manufacturing intelligence platform**
+
+CAD Engineering · Technical Drawing · AI-assisted Manufacturing Analysis
 
 [![Version](https://img.shields.io/badge/version-0.3.0-blue)](Cargo.toml)
 [![Rust](https://img.shields.io/badge/Rust-2024-orange)](Cargo.toml)
@@ -10,123 +12,123 @@ CAD Engineering, Technical Drawing & AI-assisted Manufacturing Analysis
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-lightgrey)](LICENSE)
 [![Windows Build](https://github.com/sohuevip-debug/Drafton/actions/workflows/windows-build.yml/badge.svg)](https://github.com/sohuevip-debug/Drafton/actions/workflows/windows-build.yml)
 
-## 项目简介
+## Overview
 
-Drafton 是以 Rust 为主体开发的桌面 CAD 工程软件，面向机械设计、工艺工程、制造评估及工业三维数据分析。项目致力于打通从异构 CAD 数据、精确几何与拓扑、工程特征识别，到二维工程图、可制造性分析（DFM）和 AI 制造预测的完整数据链路。
+Drafton is a Rust-based desktop CAD engineering application for mechanical design, process engineering, manufacturing assessment and industrial 3D data analysis. It connects heterogeneous CAD data, exact geometry and topology, engineering feature recognition, technical drawings, design for manufacturing (DFM), and AI-assisted manufacturing prediction.
 
-Drafton 不以替代完整参数化 CAD 建模系统为当前目标，而是让已有工业模型能够被读取、理解、分析并用于下游工程决策。核心原则是 **B-Rep First、统一数据模型、可追溯的工程结果、确定性分析与 AI 协同**。
+Rather than replacing a full parametric CAD authoring system, Drafton focuses on reading, understanding and analyzing existing industrial models for downstream engineering decisions. Its guiding principles are **B-Rep first, a unified data model, traceable engineering results, and complementary deterministic and AI-based analysis**.
 
-## 核心能力
+## Core capabilities
 
-| 模块 | 功能范围 |
+| Module | Scope |
 | --- | --- |
-| CAD 数据接入 | 通过 CAD-IR 统一异构 CAD 数据、几何定义、装配实例、单位与变换 |
-| 精确几何 | 基于 cadrum / OCCT 恢复 B-Rep，维护面、边、顶点及原始拓扑 ID |
-| 三维可视化 | GPU 渲染、装配浏览、模型选择、几何高亮与分析结果着色 |
-| 拓扑几何分析 | 面边类型、属性邻接图、几何关系及拓扑证据 |
-| 加工特征识别 | 对接 Quiddity 与 AAG-rs，面向孔、槽、型腔、轴、圆角、倒角等特征 |
-| 工程图 | HLR 隐藏线投影、多视图、图纸工作区、标注候选、PMI 与图纸导出 |
-| DFM 分析 | 工艺规则、几何检查、壁厚、拔模、刀具可达性、倒扣及报告 |
-| AI 评估预测 | 模型注册、按需推理、面级工艺分类、零件级汇总、AI/DFM 结果对照 |
+| CAD import | Unified geometry definitions, assembly occurrences, units and transforms through CAD-IR |
+| Exact geometry | B-Rep reconstruction with cadrum / OCCT and original face, edge and vertex identities |
+| 3D visualization | GPU rendering, assembly browsing, selection, geometry highlighting and analysis overlays |
+| Geometric topology | Surface and curve types, attributed adjacency graphs and geometric relationships |
+| Machining features | Quiddity and AAG-rs integration for holes, slots, pockets, shafts, fillets and chamfers |
+| Technical drawings | Hidden-line removal, multiple views, drawing workspace, annotation candidates, PMI and export |
+| DFM | Process rules, geometry checks, wall thickness, draft, tool accessibility, undercuts and reporting |
+| AI assessment | Model registry, on-demand inference, face-level process classification, part-level aggregation and AI/DFM comparison |
 
-上述为当前代码覆盖的功能方向，并不表示所有格式、特征类别、工艺规则或预测模型均已完成生产级验证。
+These are areas covered by the current codebase, not a claim that every format, feature class, process rule or prediction model has been validated for production use.
 
-### 1. 多格式 CAD 与精确几何
+### 1. Multi-format CAD and exact geometry
 
-CAD-IR 是统一的数据入口，目标覆盖 STEP、SolidWorks、Inventor、NX、CATIA、Creo 等工业 CAD 格式。通过 Definition / Occurrence 分离管理零件定义与装配实例，并保留几何和拓扑身份。
+CAD-IR provides a common data entry point targeting STEP, SolidWorks, Inventor, NX, CATIA, Creo and other industrial CAD formats. Separate definitions and occurrences represent part geometry and assembly instances while preserving geometric and topological identity.
 
-精确 B-Rep 用于几何查询、特征识别、工程图与制造分析；显示网格用于 GPU 渲染。两者通过拓扑映射关联，不将三角网格等同于精确实体。无法恢复的几何应保留诊断，并明确标识近似分析或不可评估状态。
+Exact B-Rep geometry supports geometric queries, recognition, drawings and manufacturing analysis. Display meshes serve GPU rendering and are linked to topology through identity mappings; triangulation is not treated as equivalent to an exact solid. Failed geometry recovery must remain diagnosable, with approximate or unavailable assessments explicitly identified.
 
-不同原生格式的精确恢复率、复杂曲面和装配兼容性仍需逐模型回归验证。
+Native-format recovery, complex surfaces and assembly compatibility still require model-by-model regression testing.
 
-### 2. 几何理解与加工特征识别
+### 2. Geometry understanding and machining feature recognition
 
-Drafton 将几何拓扑分析与加工语义识别分离：
+Drafton separates geometric topology analysis from manufacturing semantics:
 
-- 几何拓扑层：曲面、曲线、面邻接、凸凹、相切、同轴及共面等关系。
-- 加工语义层：识别由多个拓扑实体组成的制造特征，关联组成面、尺寸及位置。
-- AAG-rs：提供属性邻接图及图学习相关能力。
-- Quiddity：复用上游识别与标注规划能力，避免重复实现成熟算法。
+- **Geometric topology:** surfaces, curves, face adjacency, convexity and concavity, tangency, coaxiality and coplanarity.
+- **Machining semantics:** multi-entity manufacturing features with associated faces, dimensions and positions.
+- **AAG-rs:** attributed adjacency graphs and graph-learning capabilities.
+- **Quiddity:** upstream recognition and annotation planning without unnecessarily duplicating established algorithms.
 
-识别结果通过稳定的 Face / Edge ID 关联三维视口，为工程图和 DFM 提供可复用的几何证据。
+Stable face and edge identities connect recognition results to the 3D viewport and provide reusable geometric evidence for drawings and DFM.
 
-### 3. 二维工程图与 PMI
+### 3. Technical drawings and PMI
 
-工程图模块围绕精确几何投影、隐藏线消除、图纸组织和工程标注展开。当前源码包含 Haecceity 投影路径与 OCCT HLR 回退路径，以及图纸工作区、图纸文档、人工编辑、审核、导出和 PMI 相关模块。
+The drawing subsystem focuses on exact geometric projection, hidden-line removal, sheet organization and engineering annotations. The codebase includes a Haecceity projection path with an OCCT HLR fallback, drawing workspace and document modules, manual editing, review, export and product manufacturing information (PMI).
 
-目标是建立三维模型、加工特征、二维投影与工程标注之间的关联，逐步完善多视图自动布局、多 Sheet 管理和自动出图。
+The objective is to maintain associations between 3D geometry, recognized features, 2D projections and annotations, while improving automatic view layout, multi-sheet management and drawing generation.
 
-### 4. DFM 可制造性分析
+### 4. Design for manufacturing
 
-通过独立 DFM-rs 引擎，将精确几何、加工特征与工艺规则结合，面向 CNC 加工、钣金、注塑及增材制造等工艺开展分析。
+The independent DFM-rs engine combines exact geometry, machining features and process rules for manufacturing workflows such as CNC machining, sheet metal, injection molding and additive manufacturing.
 
-- 几何检查与工艺约束评估。
-- 材料、设备、刀具及规则阈值配置。
-- 规则启停、JSON / CSV 规则包管理。
-- 问题分级、关联面高亮、分析着色与 JSON 报告。
-- 相同几何定义的重复装配实例共享分析结果。
+- Geometry checks and process constraint assessment.
+- Material, equipment, tool and rule threshold configuration.
+- Rule activation and JSON / CSV rule-pack management.
+- Severity classification, associated-face highlighting, analysis overlays and JSON reports.
+- Shared analysis results across repeated occurrences of the same geometry definition.
 
-分析质量取决于输入几何完整性、规则配置及工艺数据。近似结果不应作为精确制造结论。
+Assessment quality depends on geometry completeness, rule configuration and process data. Approximate results must not be presented as exact manufacturing conclusions.
 
-### 5. AI 制造评估与预测
+### 5. AI manufacturing assessment and prediction
 
-AI 模块采用独立模型注册表与按需推理机制，复用 AAG-rs 的制造推理运行时。当前已包含 Process-GNN 面级工艺分类接入、概率结果、零件级汇总、面级着色、结果缓存及报告导出。
+The AI module uses an independent model registry and on-demand inference through the AAG-rs manufacturing runtime. Current integration includes Process-GNN face-level process classification, probabilities, part-level aggregation, face coloring, caching and report export.
 
-工艺类别包括粗车、粗铣、钻孔、精车、精铣及钻铰、车磨、铣磨、钻磨等组合工艺。
+Process classes include rough turning, rough milling, drilling, finish turning, finish milling, and combined drilling/reaming, turning/grinding, milling/grinding and drilling/grinding operations.
 
-研发方向还包括制造可行性评估（BenDFM / BenDFM-U）及制造性能预测（VIRL），例如 CNC 加工时间、增材制造时间与制造残余应力。相关任务依赖可用数据、模型权重、任务头及独立验证，不能视为已经可用的预测能力。
+Research directions include manufacturing feasibility assessment (BenDFM / BenDFM-U) and manufacturing performance prediction (VIRL), such as CNC machining time, additive manufacturing time and manufacturing residual stress. These tasks depend on available datasets, model weights, task heads and independent validation; they are not established prediction capabilities.
 
-**AI 预测不替代确定性 DFM。** 两者可以独立执行并进行结果对照；缺少权重、输入不满足要求或模型被隔离时，系统应报告不可评估原因，不生成虚构预测值。
+**AI prediction does not replace deterministic DFM.** Both can run independently and their results can be compared. Missing weights, unsuitable inputs or quarantined models must produce explicit unavailable statuses rather than fabricated predictions.
 
-## 系统架构
+## System architecture
 
 ```mermaid
 flowchart TD
-    A["工业 CAD 文件"] --> B["CAD-IR · 统一数据模型"]
-    B --> C["cad-ir-consumer · 精确几何恢复"]
+    A["Industrial CAD files"] --> B["CAD-IR · Canonical data model"]
+    B --> C["cad-ir-consumer · Exact geometry recovery"]
     C --> D["cadrum / OCCT · B-Rep"]
-    B --> E["装配与显示数据"]
+    B --> E["Assembly and display data"]
     D --> E
-    D --> F["拓扑提取 / AAG"]
-    F --> G["Quiddity / 加工特征"]
+    D --> F["Topology extraction / AAG"]
+    F --> G["Quiddity / Machining features"]
     D --> H["Haecceity / OCCT HLR"]
-    H --> I["工程图 / PMI"]
+    H --> I["Drawings / PMI"]
     G --> I
-    D --> J["DFM-rs · 确定性分析"]
+    D --> J["DFM-rs · Deterministic analysis"]
     G --> J
-    F --> K["AAG-rs · AI 推理"]
-    J --> L["制造评估与结果对照"]
+    F --> K["AAG-rs · AI inference"]
+    J --> L["Manufacturing assessment and comparison"]
     K --> L
-    E --> M["egui / wgpu · 桌面视口"]
+    E --> M["egui / wgpu · Desktop viewport"]
     I --> M
     L --> M
 ```
 
-## 技术栈与项目组成
+## Technology stack and project ecosystem
 
-| 组件 | 职责 |
+| Component | Responsibility |
 | --- | --- |
-| Rust 2024 | 应用主体、数据处理、工程业务逻辑 |
-| egui / eframe 0.38 | 原生桌面界面 |
-| wgpu 30 | GPU 渲染 |
-| [CAD-IR](https://github.com/sohuevip-debug/cad-IR) | CAD 格式适配与统一中间表示 |
-| [cadrum](https://github.com/sohuevip-debug/cadrum) / OCCT | 精确几何内核及 Rust 封装 |
-| cad-ir-consumer | CAD-IR 到精确几何及显示场景的转换 |
-| occt-topology | OCCT 拓扑与属性提取 |
-| occt-hlr | OCCT 隐藏线投影适配及回退 |
-| [AAG-rs](https://github.com/sohuevip-debug/AAG-rs) | 属性邻接图、特征分析与 AI 制造推理 |
-| Quiddity / Haecceity | 特征识别、投影与工程标注能力 |
-| [DFM-rs](https://github.com/sohuevip-debug/DFM-rs) | 独立可制造性分析引擎 |
+| Rust 2024 | Application, data processing and engineering logic |
+| egui / eframe 0.38 | Native desktop UI |
+| wgpu 30 | GPU rendering |
+| [CAD-IR](https://github.com/sohuevip-debug/cad-IR) | CAD adapters and canonical intermediate representation |
+| [cadrum](https://github.com/sohuevip-debug/cadrum) / OCCT | Exact geometry kernel and Rust bindings |
+| cad-ir-consumer | Conversion from CAD-IR to exact geometry and display scenes |
+| occt-topology | OCCT topology and attribute extraction |
+| occt-hlr | OCCT hidden-line projection adapter and fallback |
+| [AAG-rs](https://github.com/sohuevip-debug/AAG-rs) | Attributed adjacency graphs, feature analysis and AI manufacturing inference |
+| Quiddity / Haecceity | Feature recognition, projection and engineering annotations |
+| [DFM-rs](https://github.com/sohuevip-debug/DFM-rs) | Independent design-for-manufacturing analysis engine |
 
-## 获取与构建
+## Download and build
 
-当前主要开发和验证平台为 Windows x64（MSVC）。可在 [Releases](https://github.com/sohuevip-debug/Drafton/releases) 或 [Windows Build Actions](https://github.com/sohuevip-debug/Drafton/actions/workflows/windows-build.yml) 查看是否存在可下载的构建产物。
+Windows x64 (MSVC) is the primary development and validation platform. Check [Releases](https://github.com/sohuevip-debug/Drafton/releases) or [Windows Build Actions](https://github.com/sohuevip-debug/Drafton/actions/workflows/windows-build.yml) for available build artifacts.
 
-### 源码构建
+### Building from source
 
-需要 Rust 1.95.0、MSVC C++ 构建工具及 Windows SDK，并具备相关依赖仓库的读取权限。OCCT 原生依赖由 cadrum 构建流程处理。
+Requirements include Rust 1.95.0, MSVC C++ build tools, the Windows SDK and read access to the required dependency repositories. Native OCCT dependencies are handled by the cadrum build process.
 
-当前 Cargo 配置要求 CAD-IR 与 DFM-rs 位于 Drafton 的同级目录：
+The current Cargo configuration requires CAD-IR and DFM-rs as sibling directories:
 
 ```text
 workspace/
@@ -135,7 +137,7 @@ workspace/
 └── DFM-rs/
 ```
 
-在依赖已经检出且版本兼容的前提下，于 Drafton 目录执行：
+With compatible dependency revisions checked out, run the following commands from the Drafton directory:
 
 ```powershell
 rustup toolchain install 1.95.0
@@ -145,31 +147,31 @@ cargo +1.95.0 build --release --target x86_64-pc-windows-msvc -p cadrum
 cargo +1.95.0 build --release --target x86_64-pc-windows-msvc -p drafton
 ```
 
-预期可执行文件路径：`target/x86_64-pc-windows-msvc/release/drafton.exe`。
+Expected executable: `target/x86_64-pc-windows-msvc/release/drafton.exe`.
 
-CAD-IR 当前属于受限访问依赖，CI 需要配置具有读取权限的 `PRIVATE_DEPS_TOKEN` 或 `SAICAD`。具体依赖版本以 [Cargo.toml](Cargo.toml) 和 [Windows 构建配置](.github/workflows/windows-build.yml) 为准。当前并非无需授权即可独立构建的发行包；构建命令也不代表当前提交已经通过完整 CI。
+CAD-IR is currently a restricted-access dependency. CI requires a `PRIVATE_DEPS_TOKEN` or `SAICAD` secret with read access. Refer to [Cargo.toml](Cargo.toml) and the [Windows build workflow](.github/workflows/windows-build.yml) for dependency revisions. This is not yet a standalone distribution that can be built without authorization, and these instructions do not establish that the current revision has passed full CI.
 
-## 开发路线
+## Development roadmap
 
-| 方向 | 后续重点 |
+| Area | Priorities |
 | --- | --- |
-| CAD 数据 | 原生格式精确 B-Rep 恢复、复杂曲面、装配变换与大模型性能 |
-| 可视化 | 法线、轮廓线、光照、材质、抗锯齿及大装配 GPU 资源管理 |
-| 特征识别 | 真实数据集逐类准确率、实例分割及拓扑映射验证 |
-| 工程图 | 投影精度、自动标注、多 Sheet 布局及工程图交付质量 |
-| DFM | 工艺规则覆盖率、精确几何证据与真实制造案例验证 |
-| AI | 权重与数据集管理、预测精度、适用域、模型版本及不确定性 |
-| 工程化 | Windows Release、可复现构建、性能基准与端到端回归 |
+| CAD data | Native-format exact B-Rep recovery, complex surfaces, assembly transforms and large-model performance |
+| Visualization | Normals, outlines, lighting, materials, anti-aliasing and GPU resource management for large assemblies |
+| Feature recognition | Per-class accuracy on real datasets, instance segmentation and topology mapping |
+| Drawings | Projection accuracy, automatic annotations, multi-sheet layout and engineering deliverable quality |
+| DFM | Process rule coverage, exact geometric evidence and real manufacturing case validation |
+| AI | Weight and dataset management, prediction accuracy, applicability, model versioning and uncertainty |
+| Engineering | Windows releases, reproducible builds, benchmarks and end-to-end regression |
 
-## 贡献与反馈
+## Contributing and feedback
 
-欢迎通过 [Issues](https://github.com/sohuevip-debug/Drafton/issues) 提交问题、功能建议与可复现案例。几何、识别和制造分析问题建议附上软件版本、模型格式、预期结果、实际结果及诊断日志；仅上传有权共享的模型。
+Bug reports, feature requests and reproducible examples are welcome through [Issues](https://github.com/sohuevip-debug/Drafton/issues). For geometry, recognition or manufacturing analysis issues, include the application version, model format, expected and actual results, and diagnostic logs. Only share models you are authorized to distribute.
 
-## 许可证
+## License
 
-本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，允许许可证规定的非商业用途，不属于允许自由商业使用的 OSI 开源许可证。商业使用须另行获得相应授权。第三方组件遵循各自许可证。
+Drafton is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE), which permits specified noncommercial uses. It is not an OSI-approved open-source license permitting unrestricted commercial use. Commercial use requires separate authorization. Third-party components remain subject to their respective licenses.
 
-Drafton 目前处于持续开发阶段，分析与预测结果应由专业人员复核，不应未经验证直接用于生产决策。
+Drafton is under active development. Engineering analysis and prediction results require professional review and must not be used for production decisions without validation.
 
 ---
 
