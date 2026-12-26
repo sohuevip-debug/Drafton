@@ -35,6 +35,7 @@ mod native_feature_document;
 mod dfm;
 mod ai;
 mod exact_geometry;
+mod tolerance_export;
 
 use topology::{brep_aag, topology_features};
 use machining::legacy_quiddity;
@@ -732,6 +733,15 @@ fn run_step_ir_bench(path: &std::path::Path) -> Result<(), String> {
 
 fn main() -> eframe::Result<()> {
     let args:Vec<_>=std::env::args_os().collect();
+    if args.get(1).is_some_and(|v| v == "--tolerance-export" || v == "--tolerance-interference") {
+        let result = if args[1] == "--tolerance-export" {
+            tolerance_export::run_cli(&args)
+        } else {
+            tolerance_export::run_interference_cli(&args)
+        };
+        if let Err(error) = result { eprintln!("{error}"); std::process::exit(1); }
+        return Ok(());
+    }
     if args.get(1).is_some_and(|v| v == "--step-ir-bench") {
         let result = if args.len() == 3 {
             run_step_ir_bench(std::path::Path::new(&args[2]))
