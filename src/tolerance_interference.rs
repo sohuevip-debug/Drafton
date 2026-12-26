@@ -90,7 +90,7 @@ pub fn build(document_key:&str,scene:&ConsumedScene,bundle:&ExactGeometryBundle,
             Err(_)=>{failures+=1;json!({"a":ak,"b":bk,"status":"not_evaluated","error":"kernel_boolean_panic"})}
         };rows.push(row);
     }}
-    let complete=!truncated&&failures==0&&skipped.is_empty()&&uncovered==0&&solids.len()>=2;
+    let complete=!truncated&&failures==0&&skipped.is_empty()&&uncovered==0&&!rows.is_empty();
     Ok(json!({"schema_version":1,"document_key":document_key,"source":"Drafton canonical native OCCT solid common",
         "volume_threshold_mm3":threshold,"usable_occurrences":solids.len(),"uncovered_viewport_models":uncovered,
         "skipped_occurrences":skipped,"same_owner_pairs_excluded":same_owner,"pair_budget_truncated":truncated,
