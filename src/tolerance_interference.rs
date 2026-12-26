@@ -32,6 +32,8 @@ pub fn build(document_key:&str,scene:&ConsumedScene,bundle:&ExactGeometryBundle,
         let key=e["occurrence_key"].as_str().filter(|k|!k.trim().is_empty()).ok_or("invalid pose occurrence")?;
         if poses.insert(key.to_string(),pose(&e["pose"])?).is_some(){return Err("duplicate pose occurrence".into())}
     }
+    let request_id=request.get("request_id").and_then(Value::as_str);
+    if request_id.is_some_and(|id|id.trim().is_empty()||id.len()>256){return Err("invalid request identity".into())}
     let mut solids=Vec::new();let mut skipped=Vec::new();let mut keys=BTreeSet::new();let mut covered_models=BTreeSet::new();
     for placed in &scene.exact_geometries{
         let owner=match placed.identity{
@@ -65,12 +67,23 @@ pub fn build(document_key:&str,scene:&ConsumedScene,bundle:&ExactGeometryBundle,
         if !solids.iter().any(|(k,_,_)|k==key){return Err(format!("pose does not bind to usable exact solid: {key}"))}
     }
     let uncovered=scene.models.iter().enumerate().filter(|(i,m)|!m.suppressed&&!covered_models.contains(i)).count();
-    let mut rows=Vec::new();let mut truncated=false;let mut same_owner=0usize;let mut failures=0usize;let mut interference=0usize;
-    'pairs:for i in 0..solids.len(){for j in i+1..solids.len(){
-        let (ak,ao,a)=&solids[i];let (bk,bo,b)=&solids[j];
-        // Multiple geometries on one logical occurrence are not component pairs.
-        if ao==bo{same_owner+=1;continue}
-        if rows.len() as u64>=max_pairs{truncated=true;break 'pairs}
+    // Count every eligible cross-owner pair before applying the budget.
+    // Enumerate owner groups directly to avoid quadratic same-owner scans.
+    let mut groups=BTreeMap::<&str,Vec<usize>>::new();
+    for (i,(_,owner,_)) in solids.iter().enumerate(){groups.entry(owner.as_str()).or_default().push(i);}
+    let group_rows:Vec<_>=groups.values().collect();
+    let mut same_owner=0u64;let mut eligible_pairs=0u64;let mut previous=0u64;
+    for members in &group_rows{
+        let n=members.len() as u64;
+        same_owner=same_owner.checked_add(n.checked_mul(n.saturating_sub(1)).ok_or("owner pair count overflow")?/2).ok_or("owner count overflow")?;
+        eligible_pairs=eligible_pairs.checked_add(previous.checked_mul(n).ok_or("pair count overflow")?).ok_or("pair count overflow")?;
+        previous=previous.checked_add(n).ok_or("occurrence count overflow")?;
+    }
+    let eligible_occurrences:Vec<_>=solids.iter().map(|(key,owner,_)|json!({"occurrence_key":key,"owner_key":owner,"pose_applied":poses.contains_key(key)})).collect();
+    let mut rows=Vec::new();let mut failures=0usize;let mut interference=0usize;
+    'pairs:for (i,left) in group_rows.iter().enumerate(){for right in &group_rows[i+1..]{for &ai in left.iter(){for &bi in right.iter(){
+        if rows.len() as u64>=max_pairs{break 'pairs}
+        let (ak,_,a)=&solids[ai];let (bk,_,b)=&solids[bi];
         let result=catch_unwind(AssertUnwindSafe(||->Result<(f64,usize),String>{
             let pieces=(a*b).build_vec().map_err(|e|format!("{e:?}"))?;
             let mut volume=0.;
@@ -89,13 +102,14 @@ pub fn build(document_key:&str,scene:&ConsumedScene,bundle:&ExactGeometryBundle,
             Ok(Err(e))=>{failures+=1;json!({"a":ak,"b":bk,"status":"not_evaluated","error":e})}
             Err(_)=>{failures+=1;json!({"a":ak,"b":bk,"status":"not_evaluated","error":"kernel_boolean_panic"})}
         };rows.push(row);
-    }}
+    }}}}
+    let truncated=(rows.len() as u64)<eligible_pairs;
     let complete=!truncated&&failures==0&&skipped.is_empty()&&uncovered==0&&!rows.is_empty();
-    Ok(json!({"schema_version":1,"document_key":document_key,"source":"Drafton canonical native OCCT solid common",
+    Ok(json!({"schema_version":1,"contract_revision":2,"request_id":request_id,"requested_parts":entries,"requested_pair_budget":max_pairs,"eligible_occurrences":eligible_occurrences,"eligible_pairs_expected":eligible_pairs,"document_key":document_key,"source":"Drafton canonical native OCCT solid common",
         "volume_threshold_mm3":threshold,"usable_occurrences":solids.len(),"uncovered_viewport_models":uncovered,
         "skipped_occurrences":skipped,"same_owner_pairs_excluded":same_owner,"pair_budget_truncated":truncated,
         "failed_pairs":failures,"interference_pairs":interference,"pairs":rows,"complete_eligible_pair_coverage":complete,
-        "status":if !complete{"incomplete_interference_evaluation"}else if interference>0{"interference_detected"}else{"no_common_volume_above_threshold_for_eligible_pairs"},
+        "status":if interference>0&&!complete{"interference_detected_incomplete_coverage"}else if !complete{"incomplete_interference_evaluation"}else if interference>0{"interference_detected"}else{"no_common_volume_above_threshold_for_eligible_pairs"},
         "limitation":"nominal solid common volume only; no distance, touch classification, deformed shape or general collision-free proof"}))
 }
 pub fn run_cli(args:&[std::ffi::OsString])->Result<(),String>{
