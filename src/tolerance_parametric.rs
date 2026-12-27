@@ -1,5 +1,5 @@
 //! Native exact support inventory. No unreviewed trim or regularity claim.
-use cad_ir::topology::{BRepFace,BRepTopology,SurfaceGeometry,TopologyId};
+use cad_ir::topology::{BRepFace,BRepTopology,SurfaceGeometry,TopologyId,BSplineSurface,Point3,ParameterRange};
 use cadrum::{Face,Shape,ShapeKind,ShapeOrientation,SurfaceKind};
 use serde_json::{json,Value};
 use std::collections::{HashMap,HashSet};
@@ -45,17 +45,45 @@ pub fn candidate(face:&BRepFace,brep:&BRepTopology,native:&Face,ids:&HashMap<Top
     if evidence.is_empty(){return None}
     let surface=if let SurfaceGeometry::BSpline(_)=&face.surface {
         let n=native.nurbs_surface_data()?;
-        if n.u_periodic||n.v_periodic{return None}
         let nu=n.nu as usize;let nv=n.nv as usize;
         if nu==0||nv==0||nu>256||nv>256||nu*nv>16384||
             n.control_points.len()!=nu*nv||n.weights.len()!=nu*nv||
             n.control_points.iter().any(|p|!p.is_finite())||n.weights.iter().any(|w|!w.is_finite()||*w<=0.){return None}
-        ranges=[n.u_trim,n.v_trim];
-        let poles=n.control_points.chunks_exact(nv).map(|r|r.iter().map(|p|p.to_array()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        // Preserve the producer's native bounds and every pcurve control
+        // hull before expanding periodic support. No fitting or approximation.
+        for (j,r) in [n.u_trim,n.v_trim].into_iter().enumerate(){
+            if !r[0].is_finite()||!r[1].is_finite()||r[0]>=r[1]{return None}
+            ranges[j][0]=ranges[j][0].min(r[0]);ranges[j][1]=ranges[j][1].max(r[1]);
+        }
+        let poles=n.control_points.chunks_exact(nv).map(|r|r.iter().map(|p|Point3(p.to_array())).collect::<Vec<_>>()).collect::<Vec<_>>();
         let weights=n.weights.chunks_exact(nv).map(|r|r.to_vec()).collect::<Vec<_>>();
-        json!({"kind":"nurbs","data":{"degree":[n.u_degree,n.v_degree],
-            "knots":[expand(&n.u_knots,&n.u_multiplicities)?,expand(&n.v_knots,&n.v_multiplicities)?],
-            "poles":poles,"weights":weights,"normal_derivative_bound":[0.,0.],"regularity_evidence":""}})
+        let mut data=BSplineSurface{u_degree:u8::try_from(n.u_degree).ok()?,v_degree:u8::try_from(n.v_degree).ok()?,
+            control_points:poles,weights,u_knots:n.u_knots,v_knots:n.v_knots,
+            u_multiplicities:n.u_multiplicities.iter().map(|m|u32::try_from(*m)).collect::<Result<Vec<_>,_>>().ok()?,
+            v_multiplicities:n.v_multiplicities.iter().map(|m|u32::try_from(*m)).collect::<Result<Vec<_>,_>>().ok()?,
+            u_periodic:n.u_periodic,v_periodic:n.v_periodic,rational:true};
+        if data.u_periodic||data.v_periodic{
+            // Reuse CAD-IR's exact compact cyclic expansion; bound the
+            // output size before entering the native geometry utility.
+            let range=|j:usize,periodic:bool,k:&[f64],count:usize,degree:u8|->Option<Option<ParameterRange>>{
+                if !periodic{return Some(None)}
+                let period=*k.last()?-*k.first()?;
+                let cycles=((ranges[j][1]-*k.first()?)/period).ceil()-((ranges[j][0]-*k.first()?)/period).floor();
+                if !period.is_finite()||period<=0.||!cycles.is_finite()||cycles<1.||cycles>8.||
+                    (cycles+2.)*count as f64+degree as f64+1.>256.{return None}
+                Some(Some(ParameterRange{start:ranges[j][0],end:ranges[j][1]}))
+            };
+            let u=range(0,data.u_periodic,&data.u_knots,nu,data.u_degree)?;
+            let v=range(1,data.v_periodic,&data.v_knots,nv,data.v_degree)?;
+            data=data.expand_occt_compact(u,v).ok()?;
+        }
+        let rows=data.control_points.len();let cols=data.control_points.first()?.len();
+        if rows>256||cols>256||rows*cols>16384{return None}
+        let mult=|m:&[u32]|m.iter().map(|v|i32::try_from(*v)).collect::<Result<Vec<_>,_>>().ok();
+        let poles=data.control_points.iter().map(|r|r.iter().map(|p|p.0).collect::<Vec<_>>()).collect::<Vec<_>>();
+        json!({"kind":"nurbs","data":{"degree":[data.u_degree,data.v_degree],
+            "knots":[expand(&data.u_knots,&mult(&data.u_multiplicities)?)?,expand(&data.v_knots,&mult(&data.v_multiplicities)?)?],
+            "poles":poles,"weights":data.weights,"normal_derivative_bound":[0.,0.],"regularity_evidence":""}})
     }else{
         let s=native.surface()?;
         let o=s.origin.to_array();let z=s.axis_z.try_normalize()?;let x=s.axis_x.try_normalize()?;
