@@ -108,6 +108,9 @@ pub fn build_display_mesh(document_key:&str,scene:&ConsumedScene,exchange:&Value
         let geometry=occ["geometry_id"].as_u64().ok_or("missing geometry id")?;
         let mut map=std::collections::HashMap::new();
         for face in occ["faces"].as_array().ok_or("missing exchange faces")?{
+            // Legacy display validator accepts only faces in ValidatedScene.
+            // Parametric candidates and reviewed patches are not in that catalog.
+            if !matches!(face["surface"]["kind"].as_str(),Some("plane"|"cylinder")){continue}
             map.insert(face["occt_tshape_id"].as_u64().ok_or("missing native face id")?,face["topology_id"].as_u64().ok_or("missing topology id")?);
         }
         analytic.insert((key,geometry),map);
