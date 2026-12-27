@@ -10,6 +10,8 @@ use cadrum::{DVec3,SurfaceKind};
 use std::collections::HashSet;
 #[path = "tolerance_trim.rs"]
 mod tolerance_trim;
+#[path = "tolerance_parametric.rs"]
+mod tolerance_parametric;
 #[path = "tolerance_interference.rs"]
 mod tolerance_interference;
 pub use tolerance_interference::run_cli as run_interference_cli;
@@ -51,12 +53,18 @@ pub fn build_exchange(document_key:&str,doc:&Document,scene:&ConsumedScene,bundl
         for face in &brep.faces {
             let Some(&occt_id)=entry.occt_face_ids.get(&face.id) else {return Err(format!("{key}: missing face witness {}",face.id.0))};
             if !ids.insert(occt_id){return Err(format!("{key}: ambiguous reverse face mapping"))}
-            let Some(surface)=native_faces.get(&occt_id).and_then(|native|native.surface()) else {
-                diagnostics.push(format!("{key}/face/{}: native analytic support unavailable",face.id.0));continue
-            };
+            let Some(native)=native_faces.get(&occt_id) else {return Err(format!("{key}: missing mapped native face"))};
             let tol=face.tolerance;
             if !tol.is_finite()||tol<0.||tol>1e-4{diagnostics.push(format!("{key}/face/{}: invalid tolerance",face.id.0));continue}
             let tol=tol.max(1e-8);
+            if matches!(&face.surface,SurfaceGeometry::Cone{..}|SurfaceGeometry::Sphere{..}|SurfaceGeometry::Torus{..}|SurfaceGeometry::BSpline(_)) {
+                if !entry.capabilities.edge_identity_map {diagnostics.push(format!("{key}/face/{}: missing edge identity",face.id.0));continue}
+                if let Some(candidate)=tolerance_parametric::candidate(face,brep,native,&entry.occt_edge_ids){
+                    faces.push(json!({"topology_id":face.id.0,"occt_tshape_id":occt_id,"geometry_tolerance":face.tolerance,"surface":candidate}));
+                }else{diagnostics.push(format!("{key}/face/{}: parametric native inventory unsupported",face.id.0));}
+                continue;
+            }
+            let Some(surface)=native.surface() else{continue};
             if !surface.origin.is_finite(){continue}
             let Some(native_axis)=surface.axis_z.try_normalize() else{continue};
             let descriptor=match (&face.surface,surface.kind) {
